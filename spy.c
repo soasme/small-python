@@ -7076,6 +7076,8 @@ static Node *expression_inner(Parser *p, int min, int named) {
             Node **tail = &n->args;
             /* A chain's steps are emitted as it is parsed (chain_parsed). */
             int chain = p->emitting && (left->flags & F_EMITTED) && left->steps_end == program_len(p->emitting);
+            /* Its left operand's summaries, while it is whole, should its comparisons fold (items_add). */
+            if (chain) expands(left, 0), expands(left, modes(p->emitting));
             do {
                 Node *cmp = node(p, N_BINARY);
                 if (!cmp) return NULL;
@@ -7090,6 +7092,7 @@ static Node *expression_inner(Parser *p, int min, int named) {
                 *tail = cmp; tail = &cmp->next;
                 op = operator_info(p, &width, &prec);
                 if (chain && (prec == 3 || cmp != n->args) && !(chain = chain_parsed(p, n, cmp, at, prec == 3)) && p->ctx->error_type[0]) return NULL;
+                if (chain && cmp != n->args && items_add(p, n, cmp, 1)) return NULL;
             } while (prec == 3);
             if (chain && n->args->next && !chain_end(p, n)) return NULL;
         } else {
@@ -9801,8 +9804,9 @@ static void release_links(Parser *p, Node *n, Node *completing) {
 static int parse_children_of(Parser *p, Node *n);
 static int target_item(SPYContext *, Node *, Items *, Node *);
 static int parts_item(Parser *, Items *, Node *);
-/* Display or call n's fold of its items begun, a call's callee folded
- * first; a list's or tuple's, as a target, its own facts (target_parts). */
+/* Display, call or comparison n's fold of its items begun, a call's
+ * callee or a comparison's left operand folded first; a list's or
+ * tuple's, as a target, its own facts (target_parts). */
 static int events_fold(Parser *, Items *, Node *, int);
 static int items_begin(Parser *p, Node *n) {
     int list = n->kind == N_LIST || n->kind == N_TUPLE;
@@ -9813,9 +9817,9 @@ static int items_begin(Parser *p, Node *n) {
     if (list) d->parts->recorded = 1;
     d->first = n->args && (n->args->flags & F_EVENTS) ? n->args->events_at : 0;
     d->events_at = SIZE_MAX; d->known = 0xff;
-    if (n->kind == N_CALL) {
+    if (n->kind == N_CALL || n->kind == N_COMPARE) {
         d->known &= n->a->expands_known; d->expanding |= n->a->expands_value;
-        return events_fold(p, d, n->a, 0);
+        return events_fold(p, d, n->a, n->kind == N_CALL ? 0 : -1);
     }
     return list ? target_parts(p->ctx, n) : 0;
 }
@@ -9841,9 +9845,10 @@ static int events_fold(Parser *p, Items *d, Node *o, int value) {
     d->ranges[value][d->ranges_len[value]++] = (Range){o->events_at, o->events_end};
     return 0;
 }
-/* Item folded into display or call n's (Items): a dictionary's key and
- * value or unpacked mapping, a set's element, emitted as they are parsed
- * (display_item), a call's argument. */
+/* Item folded into display, call or comparison n's (Items): a
+ * dictionary's key and value or unpacked mapping, a set's element,
+ * emitted as they are parsed (display_item), a call's argument, a
+ * comparison's operator and operand. */
 static int items_fold(Parser *p, Node *n, Node *item) {
     Items *d = n->items;
     if (n->kind == N_CALL) {
@@ -9865,7 +9870,7 @@ static int items_fold(Parser *p, Node *n, Node *item) {
     d->count++;
     return 0;
 }
-/* Item, just appended to display or general call n, whose items' steps
+/* Item, just appended to display, general call or chain n, whose items' steps
  * were all emitted so far unless not emitted: its expands summaries,
  * while its parts are whole, in its program's mode and a loop iterable's
  * (expanding); and those before it folded. One between its first and
@@ -9902,7 +9907,7 @@ static int keyword_named(Node *n, const char *name) {
     for (size_t i = 0; n->items && i < n->items->names_len; i++) if (!strcmp(n->items->names[i], name)) return 1;
     return 0;
 }
-/* Display or general call n's items all folded as it completes; a
+/* Display, general call or chain n's items all folded as it completes; a
  * list's or tuple's parts, when each has some. */
 static int items_end(Parser *p, Node *n) {
     if (!n->items && items_begin(p, n)) return -1;
@@ -9910,7 +9915,7 @@ static int items_end(Parser *p, Node *n) {
     if (!d->link) return 0;
     for (Node *item; (item = *d->link); d->link = &item->next) if (items_fold(p, n, item)) return -1;
     d->link = NULL;
-    if (n->kind == N_DICT || n->kind == N_SET || n->kind == N_CALL) return 0;
+    if (n->kind == N_DICT || n->kind == N_SET || n->kind == N_CALL || n->kind == N_COMPARE) return 0;
     n->flags |= F_TARGETS;
     if (!d->parts_ok) return 0;
     d->parts[0] = (Part){(unsigned char)n->kind, 0, 0, 0, d->parts->recorded, 0, 0, (uint32_t)n->line, (uint32_t)n->line, (uint32_t)d->parts_len, d->count, d->star, 0, 0, 0};
@@ -9937,7 +9942,7 @@ static int parse_children_of(Parser *p, Node *n) {
         if (operand && !(n->folded = unary(p->ctx, '-', operand))) return -1;
     }
     if (n->kind == N_ATTR || n->kind == N_INDEX) n->object_end = n->a->flags & F_EMITTED ? n->a->steps_end + 1 : 0;
-    if (((n->kind == N_LIST || n->kind == N_TUPLE || n->kind == N_DICT || n->kind == N_SET || (n->kind == N_CALL && n->items)) && items_end(p, n)) || target_facts(p->ctx, n) || list_parts(p, n) || definition_head(p->ctx, n)) return -1;
+    if (((n->kind == N_LIST || n->kind == N_TUPLE || n->kind == N_DICT || n->kind == N_SET || ((n->kind == N_CALL || n->kind == N_COMPARE) && n->items)) && items_end(p, n)) || target_facts(p->ctx, n) || list_parts(p, n) || definition_head(p->ctx, n)) return -1;
     if (n->flags & (F_EVENTS | F_ANALYSED)) return 0;
     if (n->kind == N_COMPREHENSION) return comprehension_recorded(p, n);
     if (n->kind == N_ANNASSIGN) return annotated_recorded(p, n);

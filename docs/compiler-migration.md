@@ -478,7 +478,9 @@ over the specification tests and `Lib`. A general call's arguments fold
 the same way once its first starred or ninth argument makes it one: the
 callee's events first, then its positional arguments', then its
 keywords', and the names of keywords that went, so that a repeated one
-is still found. A compound statement's clauses go as each is compiled:
+is still found. A comparison chain folds as a call does, its operands'
+events after its first operand's, each comparison dropped once compiled.
+A compound statement's clauses go as each is compiled:
 an `elif` clause, an `except` handler and a `case`, as a line of a body
 does; a try's and a match's state between clauses holds instruction
 positions and pattern-check messages, no nodes.
