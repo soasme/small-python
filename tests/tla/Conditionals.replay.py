@@ -23,6 +23,7 @@ SOURCES = {
     "conditional_expr_lazy": "seen = []\nresult = (seen.append('t') or 1) if 0 else (seen.append('f') or 2)\nresult = (result, seen)",
     "conditional_expr_precedence": "result = 1 if 0 else 2 if 0 else 3",
     "conditional_expr_lambda": "f = lambda: 1 if 0 else 2\nresult = f()",
+    "elif_ladder": "x = 299\nif x < 0:\n    pass\n" + "".join("elif x == %d:\n    if x:\n        result = %d\n" % (i, i) for i in range(300)),
 }
 
 

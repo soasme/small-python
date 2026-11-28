@@ -25,7 +25,7 @@ EXTENDS Naturals, Sequences, TLC
 Cases == {"break_outside", "continue_outside", "break_in_function_in_loop", "continue_in_finally", "break_in_finally",
           "nested_break", "elif_after_else", "if_walrus", "while_walrus", "if_bool_error", "while_cond_each_time",
           "if_empty_body", "while_else_after_break_in_nested", "if_expression_value", "conditional_expr_lazy",
-          "conditional_expr_precedence", "conditional_expr_lambda"}
+          "conditional_expr_precedence", "conditional_expr_lambda", "elif_ladder"}
 Programs == [conditions : UNION {[1..n -> BOOLEAN] : n \in 1..3}, else : BOOLEAN]
             \cup [n : 0..3, break : 0..3, continue : 0..3, else : BOOLEAN]
             \cup [case : Cases]
@@ -71,6 +71,7 @@ Case(c) ==
       [] c = "conditional_expr_lazy" -> "(2, ['f'])"                      \* only the chosen branch
       [] c = "conditional_expr_precedence" -> "3"
       [] c = "conditional_expr_lambda" -> "2"
+      [] c = "elif_ladder" -> "299"                                     \* elif clauses are no nested blocks
 
 Run(p) == CASE "conditions" \in DOMAIN p -> <<"None", Branch(p, 1)>>
              [] "n" \in DOMAIN p -> <<"None", Loop(p, 0)>>

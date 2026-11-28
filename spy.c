@@ -7734,32 +7734,41 @@ static Node *suite_of(Parser *p, const char *what, size_t line, int emits) {
     p->body = outer;
     return failed ? NULL : body;
 }
-/* if_stmt or elif_stmt after its keyword; with emits, compiled in place:
- * the test before its suite, the jump past the rest after it (if_else). */
+/* if_stmt after its keyword, its elif clauses one after another; with
+ * emits, compiled in place: each test before its suite, the jump past the
+ * rest after it (if_else), and each such jump patched at the end. */
 static Node *if_statement(Parser *p, int emits) {
-    size_t start = p->unit->as.unit.serials; Node *n = node(p, N_IF);
-    if (!n) return NULL;
-    size_t line = keyword_line(p), branch = 0, end = 0;
-    const char *what = p->tokens[p->pos - 1].len == 4 ? "'elif' statement" : "'if' statement";
-    size_t condition = p->pos;
-    EmitMark from = {0};
-    if (emits && header_emit(p, &from)) return NULL;
-    n->a = expression(p, 0);
-    if (emits) header_kept(p, n->a, from);
-    if (n->a && at(p, '=')) return condition_equals_error(p, condition);
-    if (!n->a || parse_children(p, n) || analyse_statements(p, n) || (emits && header_ready(p, start))) return NULL;
-    if (emits) branch = branch_parsed(p->ctx, p->body.program, n->a, n);
-    /* Its suites, compiled as they are parsed, are not kept. */
-    if (!suite_of(p, what, line, emits)) return NULL;
-    if (emits) end = if_else(p->ctx, p->body.program, branch);
-    if (take_word(p, "elif")) {
-        if (++p->depth > 128) { p->depth--; return syntax(p, "too many elif clauses"); }
-        Node *elif = if_statement(p, emits); p->depth--;
-        if (!elif) return NULL;
-    }
-    else if (take_word(p, "else") && !suite_of(p, "'else' statement", keyword_line(p), emits)) return NULL;
-    if (emits) { patch(p->body.program, end, program_len(p->body.program)); n->flags |= F_EMITTED; }
-    return n;
+    Node *first = NULL;
+    size_t *ends = NULL, ends_len = 0, ends_cap = 0;
+    const char *what = "'if' statement";
+    do {
+        size_t start = p->unit->as.unit.serials; Node *n = node(p, N_IF);
+        if (!n) goto failed;
+        if (!first) first = n;
+        size_t line = keyword_line(p), branch = 0, condition = p->pos;
+        EmitMark from = {0};
+        if (emits && header_emit(p, &from)) goto failed;
+        n->a = expression(p, 0);
+        if (emits) header_kept(p, n->a, from);
+        if (n->a && at(p, '=')) { condition_equals_error(p, condition); goto failed; }
+        if (!n->a || parse_children(p, n) || analyse_statements(p, n) || (emits && header_ready(p, start))) goto failed;
+        if (emits) branch = branch_parsed(p->ctx, p->body.program, n->a, n);
+        /* Its suites, compiled as they are parsed, are not kept. */
+        if (!suite_of(p, what, line, emits)) goto failed;
+        if (emits) {
+            if (grow(p->ctx, (void **)&ends, &ends_cap, ends_len + 1, sizeof(*ends))) goto failed;
+            ends[ends_len++] = if_else(p->ctx, p->body.program, branch);
+        }
+        what = "'elif' statement";
+    } while (take_word(p, "elif"));
+    if (take_word(p, "else") && !suite_of(p, "'else' statement", keyword_line(p), emits)) goto failed;
+    for (size_t i = 0; i < ends_len; i++) patch(p->body.program, ends[i], program_len(p->body.program));
+    if (emits) first->flags |= F_EMITTED;
+    mem_free(ends);
+    return first;
+failed:
+    mem_free(ends);
+    return NULL;
 }
 /* Build the hidden __annotate__(format, /) function for an owner. */
 /* PEP 563 annotation strings, as CPython's ast_unparse.c writes them. */
@@ -9640,7 +9649,8 @@ static Node *suite_after(Parser *p, const char *what, size_t line) {
     else {
         while (take(p, T_NL)) {}
         if (!take(p, T_INDENT)) return missing_block(p, what, line);
-        if (++p->depth > 128) { p->depth--; return syntax(p, "too many nested blocks"); }
+        /* Its depth is its indentation's, which has a limit (too many levels of indentation). */
+        p->depth++;
         body = statements(p);
         p->depth--;
         if (!body || !expect(p, T_DEDENT, "invalid syntax")) return NULL;

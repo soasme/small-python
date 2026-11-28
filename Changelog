@@ -12,6 +12,8 @@ Unreleased (0.10.0):
 - spyc programs write sys.stderr to stderr
 - spyc -D PKG.* adds the modules in name order
 - the unicode_escape codec
+- an if statement takes any number of elif clauses (128 or more were
+  "too many nested blocks")
 - -O and -OO preserve generator functions whose yield occurs in an assertion
 - of several nonlocal errors, the first met from the module scope down is
   reported; an async generator's valued return after them, at its return
