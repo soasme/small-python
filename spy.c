@@ -4907,6 +4907,7 @@ static int parse_children(Parser *, Node *);
 static Node *too_complex(Parser *);
 static Node *finished(Parser *, Node *);
 static int items_add(Parser *, Node *, Node *, int);
+static void free_since(Parser *, size_t);
 static int keyword_named(Node *, const char *);
 static int expands(Node *, int);
 static int modes(Program *);
@@ -7758,6 +7759,8 @@ static Node *if_statement(Parser *p, int emits) {
         if (emits) {
             if (grow(p->ctx, (void **)&ends, &ends_cap, ends_len + 1, sizeof(*ends))) goto failed;
             ends[ends_len++] = if_else(p->ctx, p->body.program, branch);
+            /* An elif clause, compiled, goes. */
+            if (n != first) free_since(p, start);
         }
         what = "'elif' statement";
     } while (take_word(p, "elif"));
@@ -8600,6 +8603,8 @@ static Node *match_statement(Parser *p) {
         if (!suite_of(p, "'case' statement", case_line, emits)) { mem_free(k.fail.exits); mem_free(k.names); goto failed; }
         if (emits) case_end(p->ctx, p->body.program, item, &k, &exits);
         cases++;
+        /* The case, compiled, goes. */
+        if (emits) free_since(p, before);
     }
     if (pending) case_checked(p, &checked, 1);
     if (!cases) return syntax(p, "expected 'case' block");
@@ -9064,6 +9069,8 @@ static Node *statement_body(Parser *p, int emits) {
             if (name) name->flags &= ~F_KEEP;
             span_block(p, handler, except_at);
             handlers++;
+            /* The handler, compiled, goes. */
+            if (emits) free_since(p, before);
         }
         Site handler_return = p->returned;
         p->returned = body_return;
@@ -10707,14 +10714,18 @@ static void free_parsed(Parser *p, Node *n) {
  * its chain of statements now and its last compiled. */
 static void release_links(Parser *, Node *, Node *);
 static void free_line(Parser *p, size_t start) {
-    /* The node completed last may be kept, but its parts go. */
+    free_since(p, start);
+    p->body.head->next = NULL;
+    p->body.done = p->body.head;
+}
+/* The nodes parsed since start, compiled: all go but those the parse
+ * reads later, the node completed last's parts too. */
+static void free_since(Parser *p, size_t start) {
     if (p->completed) { Node *completed = p->completed; p->completed = NULL; release_links(p, completed, NULL); }
     for (Node *n = p->unit->as.unit.nodes, *next; n && n->serial > start; n = next) {
         next = n->allocated;
         if (!(n->flags & F_KEEP) && n != p->body.head && !node_root(p->unit, n->scope)) free_parsed(p, n);
     }
-    p->body.head->next = NULL;
-    p->body.done = p->body.head;
 }
 /* What a module reads of its first statement, head: its line and
  * docstring, which -OO drops. */
