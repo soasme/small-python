@@ -470,7 +470,11 @@ its items fold the same way, but analysis visits a dictionary's keys
 before its values, so the fold keeps each key's and value's event range
 and copies them in that order when the display completes. A check build
 that keeps every item and compares the folded ranges with the items'
-own reports no difference over the specification tests and `Lib`.
+own reports no difference over the specification tests and `Lib`. An
+item whose only event counts its own node, a literal, gives that event
+up as it is appended, and the display counts it in its own; every
+scope's count of nodes, which a call's step budget reads, stays the same
+over the specification tests and `Lib`.
 
 ## Remaining stages
 

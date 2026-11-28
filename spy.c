@@ -294,13 +294,14 @@ typedef struct {
  * recorded, from the first's, and how many; whether their steps were
  * emitted one after another, to next, and each one's end and line
  * (starred_parsed); the modes in which each one's expands summary is
- * known, and whether one expands (expands); and a dictionary's keys' and
- * values' events, those with some, in order (parse_children). */
+ * known, and whether one expands (expands); a dictionary's keys' and
+ * values' events, those with some, in order (parse_children); and the
+ * nodes of leaf items whose events it counts in its own (items_add). */
 typedef struct { uint32_t end, line; unsigned char star; } ItemSteps;
 typedef struct { uint32_t at, end; } Range;
 typedef struct {
     Node **link; /* The link to its first item not folded; NULL once all are. */
-    uint32_t count, after, unstarred, stars, before, star;
+    uint32_t count, after, unstarred, stars, before, star, counted;
     unsigned char starred, parts_ok, recorded, emitted, known, expanding;
     Part *parts; size_t parts_len, parts_cap, first;
     size_t events_at, total, steps_next;
@@ -9786,6 +9787,16 @@ static int items_begin(Parser *p, Node *n) {
     d->events_at = SIZE_MAX; d->known = 0xff;
     return list ? target_parts(p->ctx, n) : 0;
 }
+/* Part o of a display's item, whose events, the log's last, only count
+ * its own node: none, d counting it instead. */
+static void leaf_counted(Parser *p, Items *d, Node *o) {
+    Events *e = &p->events;
+    if (!(o->flags & F_EVENTS) || (o->flags & F_ANALYSED) || o->events_end != e->len || o->events_end - o->events_at != 1) return;
+    Event *v = &e->items[o->events_at];
+    if (v->kind != EV_NODES || v->scope || v->flags != 1) return;
+    e->len--, o->events_end--;
+    d->counted++;
+}
 /* Part o's events, recorded, folded into d's; a dictionary's, by
  * whether they are a value's, among its keys' or values' (Range). */
 static int events_fold(Parser *p, Items *d, Node *o, int value) {
@@ -9832,6 +9843,9 @@ static int items_add(Parser *p, Node *n, Node *item, int emitted) {
     if (!n->items && items_begin(p, n)) return -1;
     Items *d = n->items;
     d->emitted &= emitted;
+    /* A dictionary's value is last, then its key. */
+    if (n->kind != N_DICT) leaf_counted(p, d, item);
+    else if (item->kind != N_MAPPING) leaf_counted(p, d, item->b), leaf_counted(p, d, item->a);
     item = *d->link;
     if (items_fold(p, n, item)) return -1;
     Node *parts[2] = {n->kind == N_DICT ? item->a : NULL, n->kind == N_DICT ? item->b : NULL};
@@ -9960,7 +9974,7 @@ static int parse_children_of(Parser *p, Node *n) {
         if (events_first(p, n, EV_TARGET, 0)) return -1;
         p->events.items[n->events_at].n = NULL; p->events.items[n->events_at].site = place_site(n, PLACE_DEBUG);
     }
-    return parse_recorded(p, n, NULL, 1);
+    return parse_recorded(p, n, NULL, 1 + (d ? d->counted : 0));
 }
 /* Put an event of kind and flags on n first in the log's last range,
  * n's from its start. */
