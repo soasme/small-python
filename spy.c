@@ -285,9 +285,10 @@ typedef struct {
     unsigned char kind, starred, emitted, fused, recorded, self;
     uint32_t length, line, item_line, size, count, star, events_at, events_end, text;
 } Part;
-/* A display's items, folded in order as each next one is appended
- * (items_add) and the last as it completes (items_end), so that those
- * between its first and last can go: their count, whether
+/* A display's items, or a general call's arguments, folded in order as
+ * each next one is appended (items_add) and the last as it completes
+ * (items_end), so that those between its first and last can go: their
+ * count, whether
  * one is starred and how many follow the last that is; the counts its
  * facts as a target come from (target_item); their parts, while each has
  * some (list_parts), from the first's events; whether their events were
@@ -295,8 +296,10 @@ typedef struct {
  * emitted one after another, to next, and each one's end and line
  * (starred_parsed); the modes in which each one's expands summary is
  * known, and whether one expands (expands); a dictionary's keys' and
- * values' events, those with some, in order (parse_children); and the
- * nodes of leaf items whose events it counts in its own (items_add). */
+ * values' events, those with some, in order (parse_children), or a
+ * call's positional and keyword arguments', its callee's first; the
+ * nodes of leaf items whose events it counts in its own (items_add); and
+ * the names of a call's keyword arguments that went. */
 typedef struct { uint32_t end, line; unsigned char star; } ItemSteps;
 typedef struct { uint32_t at, end; } Range;
 typedef struct {
@@ -307,6 +310,7 @@ typedef struct {
     size_t events_at, total, steps_next;
     ItemSteps *steps; size_t steps_cap;
     Range *ranges[2]; size_t ranges_len[2], ranges_cap[2];
+    char **names; size_t names_len, names_cap;
 } Items;
 struct Node {
     int kind, op, asynchronous, flags;
@@ -897,7 +901,9 @@ static NO_INLINE void mem_free(void *);
 /* Free node n and what it owns but its scope and values. */
 static void free_fields(Node *n) {
     mem_free(n->name.text); mem_free(n->original); mem_free(n->unparsed); mem_free(n->spots); mem_free(n->parts); mem_free(n->tested);
-    if (n->items) mem_free(n->items->parts), mem_free(n->items->steps), mem_free(n->items->ranges[0]), mem_free(n->items->ranges[1]), mem_free(n->items);
+    if (n->items) mem_free(n->items->parts), mem_free(n->items->steps), mem_free(n->items->ranges[0]), mem_free(n->items->ranges[1]);
+    for (size_t i = 0; n->items && i < n->items->names_len; i++) mem_free(n->items->names[i]);
+    if (n->items) mem_free(n->items->names), mem_free(n->items);
     mem_free(n);
 }
 /* A new pending error of the named type, its message still to be set. */
@@ -4901,6 +4907,7 @@ static int parse_children(Parser *, Node *);
 static Node *too_complex(Parser *);
 static Node *finished(Parser *, Node *);
 static int items_add(Parser *, Node *, Node *, int);
+static int keyword_named(Node *, const char *);
 static int expands(Node *, int);
 static int modes(Program *);
 static Node *leaf(Parser *, Node *);
@@ -6794,6 +6801,8 @@ static int call_arguments(Parser *p, Node *n) {
     int stream = n->kind == N_CLASS ? p->emitting ? CALL_GENERAL : 0 :
                  p->emitting && (n->a->flags & F_EMITTED) && n->a->steps_end == program_len(p->emitting) ? CALL_PLAIN : 0;
     Mark pending = {SIZE_MAX, NULL};
+    /* A call's callee summaries, while it is whole, should its arguments fold (items_add). */
+    if (stream && n->kind == N_CALL) expands(n->a, 0), expands(n->a, modes(p->emitting));
     if (!at(p, ')')) do {
         Node *arg;
         size_t first = p->pos;
@@ -6874,17 +6883,15 @@ static int call_arguments(Parser *p, Node *n) {
                 if (at(p, ',') || at(p, ')')) { syntax_span(p, start, p->pos, "expected argument value expression"); return -1; }
                 if (arg->original) { mem_free(arg->name.text); arg->name.text = arg->original; arg->original = NULL; }
                 arg->kind = N_KEYWORD;
-                for (Node *a = n->args; a; a = a->next)
-                    if (a->kind == N_KEYWORD && !strcmp(a->name.text, arg->name.text)) {
-                        char message[256];
-                        snprintf(message, sizeof(message), "keyword argument repeated: %s", arg->name.text);
-                        /* The compiler reports this after the whole module parses. */
-                        size_t here = p->pos;
-                        int first = !p->deferred;
-                        p->pos = start; defer(p, message); p->pos = here;
-                        if (first) p->deferred_node = arg;
-                        break;
-                    }
+                if (keyword_named(n, arg->name.text)) {
+                    char message[256];
+                    snprintf(message, sizeof(message), "keyword argument repeated: %s", arg->name.text);
+                    /* The compiler reports this after the whole module parses. */
+                    size_t here = p->pos;
+                    int first = !p->deferred;
+                    p->pos = start; defer(p, message); p->pos = here;
+                    if (first) p->deferred_node = arg;
+                }
                 if (!(arg->a = plain_expression(p, 0))) return -1;
                 extend(p, arg, arg);
                 if (parse_children(p, arg)) return -1;
@@ -6927,7 +6934,10 @@ static int call_arguments(Parser *p, Node *n) {
             break;
         }
         *tail = arg; tail = &arg->next;
+        /* Each argument's summaries, while it is whole, should the call's fold (items_add). */
+        if (stream && n->kind == N_CALL) expands(arg, 0), expands(arg, modes(p->emitting));
         if (stream && !(stream = call_stream(p, n, arg, before.steps.mark, stream, &pending)) && p->ctx->error_type[0]) return -1;
+        if (stream == CALL_GENERAL && n->kind == N_CALL && items_add(p, n, arg, 1)) return -1;
         if (!take(p, ',')) break;
     } while (!at(p, ')'));
     if (!expect(p, ')', "invalid syntax")) return -1;
@@ -9774,8 +9784,9 @@ static void release_links(Parser *p, Node *n, Node *completing) {
 static int parse_children_of(Parser *p, Node *n);
 static int target_item(SPYContext *, Node *, Items *, Node *);
 static int parts_item(Parser *, Items *, Node *);
-/* Display n's fold of its items begun; a list's or tuple's, as a
- * target, its own facts (target_parts). */
+/* Display or call n's fold of its items begun, a call's callee folded
+ * first; a list's or tuple's, as a target, its own facts (target_parts). */
+static int events_fold(Parser *, Items *, Node *, int);
 static int items_begin(Parser *p, Node *n) {
     int list = n->kind == N_LIST || n->kind == N_TUPLE;
     Items *d = allocate(p->ctx, sizeof(*d));
@@ -9785,6 +9796,10 @@ static int items_begin(Parser *p, Node *n) {
     if (list) d->parts->recorded = 1;
     d->first = n->args && (n->args->flags & F_EVENTS) ? n->args->events_at : 0;
     d->events_at = SIZE_MAX; d->known = 0xff;
+    if (n->kind == N_CALL) {
+        d->known &= n->a->expands_known; d->expanding |= n->a->expands_value;
+        return events_fold(p, d, n->a, 0);
+    }
     return list ? target_parts(p->ctx, n) : 0;
 }
 /* Part o of a display's item, whose events, the log's last, only count
@@ -9798,7 +9813,8 @@ static void leaf_counted(Parser *p, Items *d, Node *o) {
     d->counted++;
 }
 /* Part o's events, recorded, folded into d's; a dictionary's, by
- * whether they are a value's, among its keys' or values' (Range). */
+ * whether they are a value's, among its keys' or values', and a call's,
+ * by whether they are a keyword's (Range). */
 static int events_fold(Parser *p, Items *d, Node *o, int value) {
     if (!(o->flags & F_EVENTS) || (o->flags & F_ANALYSED)) { d->recorded = 0; return 0; }
     if (o->events_at < d->events_at) d->events_at = o->events_at;
@@ -9808,12 +9824,14 @@ static int events_fold(Parser *p, Items *d, Node *o, int value) {
     d->ranges[value][d->ranges_len[value]++] = (Range){o->events_at, o->events_end};
     return 0;
 }
-/* Item folded into display n's (Items): a dictionary's key and value
- * or unpacked mapping, a set's element, emitted as they are parsed
- * (display_item). */
+/* Item folded into display or call n's (Items): a dictionary's key and
+ * value or unpacked mapping, a set's element, emitted as they are parsed
+ * (display_item), a call's argument. */
 static int items_fold(Parser *p, Node *n, Node *item) {
     Items *d = n->items;
-    if (n->kind == N_DICT) {
+    if (n->kind == N_CALL) {
+        if (events_fold(p, d, item, item->kind == N_KEYWORD || item->kind == N_MAPPING)) return -1;
+    } else if (n->kind == N_DICT) {
         if (item->kind != N_MAPPING && events_fold(p, d, item->a, 0)) return -1;
         if (events_fold(p, d, item->kind == N_MAPPING ? item->a : item->b, 1)) return -1;
     } else if (events_fold(p, d, item, -1)) return -1;
@@ -9830,13 +9848,13 @@ static int items_fold(Parser *p, Node *n, Node *item) {
     d->count++;
     return 0;
 }
-/* Item, just appended to display n, whose items' steps were all emitted
- * so far unless not emitted: its expands summaries, while its parts are
- * whole, in its program's mode and a loop iterable's (expanding); and
- * the item before it folded. One between its first and last goes, a
- * dictionary's key and value with it, which nothing reads once it is,
- * while its program emits it as it is parsed and no annotation's text
- * is made of it. */
+/* Item, just appended to display or general call n, whose items' steps
+ * were all emitted so far unless not emitted: its expands summaries,
+ * while its parts are whole, in its program's mode and a loop iterable's
+ * (expanding); and those before it folded. One between its first and
+ * last goes, a dictionary's key and value with it, a keyword's name kept
+ * (keyword_named), which nothing reads once it is, while its program
+ * emits it as it is parsed and no annotation's text is made of it. */
 static int items_add(Parser *p, Node *n, Node *item, int emitted) {
     if (p->emitting) expands(item, 0), expands(item, modes(p->emitting));
     if (item == n->args) return 0;
@@ -9846,24 +9864,36 @@ static int items_add(Parser *p, Node *n, Node *item, int emitted) {
     /* A dictionary's value is last, then its key. */
     if (n->kind != N_DICT) leaf_counted(p, d, item);
     else if (item->kind != N_MAPPING) leaf_counted(p, d, item->b), leaf_counted(p, d, item->a);
-    item = *d->link;
-    if (items_fold(p, n, item)) return -1;
-    Node *parts[2] = {n->kind == N_DICT ? item->a : NULL, n->kind == N_DICT ? item->b : NULL};
-    if (item != n->args && p->emitting && !(p->future_annotations && p->unevaluated) && d->recorded && d->emitted && node_retires(p, item)) {
+    for (Node *last = item; (item = *d->link) != last;) {
+        if (items_fold(p, n, item)) return -1;
+        Node *parts[2] = {n->kind == N_DICT ? item->a : NULL, n->kind == N_DICT ? item->b : NULL};
+        if (item == n->args || !p->emitting || (p->future_annotations && p->unevaluated) || !d->recorded || !d->emitted || !node_retires(p, item)) {
+            d->link = &item->next; continue;
+        }
+        if (item->kind == N_KEYWORD) {
+            if (grow(p->ctx, (void **)&d->names, &d->names_cap, d->names_len + 1, sizeof(char *))) return -1;
+            d->names[d->names_len++] = item->name.text, item->name.text = NULL;
+        }
         *d->link = item->next, free_parsed(p, item);
         for (int i = 0; i < 2; i++) if (parts[i] && node_retires(p, parts[i])) free_parsed(p, parts[i]);
-    } else d->link = &item->next;
+    }
     return 0;
 }
-/* Display n's items all folded as it completes; a list's or tuple's
- * parts, when each has some. */
+/* Whether call n has a keyword argument name, among those that went too. */
+static int keyword_named(Node *n, const char *name) {
+    for (Node *a = n->args; a; a = a->next) if (a->kind == N_KEYWORD && !strcmp(a->name.text, name)) return 1;
+    for (size_t i = 0; n->items && i < n->items->names_len; i++) if (!strcmp(n->items->names[i], name)) return 1;
+    return 0;
+}
+/* Display or general call n's items all folded as it completes; a
+ * list's or tuple's parts, when each has some. */
 static int items_end(Parser *p, Node *n) {
     if (!n->items && items_begin(p, n)) return -1;
     Items *d = n->items;
     if (!d->link) return 0;
     for (Node *item; (item = *d->link); d->link = &item->next) if (items_fold(p, n, item)) return -1;
     d->link = NULL;
-    if (n->kind == N_DICT || n->kind == N_SET) return 0;
+    if (n->kind == N_DICT || n->kind == N_SET || n->kind == N_CALL) return 0;
     n->flags |= F_TARGETS;
     if (!d->parts_ok) return 0;
     d->parts[0] = (Part){(unsigned char)n->kind, 0, 0, 0, d->parts->recorded, 0, 0, (uint32_t)n->line, (uint32_t)n->line, (uint32_t)d->parts_len, d->count, d->star, 0, 0, 0};
@@ -9890,7 +9920,7 @@ static int parse_children_of(Parser *p, Node *n) {
         if (operand && !(n->folded = unary(p->ctx, '-', operand))) return -1;
     }
     if (n->kind == N_ATTR || n->kind == N_INDEX) n->object_end = n->a->flags & F_EMITTED ? n->a->steps_end + 1 : 0;
-    if (((n->kind == N_LIST || n->kind == N_TUPLE || n->kind == N_DICT || n->kind == N_SET) && items_end(p, n)) || target_facts(p->ctx, n) || list_parts(p, n) || definition_head(p->ctx, n)) return -1;
+    if (((n->kind == N_LIST || n->kind == N_TUPLE || n->kind == N_DICT || n->kind == N_SET || (n->kind == N_CALL && n->items)) && items_end(p, n)) || target_facts(p->ctx, n) || list_parts(p, n) || definition_head(p->ctx, n)) return -1;
     if (n->flags & (F_EVENTS | F_ANALYSED)) return 0;
     if (n->kind == N_COMPREHENSION) return comprehension_recorded(p, n);
     if (n->kind == N_ANNASSIGN) return annotated_recorded(p, n);
@@ -9937,7 +9967,8 @@ static int parse_children_of(Parser *p, Node *n) {
     size_t at = e->len, total = 0, next = e->len;
     int ordered = 1;
     Children k = {n, NULL, 0};
-    /* A display's items', folded; a dictionary's keys' come before its values'. */
+    /* A display's or call's items', folded; a dictionary's keys' come
+     * before its values', a call's keywords' after its other arguments'. */
     Items *d = n->items;
     if (d && !d->recorded) return 0;
     if (d) {

@@ -474,7 +474,11 @@ own reports no difference over the specification tests and `Lib`. An
 item whose only event counts its own node, a literal, gives that event
 up as it is appended, and the display counts it in its own; every
 scope's count of nodes, which a call's step budget reads, stays the same
-over the specification tests and `Lib`.
+over the specification tests and `Lib`. A general call's arguments fold
+the same way once its first starred or ninth argument makes it one: the
+callee's events first, then its positional arguments', then its
+keywords', and the names of keywords that went, so that a repeated one
+is still found.
 
 ## Remaining stages
 

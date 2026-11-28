@@ -171,6 +171,7 @@ for source, message, position in (
         ("x = yield 2", "'yield' outside function", (1, 5, 1, 12)),
         ("await x", "'await' outside function", (1, 1, 1, 8)),
         ("f(a=1, a=2)", "keyword argument repeated: a", (1, 8, 1, 11)),
+        ("f(*b, a=1, c=2, d=3, a=4)", "keyword argument repeated: a", (1, 22, 1, 25)),
         ("[x async for x in y]", "asynchronous comprehension outside of an asynchronous function", (1, 1, 1, 21)),
         ("async def f(): yield from x", "'yield from' inside async function", (1, 16, 1, 28)),
         ("[i := 0 for i in x]", "assignment expression cannot rebind comprehension iteration variable 'i'", (1, 2, 1, 3)),
