@@ -4908,6 +4908,7 @@ static Node *too_complex(Parser *);
 static Node *finished(Parser *, Node *);
 static int items_add(Parser *, Node *, Node *, int);
 static void free_since(Parser *, size_t);
+static void free_parsed(Parser *, Node *);
 static int keyword_named(Node *, const char *);
 static int expands(Node *, int);
 static int modes(Program *);
@@ -9200,13 +9201,13 @@ static Node *statement_body(Parser *p, int emits) {
         Scope *scope = n ? parse_scope(p) : NULL;
         if (!scope) return NULL;
         p->pos++;
-        Node **tail = &n->args;
-        /* Each name is declared in the body's scope, reported at the statement. */
+        /* Each name is declared in the body's scope, reported at the
+         * statement; its event holds its text, so it goes. */
         parse_record(p, n);
         do {
             Node *name = identifier(p);
             if (!name || name_event(p->ctx, &p->events, EV_BIND, n->kind == N_GLOBAL ? S_GLOBAL : S_NONLOCAL, scope, name, n)) return NULL;
-            *tail = name; tail = &name->next;
+            free_parsed(p, name);
         } while (take(p, ','));
         return parse_recorded(p, n, scope, 1) ? NULL : n;
     }
@@ -9786,7 +9787,6 @@ static int node_retires(Parser *p, Node *n) {
     return !(n->flags & F_KEEP) && n != p->body.head && n != p->completed && !node_root(p->unit, n->scope) && !n->folded &&
            n->kind != N_DEF && n->kind != N_LAMBDA && n->kind != N_CLASS && n->kind != N_COMPREHENSION;
 }
-static void free_parsed(Parser *, Node *);
 /* A completed node's links, which nothing reads once another node
  * completes: its parts go, but completing and those the parse reads later. */
 static void release_links(Parser *p, Node *n, Node *completing) {
@@ -10675,7 +10675,6 @@ static void free_node(Node *n) {
  * but those the parse reads when it ends (F_KEEP): the first statement
  * and the module's annotations. A deferred compiler error keeps the
  * source its node covers. */
-static void free_parsed(Parser *, Node *);
 static void free_lines(Parser *p, size_t start) {
     SPYValue *unit = p->unit;
     if (p->completed) { Node *completed = p->completed; p->completed = NULL; release_links(p, completed, NULL); }
