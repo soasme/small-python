@@ -4782,7 +4782,8 @@ static int inlined_comprehension(SPYValue *env) {
     return scope && scope->kind == S_COMPREHENSION && scope->op != N_TUPLE;
 }
 enum { P_POSITIONAL, P_POSONLY, P_VARARGS, P_KWONLY, P_KWARGS };
-typedef struct { int kind; const char *start; size_t len, line, level; } Token;
+/* A token: its kind, its text, its line and how many brackets enclose it. */
+typedef struct { const char *start; size_t len; uint32_t line; uint16_t kind, level; } Token;
 typedef struct Parser {
     SPYContext *ctx;
     Token *tokens;
@@ -4956,7 +4957,7 @@ static Scope *scope_new(SPYContext *, Scope *, int);
 static void scope_adopt(Scope *, Scope *);
 static int token_add(Parser *p, int kind, const char *s, size_t n, size_t line) {
     if (grow(p->ctx, (void **)&p->tokens, &p->cap, p->len + 1, sizeof(Token))) return -1;
-    p->tokens[p->len++] = (Token){kind, s, n, line, 0};
+    p->tokens[p->len++] = (Token){s, n, (uint32_t)line, (uint16_t)kind, 0};
     return 0;
 }
 enum { L_RAW = 1, L_FORMAT = 2, L_BYTES = 4, L_TEMPLATE = 8, L_MULTILINE = 16 };
