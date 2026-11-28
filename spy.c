@@ -18741,9 +18741,11 @@ typedef struct {
  * the names its code uses (co_names, code_names): use says whether the
  * name is one it may report as a name (USE_NAME), or always reports
  * (USE_ALWAYS: an attribute or a name an import reads), or is an
- * inlined comprehension's, whose program's uses follow (USE_INLINE). */
+ * inlined comprehension's, whose program's uses follow (USE_INLINE).
+ * An attribute's has its cache after its name's, an inlined
+ * comprehension's its scope; its text follows. */
 enum { USE_NONE, USE_NAME, USE_ALWAYS, USE_INLINE };
-struct Operand { struct Operand *next; int use; Scope *inlined; AttributeOperand attribute; NameOperand name; char text[]; };
+struct Operand { struct Operand *next; int use; NameOperand name; union { AttributeOperand attribute; Scope *inlined; } as[]; };
 struct Program { Instruction *items; size_t len, cap, tested, entry; int calls, display, namespace, unbinds, loads; size_t split; /* where an operator's own steps began after its left operand's */ ImportRecord *imports; Operand *operands, *last; SPYValue **values; size_t values_len, values_cap; };
 /* The values a program owns (emit_value). */
 static void program_edges(Program *code, Visit visit, void *data) {
@@ -19057,24 +19059,24 @@ static int expanding(Node *n, int calls) {
 }
 static size_t emit_line(SPYContext *c, Program *p, int op, Node *n, size_t line, int arg);
 static void emit_value(SPYContext *, Program *, Node *, SPYValue *);
-/* An operand of text for p, which owns it, put after p's others; NULL
- * with an error. */
-static Operand *operand_new(SPYContext *c, Program *p, const char *text, int use) {
+/* An operand of text for p, which owns it, put after p's others, with
+ * room for its attribute cache or scope (as); NULL with an error. */
+static Operand *operand_new(SPYContext *c, Program *p, const char *text, int use, size_t as) {
     size_t len = strlen(text);
-    Operand *o = allocate(c, sizeof(*o) + len + 1);
+    Operand *o = allocate(c, sizeof(*o) + as + len + 1);
     if (!o) return NULL;
-    memcpy(o->text, text, len + 1);
-    o->use = use; o->name.text = o->text; o->attribute.name = &o->name;
+    o->name.text = memcpy((char *)o->as + as, text, len + 1);
+    o->use = use;
     if (p->last) p->last->next = o; else p->operands = o;
     p->last = o;
     return o;
 }
 /* The operand of attribute node n for p. */
 static AttributeOperand *attribute_operand(SPYContext *c, Program *p, Node *n) {
-    Operand *o = operand_new(c, p, n->name.text, USE_ALWAYS);
+    Operand *o = operand_new(c, p, n->name.text, USE_ALWAYS, sizeof(AttributeOperand));
     if (!o) return NULL;
-    o->attribute.line = (int)n->line;
-    return &o->attribute;
+    o->as->attribute.name = &o->name; o->as->attribute.line = (int)n->line;
+    return &o->as->attribute;
 }
 /* Emit op with arg, its operands from n, at n's line. */
 static size_t emit(SPYContext *c, Program *p, int op, Node *n, int arg) { return emit_line(c, p, op, n, n ? n->line : 0, arg); }
@@ -19092,7 +19094,7 @@ static size_t emit_line(SPYContext *c, Program *p, int op, Node *n, size_t line,
     else p->items[p->len++] = (Instruction){.line = (uint32_t)line, .arg = arg, .other = (uint32_t)test};
     p->items[pc].op = op; p->items[pc].step = c->steps ? c->steps[op] : NULL;
     if (op == BC_NAME || op == BC_INTERPOLATION || op == BC_DEFAULT || ((op == BC_STORE || op == BC_NAMED || op == BC_DELETE) && n->kind == N_NAME) || (op == BC_ARG && arg == N_KEYWORD))
-        { Operand *o = operand_new(c, p, n->name.text, op == BC_NAME || op == BC_STORE || op == BC_NAMED || op == BC_DELETE ? USE_NAME : USE_NONE);
+        { Operand *o = operand_new(c, p, n->name.text, op == BC_NAME || op == BC_STORE || op == BC_NAMED || op == BC_DELETE ? USE_NAME : USE_NONE, 0);
           p->items[pc].name = o ? &o->name : NULL; }
     if ((op == BC_ATTR || op == BC_SET_TARGET || op == BC_LOAD_TARGET || op == BC_SAVE_TARGET || op == BC_DELETE) && n->kind == N_ATTR)
         p->items[pc].attribute = attribute_operand(c, p, n);
@@ -19100,8 +19102,8 @@ static size_t emit_line(SPYContext *c, Program *p, int op, Node *n, size_t line,
         p->items[pc].definition = !n ? NULL : n->kind == N_TYPEALIAS ? body_scope(c, n->b) :
                                   n->kind == N_DEF || n->kind == N_LAMBDA || n->kind == N_CLASS || n->kind == N_COMPREHENSION ? body_scope(c, n) : NULL;
     if (op == BC_COMPREHENSION && n->op != N_TUPLE && p->items[pc].definition) {
-        Operand *o = operand_new(c, p, "", USE_INLINE);
-        if (o) o->inlined = p->items[pc].definition;
+        Operand *o = operand_new(c, p, "", USE_INLINE, sizeof(Scope *));
+        if (o) o->as->inlined = p->items[pc].definition;
     }
     return pc;
 }
@@ -19185,7 +19187,7 @@ static Mark emit_after(Program *p, Mark a, Mark b, size_t *pc) {
 }
 /* Remove attribute's operand from p, whose step goes. */
 static void operand_drop(Program *p, AttributeOperand *attribute) {
-    Operand *o = (Operand *)((char *)attribute - offsetof(Operand, attribute)), **at = &p->operands, *before = NULL;
+    Operand *o = (Operand *)((char *)attribute - offsetof(Operand, as)), **at = &p->operands, *before = NULL;
     while (*at != o) before = *at, at = &(*at)->next;
     *at = o->next;
     if (p->last == o) p->last = before;
@@ -20891,7 +20893,7 @@ static void case_begin(Parser *parser, Program *p, Node *item, Case *k, Program 
     size_t pc = names && !grow(c, (void **)&p->values, &p->values_cap, p->values_len + 1, sizeof(*p->values)) ? emit_pattern(c, p, item, P_STORE, count) : SIZE_MAX;
     if (pc != SIZE_MAX) { p->values[p->values_len++] = names; p->items[pc].constant = names; }
     else spy_release(names);
-    for (size_t i = 0; pc != SIZE_MAX && i < count; i++) operand_new(c, p, k->names[i], USE_NAME);
+    for (size_t i = 0; pc != SIZE_MAX && i < count; i++) operand_new(c, p, k->names[i], USE_NAME, 0);
     /* A guard emitted as it was parsed (case_header) follows the pattern's steps. */
     k->guard = SIZE_MAX;
     if (guard) {
@@ -21010,20 +21012,20 @@ static void emit_import(SPYContext *c, Program *p, Node *n) {
     ImportItem *each = r->items;
     /* It uses its module, then each name it imports, a dotted import's
      * parts when it binds the last, and the name it binds. */
-    if (n->kind == N_FROM) operand_new(c, p, module, USE_ALWAYS);
+    if (n->kind == N_FROM) operand_new(c, p, module, USE_ALWAYS, 0);
     for (Node *item = n->args; item; item = item->next, each++) {
         if (item->kind == N_STAR) { *each = (ImportItem){place_text(&text, "*"), NULL, 0}; continue; }
         Node *binding = item->b ? item->b : item->a->a ? item->a->a : item->a;
         each->name = place_text(&text, source_name(item->a));
         each->bind = place_text(&text, binding->name.text);
         each->as = item->b != NULL;
-        operand_new(c, p, each->name, USE_ALWAYS);
+        operand_new(c, p, each->name, USE_ALWAYS, 0);
         for (const char *dot = n->kind == N_IMPORT && item->b ? strchr(each->name, '.') : NULL; dot; dot = strchr(dot + 1, '.')) {
-            Operand *part = operand_new(c, p, dot + 1, USE_ALWAYS);
-            char *end = part ? strchr(part->text, '.') : NULL;
+            Operand *part = operand_new(c, p, dot + 1, USE_ALWAYS, 0);
+            char *end = part ? strchr(part->name.text, '.') : NULL;
             if (end) *end = 0;
         }
-        operand_new(c, p, each->bind, USE_NAME);
+        operand_new(c, p, each->bind, USE_NAME, 0);
     }
     emit(c, p, BC_NONE, n, 0);
     size_t pc = emit(c, p, BC_IMPORT, n, 1);
@@ -21861,9 +21863,9 @@ static int code_name_use(ClosureNames *w, Scope *scope, const char *name) {
 /* The names program p of scope uses, in the order it uses them. */
 static int code_names_program(ClosureNames *w, Scope *scope, Program *p) {
     for (Operand *o = p ? p->operands : NULL; o; o = o->next) {
-        int status = o->use == USE_ALWAYS ? code_name_add(w, o->text) :
-                     o->use == USE_INLINE ? code_names_program(w, o->inlined, o->inlined->code ? o->inlined->code : o->inlined->flat) :
-                     o->use == USE_NAME && strcmp(o->text, "__debug__") ? code_name_use(w, scope, o->text) : 0; /* __debug__ is a constant */
+        int status = o->use == USE_ALWAYS ? code_name_add(w, o->name.text) :
+                     o->use == USE_INLINE ? code_names_program(w, o->as->inlined, o->as->inlined->code ? o->as->inlined->code : o->as->inlined->flat) :
+                     o->use == USE_NAME && strcmp(o->name.text, "__debug__") ? code_name_use(w, scope, o->name.text) : 0; /* __debug__ is a constant */
         if (status) return -1;
     }
     return 0;
