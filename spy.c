@@ -36640,12 +36640,22 @@ static NO_INLINE SPYValue *decorate_step(SPYContext *c, Machine *m, SPYValue *de
  * the stack. A bound
  * method's function takes its self first, and a plain class's Python
  * __init__ the new instance, the call's value on the stack (CALL_INIT), as
- * in stack_call; a builtin or a class given no keywords is called as a
- * plain call of the arguments is (operand_dispatch). */
+ * in stack_call; a call of no keywords is a plain call of the arguments
+ * (stack_call). */
 static NO_INLINE SPYValue *keyword_call(SPYContext *c, Machine *m, SPYValue **env) {
     SPYValue *keywords = machine_pop(m), *args = machine_pop(m), *callee = machine_pop(m), *result = NULL, *function = NULL, *self = NULL;
-    SPYValue *allocate = NULL, *direct = type_called(c, callee), *seq;
-    int plain = 0, init = 0, id, called = 0;
+    if (!keywords->as.map.len && args->as.seq.len <= CALL_COUNT) {
+        size_t argc = args->as.seq.len;
+        spy_release(keywords);
+        if (grow_array(c, (void **)&m->stack, &m->cap, m->len + argc + 1, sizeof(*m->stack))) { spy_release(args); spy_release(callee); return NULL; }
+        m->stack[m->len++] = callee;
+        for (size_t i = 0; i < argc; i++) m->stack[m->len++] = spy_retain(args->as.seq.items[i]);
+        spy_release(args);
+        Instruction call = {.arg = (int)argc, .line = (uint32_t)c->line};
+        return stack_call(c, m, &call, env);
+    }
+    SPYValue *allocate = NULL, *direct = type_called(c, callee);
+    int plain = 0, init = 0, called = 0;
     ptrdiff_t at;
     SPYValue *pair[2];
     /* type.__call__ of a class whose __init__ or __new__ runs on the
@@ -36678,10 +36688,6 @@ static NO_INLINE SPYValue *keyword_call(SPYContext *c, Machine *m, SPYValue **en
     }
     else if (!called && (function = bound_function(c, callee)) && string_keys(c, keywords))
         self = spy_retain(callee->type == SPY_METHOD ? callee->as.method.self : callee);
-    /* A builtin subclass's call that may run Python code (class_converted). */
-    else if (callee->type == SPY_CLASS && !keywords->as.map.len &&
-             (seq = class_converted(c, m, callee, called, args->as.seq.len, args->as.seq.items, unchanged, NULL)) != c->unbound)
-        result = seq;
     else if (callee->type == SPY_CLASS && (function = called ? called_init(c, callee, &plain) : class_init(c, callee, &plain)) &&
              machine_function(c, function) && string_keys(c, keywords)) {
         self = init_instance(c, callee, plain, args->as.seq.len, args->as.seq.items, keywords);
@@ -36711,25 +36717,13 @@ static NO_INLINE SPYValue *keyword_call(SPYContext *c, Machine *m, SPYValue **en
                 c->error_type[0])) ;
     else if ((callee->type == SPY_NATIVE || callee->type == SPY_BOUND_METHOD) && string_keys(c, keywords) &&
                key_consumer(c, m, callee, args->as.seq.len, args->as.seq.items, map_items(keywords), keywords->as.map.len)) ;
-    else if (!keywords->as.map.len && checks_call(c, m, builtin_id(callee), args->as.seq.len, args->as.seq.items, &result)) ;
-    else if (!keywords->as.map.len && (index_arguments(c, callee, -1, args->as.seq.len, args->as.seq.items) ||
-                                                (args->as.seq.len <= INDEX_MOST && buffer_arguments(c, callee, -1, args->as.seq.len, args->as.seq.items)))) {
-        SPYValue *argv[INDEX_MOST];
-        for (size_t i = 0; i < args->as.seq.len; i++) argv[i] = spy_retain(args->as.seq.items[i]);
-        result = indexed_call(c, m, callee, -1, NULL, args->as.seq.len, argv);
-    } else if (keywords->as.map.len == 1 && (at = keyword_index(c, callee, args->as.seq.len, map_items(keywords))) >= 0)
+    else if (keywords->as.map.len == 1 && (at = keyword_index(c, callee, args->as.seq.len, map_items(keywords))) >= 0)
         result = keyword_indexed(c, m, callee, args->as.seq.len, args->as.seq.items, map_items(keywords), at);
     else if (keywords->as.map.len == 2 && keyword_pair(callee, args->as.seq.len, map_items(keywords), pair))
         result = keyword_pair_indexed(c, m, callee, args->as.seq.len, args->as.seq.items, pair);
-    else if (keywords->as.map.len && args->as.seq.len == 1 && (callee->type == SPY_CLASS || callee->type == SPY_BOUND_METHOD) &&
+    else if (args->as.seq.len == 1 && (callee->type == SPY_CLASS || callee->type == SPY_BOUND_METHOD) &&
                string_keys(c, keywords) && consumer_of(c, callee, -1, 1, args->as.seq.items) >= 0 &&
                dict_consumer(c, m, callee, args->as.seq.items[0], spy_retain(keywords))) ;
-    else if (!keywords->as.map.len && (id = consumer_of(c, callee, -1, args->as.seq.len, args->as.seq.items)) >= 0)
-        /* As a stack call's consumer, a starred call's (stack_call). */
-        consume_traced(c, m, id, callee, -1, NULL, args->as.seq.len ? spy_retain(args->as.seq.items[0]) : NULL,
-                       args->as.seq.len > 3 ? set_rest(c, args->as.seq.len, args->as.seq.items) :
-                       args->as.seq.len > 1 ? spy_retain(args->as.seq.items[1]) : NULL,
-                       args->as.seq.len > 3 ? c->unbound : args->as.seq.len > 2 ? args->as.seq.items[2] : NULL);
     else if (print_instances(c, callee, args->as.seq.len, args->as.seq.items, entries_file(map_items(keywords), keywords->as.map.len)) &&
              string_keys(c, keywords)) {
         /* print takes its objects atop m's stack, as a plain call's (stack_call). */
@@ -36741,25 +36735,6 @@ static NO_INLINE SPYValue *keyword_call(SPYContext *c, Machine *m, SPYValue **en
             int status = print_call_step(c, m, argc, argc, keywords->as.map.len ? keywords : NULL, &printing, env);
             result = status == 1 ? spy_retain(c->types[SPY_STRING]) : status ? NULL : spy_none(c);
         }
-    } else if (!keywords->as.map.len && (args->as.seq.len == 1 || (args->as.seq.len == 2 && empty_format(c, callee, args->as.seq.items[1]))) &&
-               !c->error_type[0] && (repr_job(c, callee, args->as.seq.items[0]) ||
-                (is_builtin(callee, B_ASCII) && repr_job(c, c->field_calls[0], args->as.seq.items[0])))) {
-        /* str(), repr() and ascii() of a container take it atop m's
-         * stack under the callee, as a plain call's (repr_call). */
-        size_t len = m->len;
-        if (machine_push_all(c, m, 2, (SPYValue *[]){spy_retain(callee), spy_retain(args->as.seq.items[0])}))
-            while (m->len > len) spy_release(machine_pop(m));
-        else result = is_builtin(callee, B_ASCII) ? ascii_call(c, m, env) : repr_call(c, m, env);
-    } else if (!keywords->as.map.len && args->as.seq.len <= 3 && !c->error_type[0] &&
-               (seq = searched(callee, -1, args->as.seq.len, args->as.seq.items, &id)))
-        /* A search compares on m as a plain call's does. */
-        result = call_searched(c, m, callee, seq, id, args->as.seq.len, args->as.seq.items, 0, env);
-    else if (!keywords->as.map.len && args->as.seq.len <= 9 &&
-               (callee->type == SPY_NATIVE || callee->type == SPY_CLASS || callee->type == SPY_METHOD || callee->type == SPY_BOUND_METHOD) &&
-               !c->error_type[0]) {
-        SPYValue *slots[10], **argv = slots + 1;
-        for (size_t i = 0; i < args->as.seq.len; i++) argv[i] = spy_retain(args->as.seq.items[i]);
-        result = operand_dispatch(c, m, NULL, spy_retain(callee), -1, args->as.seq.len, argv, env);
     } else if (class_maker(c, callee, args->as.seq.len, args->as.seq.items) && string_keys(c, keywords) && !c->error_type[0])
         result = class_make(c, m, callee, args->as.seq.len, args->as.seq.items, keywords, 0);
     else if (!c->error_type[0]) result = step_keywords(c, m, callee, args->as.seq.len, args->as.seq.items, keywords);
