@@ -12914,14 +12914,16 @@ static int set_slice(SPYContext *c, SPYValue *v, SPYValue *key, SPYValue *source
     }
     spy_release(result); spy_release(items); return c->error_type[0] ? -1 : 0;
 }
-static SPYValue *dict_subscript(SPYContext *c, SPYValue *dict, SPYValue *self, SPYValue *key) {
+/* Key's value in dict, self's storage, or the __missing__ of self's
+ * class called for an absent one: on machine m, when given, m's call (callk). */
+static SPYValue *dict_subscript(SPYContext *c, Machine *m, SPYValue *dict, SPYValue *self, SPYValue *key) {
     ptrdiff_t i = map_find(dict, key);
     if (i >= 0) return spy_retain(dict->as.map.items[i].value);
     if (c->error_type[0]) return NULL;
     if (self->type == SPY_INSTANCE) {
         SPYValue *missing = special_method(c, self, "__missing__");
         if (missing) {
-            SPYValue *result = call(c, missing, 1, &key);
+            SPYValue *result = m ? callk(c, m, missing, 1, (SPYValue *[]){spy_retain(key)}, unchanged, NULL) : call(c, missing, 1, &key);
             spy_release(missing); return result;
         }
     }
@@ -12942,7 +12944,7 @@ static SPYValue *get_index(SPYContext *c, SPYValue *v, SPYValue *key) {
         if (i < 0) i += len;
         if (i >= 0 && i < len) return spy_retain(v->as.seq.items[i]);
     }
-    if (v->type == SPY_DICT) return dict_subscript(c, v, v, key);
+    if (v->type == SPY_DICT) return dict_subscript(c, NULL, v, v, key);
     if (v->type == SPY_RANGE) return range_index(c, v, key);
     if (v->type == SPY_CLASS && v->as.map.meta) {
         SPYValue *method = special_method(c, v, "__getitem__");
@@ -12963,7 +12965,7 @@ static SPYValue *get_index(SPYContext *c, SPYValue *v, SPYValue *key) {
     SPYValue *base = builtin_base(c, v, "__getitem__", NULL);
     if (base) {
         /* dict subclasses consult __missing__ for absent keys. */
-        if (is_dict(base)) return dict_subscript(c, base, v, key);
+        if (is_dict(base)) return dict_subscript(c, NULL, base, v, key);
         return get_index(c, base, key);
     }
     if (v->type == SPY_INSTANCE || v->type == SPY_MAPPINGPROXY || v->type == SPY_FRAME_LOCALS || v->type == SPY_MEMORYVIEW) {
@@ -12972,7 +12974,7 @@ static SPYValue *get_index(SPYContext *c, SPYValue *v, SPYValue *key) {
         SPYValue *result = call(c, method, 1, &key);
         spy_release(method); return result;
     }
-    if (is_dict(v)) return dict_subscript(c, v, v, key);
+    if (is_dict(v)) return dict_subscript(c, NULL, v, v, key);
     if (v->type != SPY_LIST && v->type != SPY_TUPLE && v->type != SPY_STRING && v->type != SPY_BYTES && v->type != SPY_BYTEARRAY)
         return errorf(c, "TypeError", "'%s' object is not subscriptable", type_name(v));
     if (key->type == SPY_SLICE) return get_slice(c, v, key);
@@ -33027,12 +33029,18 @@ static SPYValue *keyed_iterated(SPYContext *c, Machine *m, SPYValue *it, SPYValu
     top->value = again;
     return NULL;
 }
-static NO_INLINE int key_consumer(SPYContext *c, Machine *m, SPYValue *callee, size_t positional, SPYValue *const *argv,
-                                  const Entry *kw, size_t kwc) {
+/* The keyed consumer callee begins (key_consumer): list.sort and
+ * sorted() KEY_SORT, min() KEY_MIN, max() KEY_MAX; else 0. */
+static int keyed_callee(SPYValue *callee) {
     int id = callee->type == SPY_NATIVE && callee->as.native.call == builtin ? (int)(intptr_t)callee->as.native.data : -1;
     int method = callee->type == SPY_BOUND_METHOD && !callee->as.bound.module && callee->as.bound.method == M_SORT;
+    return method || id == B_SORTED ? KEY_SORT : id == B_MIN ? KEY_MIN : id == B_MAX ? KEY_MAX : 0;
+}
+static NO_INLINE int key_consumer(SPYContext *c, Machine *m, SPYValue *callee, size_t positional, SPYValue *const *argv,
+                                  const Entry *kw, size_t kwc) {
+    int keyed = keyed_callee(callee), id = callee->type == SPY_NATIVE ? (int)(intptr_t)callee->as.native.data : -1;
+    int method = callee->type == SPY_BOUND_METHOD;
     if (method) callee = callee->as.bound.self;
-    int keyed = method || id == B_SORTED ? KEY_SORT : id == B_MIN ? KEY_MIN : id == B_MAX ? KEY_MAX : 0;
     if (!keyed || (method ? positional != 0 : id == B_SORTED ? positional != 1 : !positional)) return 0;
     SPYValue *key = NULL, *reverse = NULL, *empty = NULL;
     int unknown = 0;
@@ -36038,7 +36046,8 @@ again:
         memcpy(held, argv, argc * sizeof(*argv));
         m->len -= argc + 1;
         function = hash_call_step(c, m, callee, -1, argc, held, key, env);
-        result = function || c->error_type[0] ? NULL : call_plain(c, callee, -1, NULL, argc, held);
+        /* Hashed in C, it is the step, which may leave a call (step_machine). */
+        result = function || c->error_type[0] ? NULL : step_native(c, m, callee, -1, NULL, argc, held, NULL);
         release_all(argc, held); spy_release(callee);
         return function ? spy_retain(c->types[SPY_STRING]) : result;
     }
@@ -36559,7 +36568,8 @@ static NO_INLINE SPYValue *decorate_step(SPYContext *c, Machine *m, SPYValue *de
  * (stack_call). */
 static NO_INLINE SPYValue *keyword_call(SPYContext *c, Machine *m, SPYValue **env) {
     SPYValue *keywords = machine_pop(m), *args = machine_pop(m), *callee = machine_pop(m), *result = NULL, *function = NULL, *self = NULL;
-    if (!keywords->as.map.len && args->as.seq.len <= CALL_COUNT) {
+    /* A keyed consumer's call takes the keyed path below, as with keywords. */
+    if (!keywords->as.map.len && args->as.seq.len <= CALL_COUNT && !keyed_callee(callee)) {
         size_t argc = args->as.seq.len;
         spy_release(keywords);
         if (grow_array(c, (void **)&m->stack, &m->cap, m->len + argc + 1, sizeof(*m->stack))) { spy_release(args); spy_release(callee); return NULL; }
@@ -54982,7 +54992,7 @@ static SPYValue *slot_call(SPYContext *c, size_t argc, SPYValue *const *argv, SP
         if (step_machine(c)) return comparek(c, step_machine(c), spy_retain(argv[0]), spy_retain(value), COMPARE_IN, unchanged, NULL);
         return comparison(c, O_IN, argv[0], value);
     case SLOT_GETITEM:
-        return (type == SPY_DICT || type == SPY_FROZENDICT) ? dict_subscript(c, value, self, argv[0]) : get_index(c, value, argv[0]);
+        return (type == SPY_DICT || type == SPY_FROZENDICT) ? dict_subscript(c, step_machine(c), value, self, argv[0]) : get_index(c, value, argv[0]);
     case SLOT_SETITEM: return set_index(c, value, argv[0], argv[1]) ? NULL : spy_none(c);
     case SLOT_DELITEM: return delete_index(c, value, argv[0]) ? NULL : spy_none(c);
     case SLOT_BOOL: return spy_bool(c, truthy(value));
