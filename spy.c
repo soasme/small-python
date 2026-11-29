@@ -4323,10 +4323,10 @@ static int lazy_name(Buffer *, SPYValue *);
  * exceptions, and saved exceptions repr) stay out of the instance __dict__:
  * they live in a dict held by class_cell, which instances do not otherwise
  * use. member_name says which of them attribute access exposes. */
-static SPYValue *hidden_field(SPYValue *v, const char *name) {
+static NO_INLINE SPYValue *hidden_field(SPYValue *v, const char *name) {
     return v->type == SPY_INSTANCE && v->as.map.class_cell ? name_local(v->as.map.class_cell, name) : NULL;
 }
-static int set_hidden_field(SPYContext *c, SPYValue *v, const char *name, SPYValue *value) {
+static NO_INLINE int set_hidden_field(SPYContext *c, SPYValue *v, const char *name, SPYValue *value) {
     if (!v->as.map.class_cell && !(v->as.map.class_cell = value_new(c, SPY_DICT))) return -1;
     return name_set(c, v->as.map.class_cell, name, value);
 }
@@ -5540,7 +5540,7 @@ static void error_token(Parser *p, Token *t) {
         p->error_end = p->error_start; p->error_end_zero = 3;
     }
 }
-static Node *syntax(Parser *p, const char *message) {
+static NO_INLINE Node *syntax(Parser *p, const char *message) {
     p->error_pos = p->pos;
     error_token(p, peek(p));
     spy_error(p->ctx, "SyntaxError", message);
@@ -7812,7 +7812,7 @@ static int unparse_node(Buffer *b, Node *n, int level);
 static int expression_kind(int);
 /* Expression n at level: its text, once made (unparsed), parenthesized
  * above its precedence. */
-static int unparse(Buffer *b, Node *n, int level) {
+static NO_INLINE int unparse(Buffer *b, Node *n, int level) {
     if (!n->unparsed) return unparse_node(b, n, level);
     int wrap = level > n->precedence;
     return (wrap && puts_buffer(b, "(")) || append(b, n->unparsed, n->unparsed_len) || (wrap && puts_buffer(b, ")")) ? -1 : 0;
@@ -13120,7 +13120,7 @@ static SPYValue *integer_ratio(SPYContext *c, SPYValue *a, SPYValue *b) {
     spy_release(numerator); spy_release(denominator); spy_release(quotient);
     return result;
 }
-static SPYValue *big_integer_binary(SPYContext *c, int op, SPYValue *a, SPYValue *b) {
+static NO_INLINE SPYValue *big_integer_binary(SPYContext *c, int op, SPYValue *a, SPYValue *b) {
     switch (op) {
     case '+': return integer_add(c, a, b, 0);
     case '-': return integer_add(c, a, b, 1);
@@ -33438,7 +33438,7 @@ static int sequence_pair(SPYValue *, SPYValue *);
 static size_t python_pair(SPYContext *, SPYValue *, SPYValue *, size_t, size_t *);
 static int sequence_equal_from(SPYContext *, SPYValue *, SPYValue *, size_t, int);
 /* A tuple of n parts, which it takes; NULL when one is. */
-static SPYValue *parts_tuple(SPYContext *c, size_t n, SPYValue **parts) {
+static NO_INLINE SPYValue *parts_tuple(SPYContext *c, size_t n, SPYValue **parts) {
     int whole = 1;
     for (size_t k = 0; k < n; k++) whole = whole && parts[k];
     SPYValue *t = whole ? spy_tuple(c, n, parts) : NULL;
@@ -47488,7 +47488,7 @@ static SPYValue *units_value(SPYContext *c, int type, const uint32_t *items, siz
 
 enum { C_ALPHA, C_DECIMAL, C_DIGIT, C_NUMERIC, C_SPACE, C_UPPER, C_LOWER, C_TITLE, C_CASED, C_IGNORABLE, C_ALNUM };
 /* Bytes classify ASCII only; text uses the generated Unicode 17 properties. */
-static int character_is(int type, int property, uint32_t code) {
+static NO_INLINE int character_is(int type, int property, uint32_t code) {
     if (type != SPY_STRING) {
         int upper = code >= 'A' && code <= 'Z', lower = code >= 'a' && code <= 'z', digit = code >= '0' && code <= '9';
         switch (property) {
