@@ -1458,7 +1458,10 @@ static ALWAYS_INLINE SPYValue *value_link(SPYContext *c, SPYValue *v, int type) 
     c->live++; c->listed++;
     return v;
 }
-static SPYValue *value_alloc(SPYContext *c, int type, size_t tuple_size) {
+/* A new value of type, owned, with room for tuple_size items within a
+ * tuple's; inlined where its type is constant and allocation is hot,
+ * value_alloc elsewhere. */
+static ALWAYS_INLINE SPYValue *value_make(SPYContext *c, int type, size_t tuple_size) {
     SPYValue *v = NULL;
     int size = tuple_size > TUPLE_SHORT ? 0 : size_class(type);
     if (type == SPY_TUPLE && tuple_size < sizeof(c->tuple_cache) / sizeof(*c->tuple_cache)) {
@@ -1475,6 +1478,7 @@ static SPYValue *value_alloc(SPYContext *c, int type, size_t tuple_size) {
     if (type == SPY_TUPLE) { v->as.seq.items = v->as.seq.within; v->as.seq.cap = size ? TUPLE_SHORT : TUPLE_WITHIN; }
     return value_link(c, v, type);
 }
+static NO_INLINE SPYValue *value_alloc(SPYContext *c, int type, size_t tuple_size) { return value_make(c, type, tuple_size); }
 static SPYValue *value_new(SPYContext *c, int type) { return value_alloc(c, type, 0); }
 /* A small int or a float, the most frequent results, unlisted: a spare
  * value reads only its first union member, so clearing the rest is wasted. */
@@ -2085,7 +2089,7 @@ static SPYValue *integer_finish(SPYContext *c, BigInt *big) {
             mem_free(big); return spy_int(c, number);
         }
     }
-    SPYValue *value = value_new(c, SPY_INT);
+    SPYValue *value = value_make(c, SPY_INT, 0);
     if (value) value->as.integer_data.big = big;
     else mem_free(big);
     return value;
@@ -2414,7 +2418,7 @@ static SPYValue *complex_new(SPYContext *c, double complex number) {
  * resizes, never does. */
 static SPYValue *text_new(SPYContext *c, int type, size_t n) {
     if (n == SIZE_MAX) return spy_error(c, "MemoryError", "string is too large");
-    SPYValue *v = value_new(c, type);
+    SPYValue *v = value_make(c, type, 0);
     if (!v) return NULL;
     v->as.string.data = n < SHORT_TEXT && type != SPY_BYTEARRAY ? short_text(v) : allocate(c, n + 1);
     if (!v->as.string.data) { spy_release(v); return NULL; }
@@ -14312,7 +14316,7 @@ static void generator_finalize(SPYContext *, SPYValue *);
 static int close_quietly(SPYContext *, SPYValue *);
 /* Method number method of self, bound under name. */
 static SPYValue *bound_method(SPYContext *c, SPYValue *self, int method, const char *name) {
-    SPYValue *bound = value_new(c, SPY_BOUND_METHOD);
+    SPYValue *bound = value_make(c, SPY_BOUND_METHOD, 0);
     if (!bound) return NULL;
     bound->as.bound.self = spy_retain(self); bound->as.bound.method = method;
     if (!(bound->as.bound.name = spy_string(c, name, strlen(name)))) { spy_release(bound); return NULL; }
@@ -21265,7 +21269,7 @@ static SPYValue *new_generator(SPYContext *, Frame *, SPYValue *);
 /* A list or tuple of the count items atop m's stack, which it takes, a
  * tuple sealed (seal_tuple); or NULL, the items left. */
 static SPYValue *display_pack(SPYContext *c, Machine *m, int type, size_t count) {
-    SPYValue *v = value_alloc(c, type, count);
+    SPYValue *v = value_make(c, type, count);
     if (!v || sequence_grow(c, v, count)) { spy_release(v); return NULL; }
     memcpy(v->as.seq.items, &m->stack[m->len - count], count * sizeof(*v->as.seq.items));
     v->as.seq.len = count; m->len -= count;
@@ -22366,7 +22370,7 @@ static int abstract_instance_error(SPYContext *c, SPYValue *cls) {
     return -1;
 }
 static SPYValue *new_instance(SPYContext *c, SPYValue *cls) {
-    SPYValue *v = value_new(c, SPY_INSTANCE);
+    SPYValue *v = value_make(c, SPY_INSTANCE, 0);
     if (v) v->as.map.parent = spy_retain(cls);
     return v;
 }
@@ -33836,7 +33840,7 @@ static int unbind(SPYContext *c, SPYValue **callee, size_t *argc, SPYValue **arg
  * argument. */
 /* A tuple of the n values items holds. */
 static SPYValue *tuple_of(SPYContext *c, size_t n, SPYValue *const *items) {
-    SPYValue *tuple = value_alloc(c, SPY_TUPLE, n);
+    SPYValue *tuple = value_make(c, SPY_TUPLE, n);
     for (size_t i = 0; tuple && i < n; i++)
         if (sequence_append(c, tuple, items[i])) { spy_release(tuple); return NULL; }
     return tuple;
@@ -56464,7 +56468,7 @@ SPYValue *spy_call_keywords(SPYContext *c, SPYValue *fn, size_t argc, SPYValue *
     enter(c); return leave(c, call_keywords(c, fn, argc, argv, keywords && keywords->as.map.len ? keywords : NULL));
 }
 SPYValue *spy_tuple(SPYContext *c, size_t n, SPYValue *const *items) {
-    SPYValue *tuple = value_alloc(c, SPY_TUPLE, n);
+    SPYValue *tuple = value_make(c, SPY_TUPLE, n);
     for (size_t i = 0; tuple && i < n; i++)
         if (!same_context(c, items[i]) || sequence_append(c, tuple, items[i])) { spy_release(tuple); return NULL; }
     return tuple;
