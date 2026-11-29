@@ -882,6 +882,8 @@ Unreleased (0.10.0):
 - a missing comma before a broken postfix, as in `f(x()send., 1)`, and after `None` before a string, is reported as in CPython
 - a duplicate type parameter is reported over the whole repeated parameter, its star, bound and default included
 - `(a, b for x in y)`, a dictionary display's `for` and a set display's key are "invalid syntax" as in CPython; `[a, b, for x in y]` and other unparenthesized comprehension targets report the parenthesis hint only after a for clause that parses
+- running out of memory while a yield from's delegate closes or throws, or while a finalizer's error is
+  reported, raises MemoryError instead of crashing
 
 2026-11-10 0.9.0:
 

@@ -1464,10 +1464,10 @@ static ALWAYS_INLINE SPYValue *value_link(SPYContext *c, SPYValue *v, int type) 
 static ALWAYS_INLINE SPYValue *value_make(SPYContext *c, int type, size_t tuple_size) {
     SPYValue *v = NULL;
     int size = tuple_size > TUPLE_SHORT ? 0 : size_class(type);
-    if (type == SPY_TUPLE && tuple_size < sizeof(c->tuple_cache) / sizeof(*c->tuple_cache)) {
-        v = c->tuple_cache[tuple_size];
+    if (type == SPY_TUPLE && tuple_size < sizeof(c->tuple_cache) / sizeof(*c->tuple_cache) && (v = c->tuple_cache[tuple_size])) {
+        if (reuse_fails()) return allocation_failed(c);
         c->tuple_cache[tuple_size] = NULL;
-        if (v) cache_take(v, class_bytes(size));
+        cache_take(v, class_bytes(size));
     }
     if (!v && !(v = value_take(c, size))) return NULL;
     /* Each size is a constant, so the compiler clears in place; a short
@@ -5569,13 +5569,13 @@ static void defer(Parser *p, const char *message) {
     p->deferred = p->deferred_text; p->deferred_line = peek(p)->line;
     p->deferred_start = peek(p)->start; p->deferred_end = peek(p)->start + peek(p)->len;
 }
-/* The compiler's error at node n, deferred (defer); the node covers it until it ends. */
+/* The compiler's error at node n, deferred (defer), covering n, which
+ * its rule has spanned. */
 static void defer_node(Parser *p, Node *n, const char *message) {
     if (p->deferred) return;
     defer(p, message);
     p->deferred_line = n->line;
     if (n->spanned) p->deferred_start = n->start, p->deferred_end = n->end;
-    else p->deferred_node = n;
 }
 static int expect(Parser *p, int kind, const char *message) {
     if (take(p, kind)) return 1;
@@ -18975,11 +18975,11 @@ static Machine *machine_new(SPYContext *c, Program *code, SPYValue *env, SPYValu
 /* Whether n's steps may leave a call on the machine, so that no fused
  * step (BC_OPERATE, BC_ASSIGN, BC_CALLF, BC_INCREMENT) takes it: it can
  * suspend; or, with calls, it holds a call (a decorated definition
- * applies one), except a for loop's iterable; or, with calls at BODY, it
- * is an if or a return, or an expression other than arithmetic on names
- * and literals (arithmetic) or an operator on operands at hand
- * (operator_right), whose special methods its steps call. */
-enum { CALLS = 1, BODY = 2, PAUSING = 3, LOADS = 4 /* expands' mode bit: Program.loads */ };
+ * applies one), is an if or a return, or is an expression other than
+ * arithmetic on names and literals (arithmetic) or an operator on
+ * operands at hand (operator_right), whose special methods its steps
+ * call. */
+enum { BODY = 1, PAUSING = 2, LOADS = 4 /* expands' mode bit: Program.loads */ };
 static int expands(Node *n, int calls);
 /* The mode a program's nodes expand in (expands). */
 static int modes(Program *p) { return p->calls | (p->loads ? LOADS : 0); }
@@ -19026,21 +19026,19 @@ static int expanding(Node *n, int calls) {
      * and eval() code loads them through its namespaces, whose Python
      * methods are calls (store_call, name_delete, name_load); a load is
      * no yield. */
-    if ((calls && loads && n->kind == N_NAME) || (calls >= BODY && (n->flags & F_NAMESPACE))) return 1;
+    if (calls && ((loads && n->kind == N_NAME) || (n->flags & F_NAMESPACE))) return 1;
     /* So does an annotation's record (record_annotation). */
-    if (calls >= BODY && n->kind == N_ANNASSIGN && (n->flags & (F_FUTURE | F_CONDITIONAL))) return 1;
+    if (calls && n->kind == N_ANNASSIGN && (n->flags & (F_FUTURE | F_CONDITIONAL))) return 1;
     if (calls == BODY && !loads && (n->kind == N_BINARY || n->kind == N_UNARY || n->kind == N_COMPARE || n->kind == N_INDEX) &&
         (operator_right(n) || arithmetic(n))) return 0;
     int mode = calls | loads;
     /* An import runs a module of source as a call (import_step), and a
      * raise may call the exception's class (raise_step). */
-    if (n->kind == N_YIELD || n->kind == N_AWAIT || (calls && (n->kind == N_CALL || n->kind == N_IMPORT || n->kind == N_FROM)) ||
-        (calls && n->kind == N_RAISE && n->a) ||
-        (calls >= BODY && (n->kind == N_IF || n->kind == N_RETURN || n->kind == N_FOR || n->kind == N_WHILE ||
-                           n->kind == N_TRY || n->kind == N_WITH || n->kind == N_MATCH || n->kind == N_UNARY ||
-                           n->kind == N_BINARY || n->kind == N_COMPARE || n->kind == N_INDEX || n->kind == N_ATTR ||
-                           n->kind == N_COND || n->kind == N_SET || n->kind == N_DICT ||
-                           n->kind == N_SLICE)) || (calls == PAUSING && (n->kind == N_FORMAT || n->kind == N_DELETE || starred(n) || (n->kind == N_ASSIGN && ((n->op >= T_ADDEQ && n->op <= T_XOREQ) ||
+    if (n->kind == N_YIELD || n->kind == N_AWAIT || (calls && n->kind == N_RAISE && n->a) ||
+        (calls && (n->kind == N_CALL || n->kind == N_IMPORT || n->kind == N_FROM || n->kind == N_IF || n->kind == N_RETURN ||
+                   n->kind == N_FOR || n->kind == N_WHILE || n->kind == N_TRY || n->kind == N_WITH || n->kind == N_MATCH ||
+                   n->kind == N_UNARY || n->kind == N_BINARY || n->kind == N_COMPARE || n->kind == N_INDEX || n->kind == N_ATTR ||
+                   n->kind == N_COND || n->kind == N_SET || n->kind == N_DICT || n->kind == N_SLICE)) || (calls == PAUSING && (n->kind == N_FORMAT || n->kind == N_DELETE || starred(n) || (n->kind == N_ASSIGN && ((n->op >= T_ADDEQ && n->op <= T_XOREQ) ||
                                                                                                   unpacks(n->a) || unpacks(n->args)))))) return 1;
     /* A list, set or dictionary comprehension runs on the machine of the
      * code holding it, which can pause in its body; while calls can pause,
@@ -19048,9 +19046,6 @@ static int expanding(Node *n, int calls) {
     if (n->kind == N_COMPREHENSION)
         return (calls && n->op != N_TUPLE) || calls == PAUSING || receiver_expands(n, mode) || (n->op != N_TUPLE && n->asynchronous);
     if ((n->kind == N_FOR || n->kind == N_WITH) && n->op) return 1;
-    /* A loop whose iterable alone holds a call makes that call once. */
-    if (calls && n->kind == N_FOR && !expands(n->args, mode) && !list_expands(n->b, mode) && !list_expands(n->c, mode))
-        return expands(n->a, 0);
     /* Applying a decorator is a call, and so is a class statement, whose
      * __build_class__, metaclass and body run on the machine (class_part). */
     if (n->kind == N_TYPEALIAS) return calls;
@@ -23283,8 +23278,8 @@ static NO_INLINE Call *compare_enter(SPYContext *c, Machine *m, SPYValue *x, SPY
     }
     if (c->comparing >= (size_t)c->recursion_limit)
         errorf(c, "RecursionError", "maximum recursion depth exceeded %s", rich < COMPARE_CALL ? "in comparison" : "while calling a Python object");
+    /* A failed allocation of the program or the call raised MemoryError. */
     if (c->error_type[0] || !c->compare_code || !((c->calls_len < c->calls_cap && c->calls[c->calls_len]) || !call_room(c))) {
-        if (!c->error_type[0]) spy_error(c, "MemoryError", "");
         spy_release(x); spy_release(y);
         return NULL;
     }
@@ -24442,8 +24437,11 @@ static SPYValue *deleter_callk(SPYContext *c, Machine *m, SPYValue *function, SP
 static SPYValue *collect_called(SPYContext *c, Machine *m, SPYValue *held, SPYValue *result) {
     SPYValue **items = held->as.seq.items, *state = spy_retain(items[0]);
     int finalizer = items[2]->type == SPY_INT;
+    /* The report runs no finalizer, so the waiting ones stay in line. */
+    c->weak_running = 1;
     if (!result) report_unraisable(c, finalizer ? "Exception ignored while calling deallocator " : "Exception ignored while calling weakref callback ",
                                    finalizer ? class_lookup(items[1]->as.map.parent, "__del__") : items[2], NULL);
+    c->weak_running = 0;
     if (c->error_type[0]) spy_clear_error(c);
     c->finalizing = 0;
     if (finalizer) finalize_ahead(c, (size_t)items[2]->as.integer_data.small);
@@ -31093,23 +31091,27 @@ static int exit_closes(SPYContext *c, SPYValue *d) {
     return exit_ended(d) || method_absent(d, "close") || close_function(c, d) || consumer_id(c, d, M_CLOSE, 0, NULL) == B_CLOSE;
 }
 static void consume(SPYContext *, Machine *, int, SPYValue *, int, SPYValue *, SPYValue *, SPYValue *);
+/* The error raised by gm's yield from's delegate raises at that yield
+ * from, in generator g, which drops the delegate (consume); one whose
+ * exception could not be made raises as it is. */
+static void delegate_throws(SPYContext *c, Machine *m, SPYValue *g, Machine *gm) {
+    if (c->py_depth) c->traceback_frame = c->frames[c->py_depth - 1].serial;
+    ErrorState error = take_error(c);
+    SPYValue *d = gm->delegate;
+    gm->delegate = NULL; gm->awaiting = AWAIT_YIELD; gm->drop = 0;
+    spy_release(d); spy_release(gm->awaited); gm->awaited = NULL;
+    if (error.value) consume(c, m, B_THROW, g, M_THROW, NULL, error.value, NULL);
+    else restore_error(c, &error);
+}
 /* What the close of generator g's yield from's delegate returned
  * (exit_refused), ctx g and the refused throw's error: the error raises;
- * an error closing raises in g at its yield from instead, which drops the
- * delegate (consume). g runs meanwhile, so that no close ends it. */
+ * an error closing raises in g at its yield from instead
+ * (delegate_throws). g runs meanwhile, so that no close ends it. */
 static SPYValue *exit_closed(SPYContext *c, Machine *m, SPYValue *ctx, SPYValue *result) {
     SPYValue *g = ctx->as.seq.items[0];
     g->as.generator.running = 0;
     if (result) { spy_release(result); raise_value(c, ctx->as.seq.items[1]); }
-    else if (!c->stopped) {
-        if (c->py_depth) c->traceback_frame = c->frames[c->py_depth - 1].serial;
-        ErrorState error = take_error(c);
-        Machine *gm = g->as.generator.machine;
-        SPYValue *d = gm->delegate;
-        gm->delegate = NULL; gm->awaiting = AWAIT_YIELD; gm->drop = 0;
-        spy_release(d); spy_release(gm->awaited); gm->awaited = NULL;
-        consume(c, m, B_THROW, g, M_THROW, NULL, error.value, NULL);
-    }
+    else if (!c->stopped) delegate_throws(c, m, g, g->as.generator.machine);
     spy_release(ctx);
     return NULL;
 }
@@ -31143,6 +31145,7 @@ static NO_INLINE void exit_refused(SPYContext *c, Machine *m, SPYValue *g, SPYVa
     if (exit_ended(d) || method_absent(d, "close")) return;
     if (c->py_depth) c->traceback_frame = c->frames[c->py_depth - 1].serial;
     ErrorState error = take_error(c);
+    if (!error.value) { restore_error(c, &error); return; }
     SPYValue *ctx = tuple_of(c, 2, (SPYValue *[]){g, error.value});
     spy_release(error.value);
     if (!ctx) return;
@@ -31170,19 +31173,12 @@ static void chain_running(SPYValue *g, Machine *inner, int running) {
 }
 /* What the Python throw that throw_passed called returned, ctx generator
  * g, whose yield from's delegates down to it ran meanwhile: its value is
- * the throw()'s; its error raises at the yield from waiting on it, which
- * drops the delegate (consume). */
+ * the throw()'s; its error raises at the yield from waiting on it
+ * (delegate_throws). */
 static SPYValue *throw_returned(SPYContext *c, Machine *m, SPYValue *ctx, SPYValue *result) {
     Machine *inner = innermost(ctx->as.generator.machine);
     chain_running(ctx, inner, 0);
-    if (!result && !c->stopped) {
-        if (c->py_depth) c->traceback_frame = c->frames[c->py_depth - 1].serial;
-        ErrorState error = take_error(c);
-        SPYValue *d = inner->delegate;
-        inner->delegate = NULL; inner->awaiting = AWAIT_YIELD; inner->drop = 0;
-        spy_release(d); spy_release(inner->awaited); inner->awaited = NULL;
-        consume(c, m, B_THROW, ctx, M_THROW, NULL, error.value, NULL);
-    }
+    if (!result && !c->stopped) delegate_throws(c, m, ctx, inner);
     spy_release(ctx);
     return result;
 }
@@ -31269,7 +31265,10 @@ static NO_INLINE int next_method(SPYContext *c, SPYValue *v) { return next_funct
  * or on an iterator whose __next__ the machine calls, or a builtin
  * iterator a generator's step takes from (delegate_next). */
 static NO_INLINE int delegating(Machine *m) {
-    while (m->awaiting == AWAIT_DELEGATE) {
+    for (;; m = m->delegate->as.generator.machine) {
+        /* A machine waiting on no delegate resumes; one in a Python
+         * __anext__'s __await__ runs. */
+        if (m->awaiting != AWAIT_DELEGATE) return m->awaiting < AWAIT_DELEGATE;
         SPYValue *d = m->delegate;
         /* An iterator's Python __next__ is a call (delegate_next); an
          * ended generator takes the step in C, as a builtin iterator. */
@@ -31277,9 +31276,7 @@ static NO_INLINE int delegating(Machine *m) {
             !d->as.generator.machine)
             return d->type == SPY_INSTANCE ? next_method(m->generator->ctx, d) :
                    delegate_ended(m) || (d->type == SPY_ITERATOR && m->generator->type != SPY_ASYNC_GENERATOR);
-        if ((m = d->as.generator.machine)->awaiting < AWAIT_DELEGATE) return 1;
     }
-    return 0;
 }
 static SPYValue *getitem_function(SPYContext *, SPYValue *);
 static ALWAYS_INLINE int adapts(SPYValue *);
@@ -32660,12 +32657,11 @@ static NO_INLINE int finalize_closed(SPYContext *c, Machine *m, Frame *f, SPYVal
     finalize_ahead(c, waiting);
     attend(c);
     if (!closed) return 0;
-    /* A collection goes on (collect_go): its count, or its next call, or
-     * close, for m to consume. */
+    /* A collection goes on (collect_go): its count, or its next call or
+     * close (c->k_fn). */
     SPYValue *value = closed(c, m, ctx, spy_none(c));
     if (value) return machine_push(c, m, value), 0;
-    return c->k_fn || (!c->error_type[0] && m->block_len && m->blocks[m->block_len - 1].consumer &&
-                       m->blocks[m->block_len - 1].consumer->closed);
+    return c->k_fn != NULL;
 }
 static int keys_merge(SPYContext *, Block *, SPYValue *);
 static SPYValue *set_walk(SPYContext *, Machine *, int, SPYValue *, SPYValue *, int, SPYValue **);
