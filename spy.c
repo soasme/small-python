@@ -4842,7 +4842,6 @@ typedef struct Parser {
      * order (annotated): collecting, how many compound statements enclose
      * the statement (a module's are all conditional), the next index. */
     int collecting, conditional, annotation_index;
-    Node *annotations, **annotations_tail;
     /* The expressions parsed apart, each with its own program (apart_end),
      * known by node and by where and what it is, the node being freed with
      * its line. */
@@ -8030,7 +8029,7 @@ static void apart_drop(Parser *p, size_t count) {
 }
 static int annotate_program(Parser *, Node *);
 static Scope *annotation_scope(SPYContext *, Scope *, size_t);
-static void annotation_steps(SPYContext *, Program *, int, Node *, Node *, size_t);
+static void annotation_steps(SPYContext *, Program *, int, size_t, Node *, size_t);
 static Node *annotation_entry(Parser *p, const char *name, Node *annotation, int index, int flags) {
     Node *entry = node(p, N_KEYWORD);
     if (!entry) return NULL;
@@ -8039,7 +8038,7 @@ static Node *annotation_entry(Parser *p, const char *name, Node *annotation, int
     entry->a = annotation; entry->op = index; entry->flags = flags;
     return entry->name.text ? entry : NULL;
 }
-static Node *annotation_function(Parser *p, Node *owner, Node *entries) {
+static Node *annotation_function(Parser *p, Node *owner, Node *entries, size_t line) {
     Node *fn = node(p, N_DEF), *name = fn ? node(p, N_NAME) : NULL, *format = name ? node(p, N_NAME) : NULL;
     Node *body = format ? node(p, N_ANNOTATIONS) : NULL;
     if (!body) return NULL;
@@ -8049,57 +8048,49 @@ static Node *annotation_function(Parser *p, Node *owner, Node *entries) {
     format->op = P_POSONLY;
     fn->a = name; fn->args = format; fn->b = body; body->args = entries;
     fn->flags = F_ANNOTATE; fn->annotate = owner;
-    fn->line = body->line = entries ? entries->line : fn->line;
+    fn->line = body->line = line;
     /* A function's starred annotation unpacks at its def line, as CPython's. */
     if (owner && owner->kind == N_DEF) body->line = owner->line;
     return fn;
 }
-/* Mark annotation entry's nodes that the body's __annotate__ reads as
- * it ends (annotate_program) F_KEEP: the entry, its annotation, and a
- * starred one's value or a string one's expression. */
-static void keep_entry(Node *entry) {
-    Node *a = entry->a;
-    entry->flags |= F_KEEP; a->flags |= F_KEEP;
-    if (a->kind == N_STAR) a->a->flags |= F_KEEP;
-    if (a->kind == N_STRING && a->annotate) a->annotate->flags |= F_KEEP;
-}
+static Program *annotate_begin(SPYContext *, Scope *, size_t, int);
+static void annotate_entry(Parser *, Program *, int, Node *);
+static int annotate_end(Parser *, Node *, Scope *, Node **);
 /* Simple annotated assignment n of the body being parsed, if it collects
  * them: PEP 563 stores each string in __annotations__ as it runs; else its
- * entry of the body's __annotate__ (collect_end). */
+ * entry's steps join the body's __annotate__, which its first begins and
+ * its end finishes (collect_end). */
 static int annotated(Parser *p, Node *n) {
     if (!p->collecting) return 0;
     p->annotated = 1; p->conditional_annotations |= p->conditional > 0;
     if (!(n->flags & F_SIMPLE)) return 0;
     if (p->future_annotations) { n->flags |= F_FUTURE; p->annotation_index++; return 0; }
+    SPYContext *c = p->ctx;
     Node *entry = annotation_entry(p, n->a->name.text, n->b, p->annotation_index, p->conditional ? F_CONDITIONAL : 0);
-    if (!entry) return -1;
-    /* A body's annotations are compiled when it ends (collect_end). */
-    keep_entry(entry);
+    Scope *body = entry ? parse_scope(p) : NULL, *annotate = body ? annotation_scope(c, body, entry->line) : NULL;
+    if (!annotate || (!annotate->flat && !annotate_begin(c, annotate, entry->line, 0))) return -1;
+    annotate_entry(p, annotate->flat, 0, entry);
+    free_parsed(p, entry);
     n->op = p->annotation_index++;
     if (p->conditional) n->flags |= F_CONDITIONAL;
-    *p->annotations_tail = entry; p->annotations_tail = &entry->next;
-    return 0;
+    return c->error_type[0] ? -1 : 0;
 }
 /* The annotation state of a body, saved across a nested one. */
-typedef struct { int collecting, conditional, index, annotated, conditional_annotations; Node *annotations, **tail; } Annotations;
+typedef struct { int collecting, conditional, index, annotated, conditional_annotations; } Annotations;
 /* Begin collecting the annotations of a class body, or of the module's
  * (conditional), or stop for a function body. */
 static Annotations collect_begin(Parser *p, int collecting, int conditional) {
-    Annotations saved = {p->collecting, p->conditional, p->annotation_index, p->annotated, p->conditional_annotations,
-                         p->annotations, p->annotations_tail};
+    Annotations saved = {p->collecting, p->conditional, p->annotation_index, p->annotated, p->conditional_annotations};
     p->collecting = collecting; p->conditional = conditional; p->annotation_index = 0;
     p->annotated = p->conditional_annotations = 0;
-    p->annotations = NULL; p->annotations_tail = &p->annotations;
     return saved;
 }
 /* The collected annotations of owner's body, or the module's: its flags
  * and its __annotate__ in *out; then the enclosing body's state again. */
 static int collect_end(Parser *p, Node *owner, Node **out, Annotations saved) {
-    Node *entries = p->annotations;
     int annotated = p->annotated, conditional = p->conditional_annotations;
     p->collecting = saved.collecting; p->conditional = saved.conditional; p->annotation_index = saved.index;
     p->annotated = saved.annotated; p->conditional_annotations = saved.conditional_annotations;
-    p->annotations = saved.annotations; p->annotations_tail = saved.tail;
     *out = NULL;
     if (conditional && owner) owner->flags |= F_CONDITIONAL;
     else if (conditional) p->unit->as.unit.conditional_annotations = 1;
@@ -8109,14 +8100,7 @@ static int collect_end(Parser *p, Node *owner, Node **out, Annotations saved) {
         if (owner) owner->flags |= F_SETUP_ANNOTATIONS;
         else p->unit->as.unit.setup_annotations = 1;
     }
-    if (!entries) return 0;
-    if (!(*out = annotation_function(p, owner, entries))) return -1;
-    /* Its scope, made as the first annotation was analysed (annotation_scope),
-     * or now when an earlier error stopped analysis. */
-    Scope *body = owner ? owner->scope : p->unit->as.unit.scope, *annotate = body ? annotation_scope(p->ctx, body, (*out)->line) : NULL;
-    if (body && !annotate) return -1;
-    if (annotate) { (*out)->scope = annotate; scope_adopt(body, annotate); scope_define(*out); }
-    return annotate_program(p, *out);
+    return annotate_end(p, owner, owner ? owner->scope : p->unit->as.unit.scope, out);
 }
 static int function_annotations(Parser *p, Node *def) {
     Node *entries = NULL, **tail = &entries;
@@ -8133,7 +8117,7 @@ static int function_annotations(Parser *p, Node *def) {
         *tail = entry;
     }
     if (!entries) return 0;
-    return !(def->annotate = annotation_function(p, def, entries)) ? -1 : annotate_program(p, def->annotate);
+    return !(def->annotate = annotation_function(p, def, entries, entries->line)) ? -1 : annotate_program(p, def->annotate);
 }
 /* Structural pattern matching (PEP 634). Patterns are N_PATTERN nodes whose
  * op is the pattern kind; captures bind only after a pattern succeeds. */
@@ -19809,6 +19793,35 @@ static int apart_took(Parser *p, Program *to, Node *value) {
     free_program(from);
     return moved;
 }
+/* The program of an __annotate__, its scope's, begun at line: its
+ * annotations' dictionary, a lazy value's (target 1). */
+static Program *annotate_begin(SPYContext *c, Scope *scope, size_t line, int lazy) {
+    Program *program = scope->flat = allocate(c, sizeof(*program));
+    if (!program) return NULL;
+    program->calls = c->pausing ? PAUSING : BODY; program->loads = c->string_source != 0;
+    size_t pc = emit_line(c, program, BC_CLASS, NULL, line, 12);
+    if (pc != SIZE_MAX) program->items[pc].target = lazy;
+    return program;
+}
+/* Entry's steps, from start on, after program's: its annotation's, parsed
+ * apart, then its store (annotation_steps). */
+static void annotate_entry(Parser *p, Program *program, int lazy, Node *entry) {
+    size_t start = program->len;
+    apart_took(p, program, entry->a);
+    annotation_steps(p->ctx, program, lazy, program->items[0].line, entry, start);
+}
+/* The __annotate__ of body scope, owner's or the module's, if an
+ * annotation began it (annotated): its function in *out, adopted, its
+ * program ended. */
+static int annotate_end(Parser *p, Node *owner, Scope *body, Node **out) {
+    Scope *annotate = body ? body->annotate : NULL;
+    Program *program = annotate ? annotate->flat : NULL;
+    if (!program) return 0;
+    if (!(*out = annotation_function(p, owner, NULL, program->items[0].line))) return -1;
+    (*out)->scope = annotate; scope_adopt(body, annotate); scope_define(*out);
+    emit(p->ctx, program, BC_FLOW, (*out)->b, FLOW_RETURN);
+    return p->ctx->error_type[0] ? -1 : 0;
+}
 /* The program of annotation function fn, made as it is parsed, its
  * scope's: its annotations' dictionary, then each entry that ran stored
  * in it (annotation_steps), a lazy value's returning its value. -1 on an
@@ -19816,20 +19829,11 @@ static int apart_took(Parser *p, Program *to, Node *value) {
 static int annotate_program(Parser *p, Node *fn) {
     SPYContext *c = p->ctx;
     Node *body = fn->b;
-    Program *program = allocate(c, sizeof(*program));
-    if (!program) return -1;
-    program->calls = c->pausing ? PAUSING : BODY; program->loads = c->string_source != 0;
-    size_t pc = emit(c, program, BC_CLASS, body, 12);
-    if (pc != SIZE_MAX) program->items[pc].target = body->op == 1;
-    for (Node *entry = body->args; entry && !c->error_type[0]; entry = entry->next) {
-        size_t start = program->len;
-        apart_took(p, program, entry->a);
-        annotation_steps(c, program, body->op == 1, body, entry, start);
-    }
-    emit(c, program, BC_FLOW, body, FLOW_RETURN);
-    if (c->error_type[0] || !body_scope(c, fn)) { free_program(program); return -1; }
-    fn->scope->flat = program;
-    return 0;
+    Scope *scope = body_scope(c, fn);
+    Program *program = scope ? annotate_begin(c, scope, body->line, body->op == 1) : NULL;
+    for (Node *entry = body->args; program && entry && !c->error_type[0]; entry = entry->next) annotate_entry(p, program, body->op == 1, entry);
+    if (program) emit(c, program, BC_FLOW, body, FLOW_RETURN);
+    return c->error_type[0] || !program ? -1 : 0;
 }
 /* A dictionary or set display n compiled as it is parsed: its first
  * step, a dictionary's until an element makes it a set (display_end);
@@ -20484,14 +20488,14 @@ static void handler_end(SPYContext *c, Program *p, Node *name, int unbinds, size
  * value's, from start to the end: a conditional one's test of whether its
  * statement ran before them, its store after, of its value alone for a
  * lazy value's (lazy). */
-static void annotation_steps(SPYContext *c, Program *p, int lazy, Node *at, Node *entry, size_t start) {
+static void annotation_steps(SPYContext *c, Program *p, int lazy, size_t line, Node *entry, size_t start) {
     size_t branch = SIZE_MAX, pc;
     if (entry->flags & F_CONDITIONAL) {
         if ((pc = emit_before(c, p, start, BC_CLASS, entry, 13)) != SIZE_MAX) p->items[pc].target = (uint32_t)entry->op;
         branch = emit_before(c, p, start + 1, BC_FALSE, entry, 0);
     }
     int star = entry->a->kind == N_STAR;
-    if (star) emit(c, p, BC_CLASS, at, 16);
+    if (star) emit_line(c, p, BC_CLASS, NULL, line, 16);
     SPYValue *key = lazy ? NULL : spy_string(c, entry->name.text, strlen(entry->name.text));
     if (!lazy && (!key || grow(c, (void **)&p->values, &p->values_cap, p->values_len + 1, sizeof(*p->values)))) { spy_release(key); return; }
     if (key) p->values[p->values_len++] = key;
