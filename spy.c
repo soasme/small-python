@@ -7698,7 +7698,6 @@ static int header_emit(Parser *p, EmitMark *from) {
     p->emitting = p->body.program; *from = emit_mark(p);
     return 0;
 }
-static int def_header(Parser *, Node *, EmitMark);
 static int class_header(Parser *, Node *, EmitMark);
 static int class_arguments(Parser *, Node *);
 static int generic_header(Parser *, Node *, EmitMark *);
@@ -7711,26 +7710,12 @@ static void operand_drop(Program *, AttributeOperand *);
 static void emit_annotation(SPYContext *, Program *, Node *);
 static int with_target(Parser *, Node *, EmitMark);
 static int emit_pop(Parser *, Node *);
+/* A header's expression n, emitted from from on as it was parsed: the
+ * steps of one that did not parse are undone. Whether it parsed. */
 static int header_kept(Parser *p, Node *n, EmitMark from) {
-    int kept = n && (n->flags & F_EMITTED) && n->steps_at == from.steps.mark.at && n->steps_end == program_len(p->emitting);
-    if (!kept) emit_back(p, from);
+    if (!n) emit_back(p, from);
     p->emitting = NULL; p->emitted_len = 0;
-    return kept;
-}
-/* Def n's header parsed, its decorators' and defaults' steps emitted from
- * from on: kept when they follow one another to the end, the rest of its
- * steps compiled at its end (compile_statement), else undone. Whether
- * they were kept. */
-static int def_header(Parser *p, Node *n, EmitMark from) {
-    size_t at = from.steps.mark.at;
-    for (Node *d = n->decorators; d && at != SIZE_MAX; d = d->next)
-        at = (d->flags & F_EMITTED) && d->steps_at == at ? d->steps_end : SIZE_MAX;
-    for (Node *a = n->args; a && at != SIZE_MAX; a = a->next)
-        if (a->a) at = (a->a->flags & F_EMITTED) && a->a->steps_at == at ? a->a->steps_end : SIZE_MAX;
-    int kept = at == program_len(p->emitting);
-    if (!kept) emit_back(p, from);
-    p->emitting = NULL; p->emitted_len = 0;
-    return kept;
+    return n != NULL;
 }
 /* A compound statement's suite after its header; with emits, its
  * statements compiled in place, as a body's are (body_end). */
@@ -9173,11 +9158,13 @@ static Node *statement_body(Parser *p, int emits) {
         if (!expect(p, '(', "expected '('")) return NULL;
         n->op = asynchronous;
         if (parameters(p, n, ')')) return NULL;
-        int kept = emits && def_header(p, n, from);
+        /* Its decorators and defaults emitted one after another as they
+         * were parsed; its making and store follow them. */
+        if (emits) p->emitting = NULL, p->emitted_len = 0;
         if (take(p, T_ARROW) && !(n->c = annotation_expression(p, expression, 0))) return NULL;
         if (function_annotations(p, n) || parse_children(p, n) || analyse_statements(p, n)) return NULL;
-        /* Its header kept, its making and store follow it: its body is a program of its own. */
-        if (kept) { compile_statement(p->ctx, p->body.program, n); n->flags |= F_EMITTED; }
+        /* Its body is a program of its own. */
+        if (emits) { compile_statement(p->ctx, p->body.program, n); n->flags |= F_EMITTED; }
         int loops = p->loops, async_function = p->async_function, star = p->star;
         Node *definition = p->definition;
         Site returned = p->returned;
