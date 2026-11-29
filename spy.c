@@ -36428,6 +36428,7 @@ static int enumerate_named(SPYValue *callee, size_t positional, SPYValue *const 
     }
     return named[0] != NULL;
 }
+static NO_INLINE SPYValue *keyword_call(SPYContext *, Machine *, SPYValue **);
 static NO_INLINE SPYValue *stack_keyword_call(SPYContext *c, Machine *m, Instruction *ins, SPYValue **env) {
     size_t argc = (size_t)(ins->arg & CALL_COUNT);
     SPYValue **argv = &m->stack[m->len - argc], *callee = argv[-1], *result = NULL;
@@ -36490,44 +36491,6 @@ static NO_INLINE SPYValue *stack_keyword_call(SPYContext *c, Machine *m, Instruc
         goto done;
     }
     if (c->error_type[0]) goto done;
-    SPYValue *allocate = !init && callee->type == SPY_CLASS ? new_method(c, callee) : NULL;
-    if (allocate) {
-        /* A class call enters its Python __new__ (CALL_CHECKED) with the
-         * class first; the class, the arguments' tuple and the keywords'
-         * dict stay on the stack for its __init__ (constructed). */
-        SPYValue *args = tuple_of(c, positional, argv), *keywords = args ? entries_dict(c, kw, kwc) : NULL, *callee_env = NULL;
-        argv[-1] = spy_retain(callee);
-        if (keywords) callee_env = keyword_env(c, allocate, positional + 1, argv - 1, kw, kwc, NULL, 0);
-        for (size_t i = 0; i <= argc; i++) spy_release(machine_pop(m));
-        int failed = !callee_env || machine_push(c, m, spy_retain(callee));
-        if (failed) { spy_release(args); spy_release(keywords); }
-        else if ((failed = machine_push(c, m, args))) spy_release(keywords);
-        else failed = machine_push(c, m, keywords);
-        if (failed) {
-            if (callee_env) release_locals(callee_env);
-            spy_release(callee);
-            return NULL;
-        }
-        c->entering_init = allocate;
-        *env = callee_env;
-        return callee;
-    }
-    if (callee == c->types[SPY_COMPLEX]) {
-        /* complex() naming its parts converts them on m (complex_go). */
-        SPYValue *keywords = entries_dict(c, kw, kwc);
-        result = keywords ? complex_keywords(c, m, positional, argv, keywords) : NULL;
-        spy_release(keywords);
-        goto done;
-    }
-    if (print_instances(c, callee, positional, argv, entries_file(kw, kwc))) {
-        /* As a plain call's step (stack_call), with its keywords. */
-        SPYValue *keywords = entries_dict(c, kw, kwc);
-        int status = keywords ? print_call_step(c, m, argc, positional, keywords, &function, env) : -1;
-        spy_release(keywords);
-        if (status == 1) return spy_retain(c->types[SPY_STRING]);
-        if (status < 0 && !keywords) goto done;
-        return status ? NULL : spy_none(c);
-    }
     SPYValue *target;
     size_t fields;
     if (format_callee(callee, -1) && format_target(c, callee, -1, positional, argv, &target, &fields) == 1 && argc <= 8 &&
@@ -36540,19 +36503,6 @@ static NO_INLINE SPYValue *stack_keyword_call(SPYContext *c, Machine *m, Instruc
         result = format_job(c, m, callee, -1, positional, args, keywords, env);
         spy_release(keywords); spy_release(callee);
         return result;
-    }
-    if (positional == 1 && kwc && (callee->type == SPY_CLASS || callee->type == SPY_BOUND_METHOD) && consumer_of(c, callee, -1, 1, argv) >= 0) {
-        /* dict(x, **kw) and d.update(x, **kw) as a consumer (dict_consumer). */
-        SPYValue *keywords = entries_dict(c, kw, kwc);
-        int began = keywords ? dict_consumer(c, m, callee, argv[0], keywords) : -1;
-        if (began < 0) goto done;
-        if (began) {
-            /* The consumer's block goes above the call's operands. */
-            Block block = m->blocks[--m->block_len];
-            for (size_t i = 0; i <= argc; i++) spy_release(machine_pop(m));
-            block.depth = m->len; m->blocks[m->block_len++] = block;
-            return NULL;
-        }
     }
     if ((callee->type == SPY_NATIVE || callee->type == SPY_BOUND_METHOD)) {
         int began = key_consumer(c, m, callee, positional, argv, kw, kwc);
@@ -36581,41 +36531,18 @@ static NO_INLINE SPYValue *stack_keyword_call(SPYContext *c, Machine *m, Instruc
         for (size_t i = 0; i <= argc; i++) spy_release(machine_pop(m));
         return adapter_call(c, m, callee, 1 + !!named[1], named);
     }
-    ptrdiff_t at;
-    SPYValue *pair[2];
-    if (kwc == 2 && keyword_pair(callee, positional, kw, pair)) {
-        spy_retain(callee);
-        result = keyword_pair_indexed(c, m, callee, positional, argv, pair);
-        for (size_t i = 0; i <= argc; i++) spy_release(machine_pop(m));
-        spy_release(callee);
-        return result;
-    }
-    if (kwc == 1 && (at = keyword_index(c, callee, positional, kw)) >= 0) {
-        spy_retain(callee);
-        result = keyword_indexed(c, m, callee, positional, argv, kw, at);
-        for (size_t i = 0; i <= argc; i++) spy_release(machine_pop(m));
-        spy_release(callee);
-        return result;
-    }
     SPYValue *convert;
     if (is_builtin(callee, B_ROUND) && round_keywords(positional, argv, kw, kwc) && is_number(argv[0]) &&
         (convert = index_function(c, argv[1])))
         /* As a plain call's step (stack_call). */
         return round_enter(c, m, convert, env);
-    Scope *def = callee->type == SPY_FUNCTION && callee->ctx == c ? callee->as.function.def : NULL;
-    if (def && def->kind != S_CLASS && def->kind != S_COMPREHENSION) {
-        SPYValue *callee_env = keyword_env(c, callee, positional, argv, kw, kwc, NULL, 0);
-        if (callee_env) result = run_function(c, callee, callee_env);
-        if (c->error_type[0]) { spy_release(result); result = NULL; }
-    } else {
-        SPYValue *keywords = entries_dict(c, kw, kwc);
-        if (keywords) result = class_maker(c, callee, positional, argv) ? class_make(c, m, callee, positional, argv, keywords, 0) :
-                               callee->type == SPY_INSTANCE && ((result = call_described(c, m, callee, positional, argv, keywords)) || c->k_fn) ? result :
-                               callee->type == SPY_CLASS &&
-                               ((result = class_described(c, m, callee, 0, positional, argv, keywords, unchanged, NULL)) || c->k_fn || c->error_type[0]) ? result :
-                               step_keywords(c, m, callee, positional, argv, keywords);
-        spy_release(keywords);
-    }
+    /* Any other is a general call's, its arguments' tuple and keywords'
+     * dict on m's stack after its callee (keyword_call). */
+    SPYValue *args = tuple_of(c, positional, argv), *keywords = args ? entries_dict(c, kw, kwc) : NULL;
+    if (!keywords) { spy_release(args); goto done; }
+    spy_retain(callee);
+    for (size_t i = 0; i <= argc; i++) spy_release(machine_pop(m));
+    return machine_push_all(c, m, 3, (SPYValue *[]){callee, args, keywords}) ? NULL : keyword_call(c, m, env);
 done:
     for (size_t i = 0; i <= argc; i++) spy_release(machine_pop(m));
     return result;
@@ -36737,6 +36664,9 @@ static NO_INLINE SPYValue *keyword_call(SPYContext *c, Machine *m, SPYValue **en
         }
     } else if (class_maker(c, callee, args->as.seq.len, args->as.seq.items) && string_keys(c, keywords) && !c->error_type[0])
         result = class_make(c, m, callee, args->as.seq.len, args->as.seq.items, keywords, 0);
+    /* A callable instance whose __call__ is read first (call_described). */
+    else if (callee->type == SPY_INSTANCE && string_keys(c, keywords) && !c->error_type[0] &&
+             ((result = call_described(c, m, callee, args->as.seq.len, args->as.seq.items, keywords)) || c->k_fn)) ;
     else if (!c->error_type[0]) result = step_keywords(c, m, callee, args->as.seq.len, args->as.seq.items, keywords);
     if (self) {
         SPYValue *all = spy_list(c);
