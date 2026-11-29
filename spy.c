@@ -31072,10 +31072,13 @@ static int consumer_id(SPYContext *, SPYValue *, int, size_t, SPYValue *const *)
 static int exit_ended(SPYValue *d) {
     return (d->type == SPY_GENERATOR || d->type == SPY_COROUTINE) && !d->as.generator.machine;
 }
+static int native_method(SPYValue *, const char *);
 /* Whether yield from delegate d closes on the machine (exit_refused):
- * a generator's close at a yield, an instance's Python close, or none. */
+ * a generator's close at a yield, an instance's Python close, a native
+ * one, or none. */
 static int exit_closes(SPYContext *c, SPYValue *d) {
-    return exit_ended(d) || method_absent(d, "close") || close_function(c, d) || consumer_id(c, d, M_CLOSE, 0, NULL) == B_CLOSE;
+    return exit_ended(d) || method_absent(d, "close") || close_function(c, d) || native_method(d, "close") ||
+           consumer_id(c, d, M_CLOSE, 0, NULL) == B_CLOSE;
 }
 static void consume(SPYContext *, Machine *, int, SPYValue *, int, SPYValue *, SPYValue *, SPYValue *);
 /* The error raised by gm's yield from's delegate raises at that yield
@@ -31138,6 +31141,13 @@ static NO_INLINE void exit_refused(SPYContext *c, Machine *m, SPYValue *g, SPYVa
     if (!ctx) return;
     g->as.generator.running = 1;
     if (function) { callk(c, m, function, 1, (SPYValue *[]){spy_retain(d)}, exit_closed, ctx); return; }
+    if (native_method(d, "close")) {
+        /* A native close is called here; with none the TypeError raises. */
+        SPYValue *close = optional_attribute(c, d, "close");
+        if (close) { callk(c, m, close, 0, NULL, exit_closed, ctx); spy_release(close); }
+        else exit_closed(c, m, ctx, c->error_type[0] ? NULL : spy_none(c));
+        return;
+    }
     size_t depth = m->block_len;
     consume(c, m, B_CLOSE, d, M_CLOSE, NULL, NULL, NULL);
     if (m->block_len > depth) { m->blocks[depth].consumer->closed = exit_closed; m->blocks[depth].consumer->closed_ctx = ctx; }
@@ -31237,7 +31247,8 @@ static int throws_in(SPYContext *c, SPYValue *g, SPYValue *exception) {
      * (iterator_send), a class made first, as no Python asked for the
      * method. */
     return function ? machine_function(c, function) :
-           method_absent(m->delegate, name) || own_function(c, m->delegate, name) || asked_function(c, m->delegate, name);
+           method_absent(m->delegate, name) || own_function(c, m->delegate, name) || asked_function(c, m->delegate, name) ||
+           native_method(m->delegate, name);
 }
 /* The Python __next__ on the machine of instance v's class, borrowed;
  * else NULL. */
@@ -31490,6 +31501,19 @@ static SPYValue *own_function(SPYContext *c, SPYValue *v, const char *name) {
     if (!function || !machine_function(c, function)) return NULL;
     SPYValue *cls = v->as.map.parent, *hook = class_lookup(cls, "__getattribute__"), *shadowed = class_lookup(cls, name);
     return (!hook || default_hook(hook, B_OBJECT_GETATTRIBUTE, B_TYPE_GETATTRIBUTE)) && (!shadowed || shadowed->type == SPY_FUNCTION) ? function : NULL;
+}
+/* Whether the lookup of method name on yield from delegate d, and its
+ * call, run no Python of d's: a builtin iterator's, or one an instance
+ * of an attribute-less layout finds by its class's default lookup, a
+ * builtin function or class (made_natively), or none, no __getattr__
+ * asked. */
+static int native_method(SPYValue *d, const char *name) {
+    if (d->type == SPY_ITERATOR) return 1;
+    if (d->type != SPY_INSTANCE || d->as.map.namespace || name_local(d, name)) return 0;
+    SPYValue *cls = d->as.map.parent, *hook = class_lookup(cls, "__getattribute__"), *found = class_lookup(cls, name);
+    if (hook && !default_hook(hook, B_OBJECT_GETATTRIBUTE, B_TYPE_GETATTRIBUTE)) return 0;
+    return found ? (found->type == SPY_NATIVE && !found->as.native.host) || (found->type == SPY_CLASS && made_natively(found)) :
+                   !class_lookup(cls, "__getattr__");
 }
 /* Whether plain instance v lacks method name, its class's default
  * attribute lookup failing with no __getattr__, so no Python runs. */
@@ -31914,8 +31938,7 @@ static NO_INLINE int consumer_id(SPYContext *c, SPYValue *callee, int method, si
     if (method == M_DEL)
         return argc ? -1 : callee->type == SPY_ASYNC_GENERATOR ?
                !callee->as.generator.origin && suspended(callee) && callee->as.generator.started && raises_at(innermost(callee->as.generator.machine)) ? B_CLOSE : -1 :
-               resumable(callee) && callee->type != SPY_COROUTINE_ITERATOR && callee->as.generator.started && throws_in(c, callee, NULL) &&
-               !close_quietly(c, callee) ? B_CLOSE : -1;
+               delegable(callee) && callee->as.generator.started && throws_in(c, callee, NULL) && !close_quietly(c, callee) ? B_CLOSE : -1;
     /* A generator's close at a yield (B_CLOSE), its __next__ and send,
      * and a coroutine's send. */
     if (method == M_CLOSE || method == M_THROW)
