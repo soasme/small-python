@@ -23179,7 +23179,7 @@ static ALWAYS_INLINE SPYValue *function_env(SPYContext *c, SPYValue *fn, size_t 
     if (scope->entry != argc + 1 || fn->as.function.signature || (keywords && keywords->as.map.len))
         return keyword_env(c, fn, argc, argv, keywords ? map_items(keywords) : NULL, keywords ? keywords->as.map.len : 0, keywords, take);
     SPYValue *env = kept_env(c, scope);
-    if (!env && !(env = value_new(c, V_ENV))) { if (take) release_all(argc, argv); return NULL; }
+    if (!env && !(env = value_make(c, V_ENV, 0))) { if (take) release_all(argc, argv); return NULL; }
     env->as.map.parent = spy_retain(fn->as.function.env);
     env->as.map.scope = scope;
     env->as.map.unit = spy_retain(fn->as.function.unit);
