@@ -22247,7 +22247,7 @@ static NO_INLINE int new_locals(SPYContext *c, SPYValue *env, size_t argc, SPYVa
     return 0;
 }
 /* Release the references of argv. */
-static void release_all(size_t argc, SPYValue *const *argv) { while (argc) spy_release(argv[--argc]); }
+static NO_INLINE void release_all(size_t argc, SPYValue *const *argv) { while (argc) spy_release(argv[--argc]); }
 /* A kept environment has its keys, so it takes only the values; with
  * take, argv's references are its own. */
 static ALWAYS_INLINE int open_locals(SPYContext *c, SPYValue *env, size_t argc, SPYValue *const *argv, int take) {
@@ -45380,7 +45380,7 @@ static SPYValue *awaitable_method(SPYContext *c, SPYValue *op, int method, size_
     return value;
 }
 
-static SPYValue *value_class(SPYContext *c, SPYValue *value) {
+static NO_INLINE SPYValue *value_class(SPYContext *c, SPYValue *value) {
     if (value->type == SPY_CLASS && value->as.map.meta) return value->as.map.meta;
     if (value->type == SPY_INSTANCE) return value->as.map.parent;
     if (value->type == SPY_ITERATOR) return c->iterator_types[iterator_class_id(value)];
