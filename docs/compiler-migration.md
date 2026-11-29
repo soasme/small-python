@@ -498,6 +498,27 @@ positions and pattern-check messages, no nodes.
    executable tree allocation, scope tree walks and node-based code caches.
    Keep source spans and definition identity without retaining a tree.
 
+The first stage is done: every expression and statement is compiled by
+the parser as it completes, and no statement compiles from a finished
+tree. A probe of the compiler over every specification test and the
+2,060 files of CPython's `Lib` found no tree compile, and no def, `if`,
+`elif`, `while`, `for`, `except` or `match` header or `case` guard whose
+steps had to be undone, but one that did not parse; the undo for the others
+is gone.
+
+The second stage is under way. Nodes remain as a short-lived
+intermediate: a completed node's parts are freed when the next node
+completes, a display's, call's or comparison's items are folded into a
+summary as they are appended, and a class or module body's annotations
+are compiled into its `__annotate__` as each annotated statement is
+parsed. After each line of statements, compiling a quarter of `Lib`
+keeps 8 nodes alive on average and 62 at most: the open compound
+statements and the first statement of each open body, which the
+nesting bounds. What remains is to replace those nodes with per-construct
+descriptors held on the parser's stack, as an expression descriptor
+holds a completed expression in a one-pass compiler, and to delete the
+`Node` type.
+
 Scope analysis moves into the parse through an analysis log, the
 counterpart of emission. Each use, binding, declaration and check that
 the symbol-table walk makes becomes an event: its kind, the name's text,
@@ -674,8 +695,9 @@ SHA-256 `68d514dc8cd32b1aa7a9153d79f15d1bceaa01130f2223119c3a99d0fe75febb`.
 from repeated execution. See [benchmark.md](benchmark.md) for the method
 and results. The compilation measurement includes parsing, the
 generation of every body's instructions during the parse, scope analysis
-and code release. The instructions still come from a syntax tree, so this
-is not yet a measurement of one-pass source-to-bytecode compilation.
+and code release. The parser emits the instructions as it goes, but it
+still allocates short-lived nodes (Remaining stages), whose cost the
+measurement includes.
 
 ## Design source
 
