@@ -3447,28 +3447,20 @@ static int slot_wrapper(const char *owner, const char *name) {
  * CPython's C types outside builtins; tname (PLS-315 5.2) prefixes their
  * module. */
 static const char *class_tname(SPYValue *cls) {
-    static const char *const dotted[][2] = {
-        {"string.templatelib", "Template"}, {"string.templatelib", "Interpolation"}, {"string.templatelib", "TemplateIter"},
-        {"typing", "TypeVar"}, {"typing", "ParamSpec"}, {"typing", "TypeVarTuple"}, {"typing", "ParamSpecArgs"},
-        {"typing", "ParamSpecKwargs"}, {"typing", "TypeAliasType"}, {"typing", "Generic"}, {"typing", "Union"},
-        {"types", "GenericAlias"},
-        {"_io", "_IOBase"}, {"_io", "_RawIOBase"}, {"_io", "_BufferedIOBase"}, {"_io", "_TextIOBase"}, {"_io", "FileIO"},
-        {"_io", "BytesIO"}, {"_io", "StringIO"}, {"_io", "BufferedReader"}, {"_io", "BufferedWriter"},
-        {"_io", "BufferedRandom"}, {"_io", "BufferedRWPair"}, {"_io", "TextIOWrapper"}, {"_io", "IncrementalNewlineDecoder"}};
+    static const char *const dotted[] = {
+        "string.templatelib.Template", "string.templatelib.Interpolation", "string.templatelib.TemplateIter",
+        "typing.TypeVar", "typing.ParamSpec", "typing.TypeVarTuple", "typing.ParamSpecArgs",
+        "typing.ParamSpecKwargs", "typing.TypeAliasType", "typing.Generic", "typing.Union", "types.GenericAlias",
+        "_io._IOBase", "_io._RawIOBase", "_io._BufferedIOBase", "_io._TextIOBase", "_io.FileIO",
+        "_io.BytesIO", "_io.StringIO", "_io.BufferedReader", "_io.BufferedWriter",
+        "_io.BufferedRandom", "_io.BufferedRWPair", "_io.TextIOWrapper", "_io.IncrementalNewlineDecoder"};
     SPYValue *name = name_text(cls, "__name__"), *qualname = name_text(cls, "__qualname__"), *module = name_local(cls, "__module__");
     if (!name || name->type != SPY_STRING) return NULL;
     if (!module || module->type != SPY_STRING || !qualname || qualname->type != SPY_STRING) return name->as.string.data;
-    const char *home = module->as.string.data;
-    if (strcmp(home, "_io") && strcmp(home, "typing") && strcmp(home, "types") && strcmp(home, "string.templatelib"))
-        return name->as.string.data;
+    size_t home = module->as.string.len;
     for (size_t i = 0; i < sizeof(dotted) / sizeof(*dotted); i++)
-        if (!strcmp(dotted[i][0], home) && !strcmp(dotted[i][1], qualname->as.string.data)) {
-            static _Thread_local char buffers[8][128];
-            static _Thread_local unsigned next;
-            char *buffer = buffers[next++ % 8];
-            snprintf(buffer, sizeof(buffers[0]), "%s.%s", dotted[i][0], name->as.string.data);
-            return buffer;
-        }
+        if (!strncmp(dotted[i], module->as.string.data, home) && dotted[i][home] == '.' && !strcmp(dotted[i] + home + 1, qualname->as.string.data))
+            return dotted[i];
     return name->as.string.data;
 }
 static const char *type_name(SPYValue *value) {
