@@ -34464,6 +34464,7 @@ static SPYValue *check_next(SPYContext *c, Machine *m, SPYValue *state, SPYValue
 static SPYValue *getter_fallback(SPYValue *, SPYValue *);
 static int fallback_described(SPYContext *, SPYValue *, SPYValue *);
 static SPYValue *getter_function(SPYContext *, SPYValue *, const char *, SPYValue *, SPYValue **, size_t *);
+static int abstract_reads(SPYContext *, int, SPYValue *, SPYValue *);
 /* Whether isinstance() of a, or issubclass() for sub, against target, not
  * a tuple (a subclass's included), follows the abstract protocol
  * (object_isinstance, recursive_issubclass), with no Python
@@ -34474,8 +34475,14 @@ static SPYValue *getter_function(SPYContext *, SPYValue *, const char *, SPYValu
 static int abstract_reaches(SPYContext *c, int sub, SPYValue *a, SPYValue *target) {
     const char *hook = sub ? "__subclasscheck__" : "__instancecheck__";
     SPYValue *owner = target->type == SPY_CLASS ? target->as.map.meta : target->type == SPY_INSTANCE ? target->as.map.parent : NULL;
-    if (builtin_value(c, target, SPY_TUPLE) || (owner && class_lookup(owner, hook) && class_lookup(owner, hook) != class_lookup(c->types[SPY_CLASS], hook)))
-        return 0;
+    return !(owner && class_lookup(owner, hook) && class_lookup(owner, hook) != class_lookup(c->types[SPY_CLASS], hook)) &&
+           abstract_reads(c, sub, a, target);
+}
+/* Whether the abstract protocol's test of a against target, not a tuple,
+ * reads an attribute that may call Python (abstract_reaches), as
+ * type.__instancecheck__ and __subclasscheck__ do whatever its hooks. */
+static int abstract_reads(SPYContext *c, int sub, SPYValue *a, SPYValue *target) {
+    if (builtin_value(c, target, SPY_TUPLE)) return 0;
     if (target->type != SPY_CLASS || (sub && a->type != SPY_CLASS)) return 1;
     return !sub && a->type == SPY_INSTANCE && !subclass(a->as.map.parent, target) &&
            (class_lookup(a->as.map.parent, "__class__") || class_lookup(a->as.map.parent, "__getattribute__"));
@@ -55561,7 +55568,7 @@ static SPYValue *object_method(SPYContext *c, size_t argc, SPYValue *const *argv
         /* Its reads may call Python on the step's machine (abstract_from). */
         Machine *m = step_machine(c);
         int sub = op == TYPE_SUBCLASSCHECK;
-        if (m && abstract_reaches(c, sub, args[0], argv[0])) return abstract_from(c, m, sub, args[0], argv[0], NULL, 0);
+        if (m && abstract_reads(c, sub, args[0], argv[0])) return abstract_from(c, m, sub, args[0], argv[0], NULL, 0);
         int result = op == TYPE_INSTANCECHECK ? object_isinstance(c, args[0], argv[0]) : recursive_issubclass(c, args[0], argv[0]);
         return result < 0 ? NULL : spy_bool(c, result);
     }
