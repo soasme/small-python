@@ -545,6 +545,9 @@ in from a prebuilt image either. In order, each step useful alone:
    Assignment targets are read as expressions and rewritten; deferred
    annotations compile as their own function. The spec suite, its
    `SyntaxError` messages included, decides each step.
+   Still to do: replace `Node` with a small per-expression descriptor, as
+   Lua's `expdesc` does. 439 functions still take `Node *`, so this is a
+   design-sized rewrite.
 4. Snapshots and prebuilt images ([Resumable execution](#resumable-execution))
    save code as it is, with no tree to rebuild.
 
