@@ -37032,8 +37032,12 @@ static size_t python_pair(SPYContext *c, SPYValue *a, SPYValue *b, size_t at, si
             if (inner == pair_length(x) && inner == pair_length(y)) continue;
             break;
         }
-        /* So do two sets whose lookups call Python (set_walks). */
-        if (set_pair(x, y) && set_walks(T_EQ, x, y)) return at;
+        /* So do two sets whose lookups call Python (set_walks); others compare here. */
+        if (set_pair(x, y)) {
+            if (set_walks(T_EQ, x, y)) return at;
+            if (equal(x, y)) continue;
+            break;
+        }
         if (x->type > SPY_STRING || y->type > SPY_STRING || !equal(x, y)) break;
     }
     *end = at;
