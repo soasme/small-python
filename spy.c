@@ -35099,10 +35099,12 @@ static SPYValue *index_argued(SPYContext *c, Machine *m, SPYValue *state, SPYVal
     spy_release(state);
     return value;
 }
+static SPYValue *bytes_translate(SPYContext *, size_t, SPYValue *const *, SPYValue *, void *);
 /* The position, after argc arguments, at which keyword entry kw of a call
  * of callee converts by its Python __index__ as native_indices' arguments
  * do: split's and rsplit's maxsplit, the sep before it None, hex's
  * bytes_per_sep after its sep and sep itself, expandtabs' tabsize, to_bytes' length,
+ * translate's delete after its table, by its buffer (buffered_call),
  * int()'s base and enumerate()'s start, given a value; else -1. A bound method's object is not
  * among the arguments. */
 static ptrdiff_t keyword_index(SPYContext *c, SPYValue *callee, size_t argc, const Entry *kw) {
@@ -35119,6 +35121,7 @@ static ptrdiff_t keyword_index(SPYContext *c, SPYValue *callee, size_t argc, con
     if (hex && argc + bound == 2 && !strcmp(name, "bytes_per_sep")) return (ptrdiff_t)argc;
     /* And hex's sep, by its Python __len__ (hex_separator). */
     if (hex && argc + bound == 1 && !strcmp(name, "sep")) return (ptrdiff_t)argc;
+    if (call == bytes_translate && argc + bound == 2 && !strcmp(name, "delete")) return (ptrdiff_t)argc;
     return argc + bound == 1 && ((call == text_expandtabs && !strcmp(name, "tabsize")) || (call == int_to_bytes && !strcmp(name, "length"))) ?
            (ptrdiff_t)argc : -1;
 }
