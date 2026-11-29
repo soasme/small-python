@@ -46941,9 +46941,8 @@ static SPYValue *complex_go(SPYContext *c, Machine *m, SPYValue *job) {
         }
         int k = 0;
         while (kind && k < 2 && kind != complex_kinds[k]) k++;
-        if (split_set(c, job, 2, spy_int(c, (bits & ~31) | (method ? phase == CX_START ? CX_EARLY : phase : next) | k << 3))) {
-            spy_release(method); spy_release(job); return NULL;
-        }
+        /* The flags are a small int, which needs no allocation. */
+        split_set(c, job, 2, spy_int(c, (bits & ~31) | (method ? phase == CX_START ? CX_EARLY : phase : next) | k << 3));
         if (method) {
             /* A descriptor's read comes first (special_callk). */
             SPYValue *result = special_callk(c, m, method, value, 0, NULL, NULL, complex_called, job);
