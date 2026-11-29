@@ -206,7 +206,25 @@ def star(p):
         return "%s %d" % (type(error).__name__, tb.tb_lineno - f.__code__.co_firstlineno)
 
 
-PARTS = {"star": star, "calls": calls, "function": function, "class": klass, "local": local, "lazy": lazy, "scope": scope, "replace": replace,
+def first(p):
+    owner, decorated = p["owner"], p["decorated"]
+    head = "@deco\n" if decorated else ""
+    source = {"module": "\n\nx: int\n", "class": "\n" + head + "class C:\n\n    a: int\n",
+              "function": "\n" + head + "def f(\n    a: int): pass\n"}[owner]
+    namespace = {"deco": lambda value: value}
+    exec(source, namespace)
+    annotate = namespace["__annotate__"] if owner == "module" else namespace["C" if owner == "class" else "f"].__annotate__
+    keyword = 3 if decorated else 2
+    names = {3: "statement"} if owner == "module" else {2: "decorator", keyword: "keyword"}
+    try:
+        annotate(3)
+        raised = 0
+    except NotImplementedError as error:
+        raised = error.__traceback__.tb_next.tb_lineno
+    return "%s %s" % (names.get(annotate.__code__.co_firstlineno, "?"), names.get(raised, "?"))
+
+
+PARTS = {"first": first, "star": star, "calls": calls, "function": function, "class": klass, "local": local, "lazy": lazy, "scope": scope, "replace": replace,
          "order": order, "partial": partial}
 
 

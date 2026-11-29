@@ -42,6 +42,10 @@
 (* A star program annotates  *args: *E  on the line after the def's, with  *)
 (* E unpacking to one, two, or no items, or an int: one item is the        *)
 (* value, and the others raise at the def's line (the outcome's offset).   *)
+(* A first program finds where the __annotate__ of a module, a class or a  *)
+(* function, decorated or not, begins: its co_firstlineno and the line its *)
+(* NotImplementedError is raised at, named as the module's first           *)
+(* statement, the first decorator, or the class or def keyword.           *)
 (***************************************************************************)
 EXTENDS Naturals, Sequences
 
@@ -55,6 +59,7 @@ Programs == [part : {"function"}, ann : Anns, op : {"annotations", "format1", "f
             \cup [part : {"order"}, where : {"class", "module", "conditional"}]
             \cup [part : {"partial"}, stop : BOOLEAN]
             \cup [part : {"star"}, items : {"one", "two", "none", "int"}]
+            \cup [part : {"first"}, owner : {"module", "class", "function"}, decorated : BOOLEAN]
             \cup [part : {"calls"}, owner : {"function", "class", "metaclassed", "hooked"}, annotate : {"compiled", "dict", "list"},
                   read : {"attribute", "getattr", "wrapper"}]
 
@@ -78,6 +83,10 @@ Run(p) ==
       [] p.part = "order" -> IF p.where = "class" THEN "a,x,b,__annotate_func__,__static_attributes__,__classdictcell__"
                              ELSE "__annotate__,__conditional_annotations__,a,x,b"
       [] p.part = "partial" -> IF p.stop THEN "x=int" ELSE "x=int,y=str"
+      \* A class begins at its first decorator, a function at its def.
+      [] p.part = "first" -> CASE p.owner = "module" -> "statement statement"
+                               [] p.owner = "class" /\ p.decorated -> "decorator decorator"
+                               [] OTHER -> "keyword keyword"
       [] p.part = "star" -> CASE p.items = "one" -> "args=7"
                               [] p.items = "int" -> "TypeError 0"
                               [] OTHER -> "ValueError 0"
@@ -103,6 +112,10 @@ PartialExecuted == Done /\ program.part = "partial" /\ program.stop => outcome =
 
 \* A kept dict's annotations are evaluated once; a non-dict is never kept.
 CalledOnceKept == Done /\ program.part = "calls" => (outcome = "TypeError;2" <=> program.annotate = "list")
+
+\* An annotate function raises at the line it begins at.
+RaisesAtFirstLine == Done /\ program.part = "first" =>
+    \E w \in {"statement", "decorator", "keyword"} : outcome = w \o " " \o w
 
 \* Annotations are evaluated at most once.
 AtMostOnce == Done /\ program.part = "lazy" => outcome \in {"0", "1"}

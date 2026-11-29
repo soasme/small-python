@@ -884,6 +884,8 @@ Unreleased (0.10.0):
 - `(a, b for x in y)`, a dictionary display's `for` and a set display's key are "invalid syntax" as in CPython; `[a, b, for x in y]` and other unparenthesized comprehension targets report the parenthesis hint only after a for clause that parses
 - running out of memory while a yield from's delegate closes or throws, or while a finalizer's error is
   reported, raises MemoryError instead of crashing
+- a module's, class's or function's __annotate__ begins at its first statement, first decorator or def line
+  (co_firstlineno and its NotImplementedError), as in CPython
 
 2026-11-10 0.9.0:
 

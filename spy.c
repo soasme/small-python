@@ -8049,8 +8049,6 @@ static Node *annotation_function(Parser *p, Node *owner, Node *entries, size_t l
     fn->a = name; fn->args = format; fn->b = body; body->args = entries;
     fn->flags = F_ANNOTATE; fn->annotate = owner;
     fn->line = body->line = line;
-    /* A function's starred annotation unpacks at its def line, as CPython's. */
-    if (owner && owner->kind == N_DEF) body->line = owner->line;
     return fn;
 }
 static Program *annotate_begin(SPYContext *, Scope *, size_t, int);
@@ -8117,7 +8115,7 @@ static int function_annotations(Parser *p, Node *def) {
         *tail = entry;
     }
     if (!entries) return 0;
-    return !(def->annotate = annotation_function(p, def, entries, entries->line)) ? -1 : annotate_program(p, def->annotate);
+    return !(def->annotate = annotation_function(p, def, entries, def->line)) ? -1 : annotate_program(p, def->annotate);
 }
 /* Structural pattern matching (PEP 634). Patterns are N_PATTERN nodes whose
  * op is the pattern kind; captures bind only after a pattern succeeds. */
@@ -19817,7 +19815,11 @@ static int annotate_end(Parser *p, Node *owner, Scope *body, Node **out) {
     Scope *annotate = body ? body->annotate : NULL;
     Program *program = annotate ? annotate->flat : NULL;
     if (!program) return 0;
-    if (!(*out = annotation_function(p, owner, NULL, program->items[0].line))) return -1;
+    /* It begins where its class does, its decorators included, or at the
+     * module's first statement. */
+    size_t line = owner ? owner->decorators ? owner->decorators->line : owner->line : body->line ? body->line : 1;
+    program->items[0].line = (uint32_t)line;
+    if (!(*out = annotation_function(p, owner, NULL, line))) return -1;
     (*out)->scope = annotate; scope_adopt(body, annotate); scope_define(*out);
     emit(p->ctx, program, BC_FLOW, (*out)->b, FLOW_RETURN);
     return p->ctx->error_type[0] ? -1 : 0;
