@@ -34192,83 +34192,6 @@ static NO_INLINE SPYValue *dir_generated(SPYContext *c, Machine *m, SPYValue *v)
 static ALWAYS_INLINE int is_builtin(SPYValue *callee, int id) {
     return callee->type == SPY_NATIVE && callee->as.native.data == (void *)(intptr_t)id && callee->as.native.call == builtin;
 }
-/* A call of callee, method number method of it or -1, on argc arguments
- * argv, an instance or a class among the first two, that enters a Python
- * method, taking callee and the arguments: a placeholder for the method's
- * value, else the call's value; c->unbound, taking nothing, when it
- * enters none. */
-static NO_INLINE SPYValue *instance_call(SPYContext *c, Machine *m, AttributeOperand *at, SPYValue *callee, int method, size_t argc,
-                                         SPYValue **argv, SPYValue **env) {
-    SPYValue *found[2], *convert = method < 0 && argc && (argv[0]->type == SPY_INSTANCE || sequence_iterator(argv[0]) || metaclassed(argv[0])) ?
-                                   conversion_method(c, callee, argc, argv, found) : NULL;
-    if (!convert && method < 0 && argc == 2 && (argv[1]->type == SPY_INSTANCE || (argv[1]->type == SPY_CLASS && argv[1]->as.map.meta)) && (convert = check_method(c, callee, argv, found))) {
-        /* isinstance() or issubclass() enters its check (check_method)
-         * (CALL_CHECKED), its name and the tested value on the stack. */
-        spy_release(callee);
-        if (machine_push(c, m, found[0])) { release_all(argc, argv); return NULL; }
-        if (machine_push(c, m, argv[0])) { spy_release(argv[1]); return NULL; }
-        found[0] = argv[1]; found[1] = spy_retain(argv[0]);
-        if (!(*env = function_env(c, convert, 2, found, NULL, 1))) return NULL;
-        c->entering_init = convert;
-        return spy_retain(c->types[SPY_STRING]);
-    }
-    if (!convert && method < 0 && argc == 2 && is_builtin(callee, B_ROUND) && is_number(argv[0]) && (convert = index_function(c, argv[1]))) {
-        c->entering_kind = CALL_CHECKED;
-        /* round() of a number enters its ndigits' __index__ (CALL_CHECKED),
-         * "round" and the pair on the stack (conversion_value). */
-        SPYValue *pair = round_pair(c, argv[0], argv[1]);
-        spy_release(callee); spy_release(argv[0]);
-        if (machine_push_all(c, m, 2, (SPYValue *[]){spy_string(c, "round", 5), pair})) { spy_release(argv[1]); return NULL; }
-        if (!(*env = function_env(c, convert, 1, argv + 1, NULL, 1))) return NULL;
-        c->entering_init = convert;
-        return spy_retain(c->types[SPY_STRING]);
-    }
-    if (convert) {
-        /* str(), repr(), format() and the others of an instance enter
-         * its Python method (conversion_method) (CALL_CHECKED), the name
-         * and instance on the stack. */
-        int defaults = is_builtin(callee, B_NEXT) && argc == 2;
-        spy_release(callee);
-        if (argc == 2 && !defaults) spy_release(argv[1]);
-        if (machine_push(c, m, found[0])) { spy_release(argv[0]); if (defaults) spy_release(argv[1]); spy_release(found[1]); return NULL; }
-        if (machine_push(c, m, argv[0])) { if (defaults) spy_release(argv[1]); spy_release(found[1]); return NULL; }
-        /* next()'s default, marked, waits for a StopIteration. */
-        if (defaults && (machine_push(c, m, argv[1]) || machine_push(c, m, spy_retain(c->stopping)))) return NULL;
-        /* A descriptor's read comes first (conversion_env). */
-        if (!(convert = conversion_env(c, m, convert, argv[0]->type == SPY_ITERATOR ? argv[0]->as.iterator.source : argv[0], found[0], found[1], env)))
-            return NULL;
-        c->entering_init = convert; spy_release(convert);
-        return spy_retain(c->types[SPY_STRING]);
-    }
-    /* zip(), map(), enumerate() and filter() call a Python __iter__ (adapter_call). */
-    if (method < 0 && callee->type == SPY_CLASS && adapter_iterates(c, callee, argc, argv))
-        return adapter_call(c, m, callee, argc, argv);
-    /* A dict or set method hashing an instance or tuple key, or hash() of
-     * a tuple, enters its first Python __hash__ (hash_call_step). */
-    SPYValue *key;
-    if (!may_hash(callee, method, argc, argv) || !hashing_call(c, callee, method, argc, argv, &key)) return c->unbound;
-    SPYValue *function = hash_call_step(c, m, callee, method, argc, argv, key, env);
-    SPYValue *result = function || c->error_type[0] ? NULL : call_plain(c, callee, method, at, argc, argv);
-    release_all(argc, argv); spy_release(callee);
-    return function ? spy_retain(c->types[SPY_STRING]) : result;
-}
-/* next() of instance argv[0], and a default, from call node n, taking
- * callee and the arguments: a Python __next__ of its class on the machine
- * enters it (instance_call), a plain function's is called here, as the
- * builtin calls it; else the builtin's value. */
-static NO_INLINE SPYValue *next_builtin_call(SPYContext *c, Machine *m, AttributeOperand *at, SPYValue *callee, size_t argc, SPYValue **argv, SPYValue **env) {
-    SPYValue *next = argv[0]->as.map.base && builtin_base(c, argv[0], "__next__", NULL) ? NULL : class_lookup(argv[0]->as.map.parent, "__next__"), *result;
-    if (next && special_function(c, next) && (result = instance_call(c, m, at, callee, -1, argc, argv, env)) != c->unbound) return result;
-    if (next && next->type == SPY_FUNCTION) {
-        if (!(result = call_plain(c, next, -1, at, 1, argv)) && argc == 2 && error_is(c, "StopIteration")) {
-            spy_clear_error(c);
-            result = spy_retain(argv[1]);
-        }
-    } else result = step_call(c, m, callee, -1, at, argc, argv);
-    release_all(argc, argv);
-    spy_release(callee);
-    return result;
-}
 static SPYValue *set_walk_call(SPYContext *, SPYValue *, size_t, SPYValue *const *, int *, int *, SPYValue **);
 static SPYValue *set_chain_call(SPYValue *, size_t, SPYValue *const *, int *, size_t *);
 static int keys_set_call(SPYContext *, SPYValue *, size_t, SPYValue *const *);
@@ -34341,9 +34264,10 @@ static ALWAYS_INLINE SPYValue *init_enter(SPYContext *c, Machine *m, SPYValue *c
     spy_release(callee);
     return NULL;
 }
+static NO_INLINE SPYValue *stack_call(SPYContext *, Machine *, Instruction *, SPYValue **);
 static NO_INLINE SPYValue *operand_call_rest(SPYContext *c, Machine *m, AttributeOperand *at, SPYValue *callee, int method,
                                              size_t argc, SPYValue **argv, SPYValue **env) {
-    SPYValue *result, *self, *first;
+    SPYValue *result, *first;
     /* A plain class makes its instance at once (plain_init). */
     if (method < 0 && callee->type == SPY_CLASS && (first = plain_init(c, callee)) && machine_function(c, first))
         return init_enter(c, m, callee, first, 1, argc, argv, env);
@@ -34355,211 +34279,15 @@ static NO_INLINE SPYValue *operand_call_rest(SPYContext *c, Machine *m, Attribut
         spy_release(callee);
         return result;
     }
-    while (method < 0 && (result = static_called(c, callee))) {
-        /* A staticmethod calls its function, which takes its place. */
-        spy_retain(result);
-        spy_release(callee);
-        callee = result;
-    }
-    if (method < 0 && machine_function(c, callee)) {
-        if ((*env = function_env(c, callee, argc, argv, NULL, 1))) return callee;
-        spy_release(callee);
-        return NULL;
-    }
-    if (method < 0 && (result = native_entered(c, m, callee, argc, argv, env))) {
-        /* property.__get__ enters its getter, dict.__getitem__ a __missing__ (native_entered). */
-        release_all(argc, argv); spy_release(callee);
-        return result;
-    }
-    /* A view's release left its exporter's __release_buffer__ (native_entered). */
-    if (c->error_type[0] || c->k_fn) { release_all(argc, argv); spy_release(callee); return NULL; }
-    if (method < 0 && (self = type_called(c, callee)) && class_based(c, self, argc, argv)) {
-        /* A bound one calls its class of the arguments, too. */
-        if (grow_array(c, (void **)&m->stack, &m->cap, m->len + argc + 1, sizeof(*m->stack))) { release_all(argc, argv); spy_release(callee); return NULL; }
-        m->stack[m->len++] = spy_retain(self);
-        memcpy(&m->stack[m->len], argv, argc * sizeof(*argv));
-        m->len += argc;
-        spy_release(callee);
-        return class_stack_call(c, m, m->stack[m->len - argc - 1], argc, 1, env);
-    }
-    if (method < 0 && argc && unbound_called(c, callee, argv[0]) && called_machine(c, argv[0], argc - 1, argv + 1)) {
-        /* An unbound type.__call__ calls the class first as a stack call does (class_stack_call). */
-        if (grow_array(c, (void **)&m->stack, &m->cap, m->len + argc, sizeof(*m->stack))) { release_all(argc, argv); spy_release(callee); return NULL; }
-        memcpy(&m->stack[m->len], argv, argc * sizeof(*argv));
-        m->len += argc;
-        spy_release(callee);
-        return class_stack_call(c, m, m->stack[m->len - argc], argc - 1, 1, env);
-    }
-    if (method < 0 && class_maker(c, callee, argc, argv)) {
-        /* type() or type.__new__ runs its class's callbacks on m. */
-        result = class_make(c, m, callee, argc, argv, NULL, 0);
-        release_all(argc, argv); spy_release(callee);
-        return result;
-    }
-    if (method < 0 && checks_call(c, m, builtin_id(callee), argc, argv, &result)) {
-        release_all(argc, argv); spy_release(callee);
-        return result;
-    }
-    if (method < 0 && (argc == 1 || argc == 2) && callee == c->types[SPY_COMPLEX]) {
-        /* complex(real[, imag]) converts its parts on m (complex_go). */
-        result = complex_construct(c, m, argv[0], argc == 2 ? argv[1] : NULL, argc == 2, NULL);
-        release_all(argc, argv); spy_release(callee);
-        return result;
-    }
-    if (method < 0 && argc <= 2 && callee == c->types[SPY_SUPER]) {
-        /* super() reads a Python __class__ on m (super_call). */
-        result = argc ? super_call(c, m, argv[0], argc == 2 ? argv[1] : NULL) : implicit_super(c, m);
-        release_all(argc, argv); spy_release(callee);
-        return result;
-    }
-    /* An exporter argument, or a list or tuple of them a join takes, too (buffer_argument). */
-    if (index_arguments(c, callee, method, argc, argv) ||
-        (argc <= INDEX_MOST && buffer_arguments(c, callee, method, argc, argv))) {
-        result = indexed_call(c, m, callee, method, method >= 0 ? at->name->global_key : NULL, argc, argv);
-        spy_release(callee);
-        return result;
-    }
-    /* A builtin iterator's subclass is consumed as its iterator (iterator_base). */
-    if (method < 0 && argc && argc <= 2 && argv[0]->type == SPY_INSTANCE && is_builtin(callee, B_NEXT) && !iterator_base(c, argv[0]))
-        return next_builtin_call(c, m, at, callee, argc, argv, env);
-    /* getattr() of an instance, class, super object or module and a str,
-     * and a default, or hasattr() of them, as a stack call's (getattr_call). */
-    int getter = method < 0 && (argc == 2 || argc == 3) && getattr_subject(c, argv[0], argv[1]) ? builtin_id(callee) : -1;
-    if (getter == B_GETATTR || (getter == B_HASATTR && argc == 2)) {
-        if (grow_array(c, (void **)&m->stack, &m->cap, m->len + 4, sizeof(*m->stack))) { release_all(argc, argv); spy_release(callee); return NULL; }
-        m->stack[m->len++] = callee; m->stack[m->len++] = argv[0]; m->stack[m->len++] = argv[1];
-        if (argc == 3 || getter == B_HASATTR) m->stack[m->len++] = argc == 3 ? argv[2] : spy_retain(c->defaulting);
-        return getattr_call(c, m, argc == 3 || getter == B_HASATTR, env);
-    }
-    /* So do setattr() and delattr() of an instance or a class with a
-     * metaclass and a str (setattr_call). */
-    if (method < 0 && (argc == 2 || argc == 3) && (setter_object(argv[0]) || (argc == 3 && bases_named(argv[0], argv[1]))) && attribute_named(c, argv[1]) &&
-        builtin_id(callee) == (argc == 3 ? B_SETATTR : B_DELATTR)) {
-        if (grow_array(c, (void **)&m->stack, &m->cap, m->len + 4, sizeof(*m->stack))) { release_all(argc, argv); spy_release(callee); return NULL; }
-        m->stack[m->len++] = callee;
-        for (size_t i = 0; i < argc; i++) m->stack[m->len++] = argv[i];
-        return setattr_call(c, m, argc, env);
-    }
-    if ((method < 0 || method == M_FORMAT) && format_reached(c, callee, method, argc, argv)) {
-        result = format_job(c, m, callee, method, argc, argv, NULL, env);
-        spy_release(callee);
-        return result;
-    }
-    while (method < 0 && argc < 8 && method_wrapped(c, callee)) {
-        /* A method of a method or of a callable instance gives its self
-         * first to its function, which then unbinds as a method. */
-        SPYValue *inner = spy_retain(callee->as.method.function);
-        memmove(argv + 1, argv, argc++ * sizeof(*argv));
-        argv[0] = spy_retain(callee->as.method.self);
-        spy_release(callee);
-        callee = inner;
-    }
-    if (method < 0 && unbind(c, &callee, &argc, argv)) {
-        if ((*env = function_env(c, callee, argc, argv, NULL, 1))) return callee;
-        spy_release(callee);
-        return NULL;
-    }
-    int plain = 0;
-    SPYValue *init = method < 0 && callee->type == SPY_CLASS ? class_init(c, callee, &plain) : NULL;
-    if (init && machine_function(c, init)) return init_enter(c, m, callee, init, plain, argc, argv, env);
-    SPYValue *allocate = !init && method < 0 && callee->type == SPY_CLASS && argc < 8 ? new_method(c, callee) : NULL;
-    if (allocate) {
-        /* A class call enters its Python __new__ (CALL_CHECKED) with the
-         * class first, the class and the arguments on the stack. */
-        SPYValue *args = tuple_of(c, argc, argv);
-        if (machine_push_all(c, m, 2, (SPYValue *[]){spy_retain(callee), args})) { release_all(argc, argv); spy_release(callee); return NULL; }
-        memmove(argv + 1, argv, argc * sizeof(*argv));
-        argv[0] = spy_retain(callee);
-        c->entering_init = allocate;
-        if ((*env = function_env(c, allocate, argc + 1, argv, NULL, 1))) return callee;
-        spy_release(callee);
-        return NULL;
-    }
-    if (method < 0 && argc == 1 && is_builtin(callee, B_DIR) && dir_generator(c, argv[0])) {
-        /* So does dir() of a generator function __dir__ (dir_generated). */
-        spy_release(callee);
-        return dir_generated(c, m, argv[0]);
-    }
-    if (method < 0 && argc == 1 && is_builtin(callee, B_ITER) && argv[0]->type == SPY_INSTANCE) {
-        /* iter() calls a Python __iter__ on m (callk). */
-        result = iter_builtin(c, m, argv[0]);
-        spy_release(argv[0]); spy_release(callee);
-        return result;
-    }
-    /* A set method walking another set (set_call). */
-    if (method < 0 && argc && argc <= 9 && walk_operand(argv[argc - 1]) && (result = set_call(c, m, callee, argc, argv, env)) != c->unbound)
-        return result;
-    /* str() or repr() of an exception whose text is an argument's Python
-     * __str__ or __repr__ runs its class's method as the step (exception_texter). */
-    SPYValue *texter = method < 0 && argc == 1 ? exception_texter(c, callee, argv[0]) : NULL;
-    if (texter) {
-        result = step_native(c, m, texter, -1, at, 1, argv, NULL);
-        spy_release(argv[0]); spy_release(callee);
-        return result;
-    }
-    if ((argc ? argv[0]->type == SPY_INSTANCE || (sequence_iterator(argv[0]) && method < 0 && is_builtin(callee, B_NEXT)) ||
-                metaclassed(argv[0]) ||
-                (argc <= 2 && ((argv[0]->type == SPY_TUPLE && argv[0]->listed) || argv[0]->type == SPY_FROZENDICT)) ||
-                (argc == 2 && (argv[1]->type == SPY_INSTANCE || argv[1]->type == SPY_CLASS || (argv[1]->type == SPY_TUPLE && argv[1]->listed) ||
-                               argv[1]->type == SPY_FROZENDICT)) ||
-                /* hash() of a view (memory_hasher) */
-                (argc == 1 && argv[0]->type == SPY_MEMORYVIEW && memory_hasher(c, argv[0])) ||
-                /* a dict whose stored key may compare by Python (keyed_lookup) */
-                UNLIKELY(keyed_lookup(callee, method)) ||
-                UNLIKELY(proxy_unwrapped(c, callee, method, argc, argv))
-              /* a view's bound __hash__ (memory_hasher) */
-              : method < 0 && callee->type == SPY_METHOD && callee->as.method.self->type == SPY_MEMORYVIEW && memory_hasher(c, callee->as.method.self)) &&
-        (result = instance_call(c, m, at, callee, method, argc, argv, env)) != c->unbound) return result;
-    /* A set's method given its set first, as a method call's operands
-     * give it, consumes its source as the bound method does. */
-    if (method < 0 && argc == 2 && callee->type == SPY_NATIVE && callee->as.native.kwcall == set_method && set_like(argv[0])) {
-        SPYValue *bound = bind_method(c, argv[0], callee);
-        if (!bound) { release_all(argc, argv); spy_release(callee); return NULL; }
-        spy_release(callee); spy_release(argv[0]);
-        callee = bound; argv++; argc--;
-    }
-    /* dict.__ior__ merges as |= does (ior_merges). */
-    SPYValue *x, *own = method < 0 && argc && argc <= 2 && callee->type != SPY_CLASS ? ior_merges(c, callee, argc, argv, &x) : NULL;
-    if (UNLIKELY(own != NULL)) {
-        ior_consume(c, m, own, x, argv[argc - 1]);
-        release_all(argc, argv); spy_release(callee);
-        return NULL;
-    }
-    /* str.__mod__ formats as % does (percent_slot), its text now or later. */
-    SPYValue *text = method < 0 && argc && argc <= 2 && callee->type != SPY_CLASS ? percent_slot(c, callee, argc, argv) : NULL;
-    if (UNLIKELY(text != NULL)) {
-        result = percent_begin(c, m, text, argv[argc - 1]);
-        release_all(argc, argv); spy_release(callee);
-        return result ? NULL : c->error_type[0] ? NULL : looked(c);
-    }
-    int id = consumer_of(c, callee, method, argc, argv);
-    /* So does a generator's or dict's method from its type given its
-     * object first (self_slot). */
-    if (id < 0 && method < 0 && argc && self_slot(c, callee, argv[0])) {
-        if (!(callee = self_bound(c, callee, argv[0]))) { release_all(argc, argv); return NULL; }
-        argv++; argc--;
-        id = consumer_of(c, callee, method, argc, argv);
-    }
-    /* exec() and eval() of a mapping's instance run their code on m (source_call). */
-    if (id < 0 && !init && method < 0 && !c->error_type[0] && (is_builtin(callee, B_EXEC) || is_builtin(callee, B_EVAL)))
-        return builtin_call(c, m, callee, argc, argv, env);
-    if (id >= 0)
-        consume_traced(c, m, id, callee, method, method >= 0 ? at->name->global_key : NULL, argc ? spy_retain(argv[0]) : NULL,
-                       argc > 3 ? set_rest(c, argc, argv) : argc > 1 ? spy_retain(argv[1]) : NULL, argc > 3 ? c->unbound : argc > 2 ? argv[2] : NULL);
-    /* A class whose __new__ is read first is called on m (class_described). */
-    if (id < 0 && !init && method < 0 && callee->type == SPY_CLASS && !c->error_type[0] &&
-        ((result = class_described(c, m, callee, 0, argc, argv, NULL, unchanged, NULL)) || c->k_fn || c->error_type[0])) {
-        release_all(argc, argv); spy_release(callee);
-        return result;
-    }
-    /* A builtin function runs as the step (step_native). */
-    result = id >= 0 ? NULL : init ? plain_construct(c, callee, init, argc, argv, NULL) : c->error_type[0] ? NULL :
-             (method < 0 && callee->type == SPY_NATIVE && callee->as.native.call == builtin) || UNLIKELY(anext_steps(callee, method)) ||
-             (method < 0 && UNLIKELY(class_steps(c, callee, argc, argv))) ?
-             step_native(c, m, callee, method, at, argc, argv, NULL) : step_call(c, m, callee, method, at, argc, argv);
-    release_all(argc, argv);
-    spy_release(callee);
-    return result;
+    /* Any other is a stack call's, its callee, or a native method's
+     * object, and its arguments on m's stack as its plain steps put them. */
+    if (grow_array(c, (void **)&m->stack, &m->cap, m->len + argc + 1, sizeof(*m->stack))) { release_all(argc, argv); spy_release(callee); return NULL; }
+    m->stack[m->len++] = callee;
+    memcpy(&m->stack[m->len], argv, argc * sizeof(*argv));
+    m->len += argc;
+    Instruction call = {.arg = (int)argc | (method >= 0 ? CALL_OBJECT : 0), .line = (uint32_t)c->line};
+    call.attribute = method >= 0 ? at : NULL;
+    return stack_call(c, m, &call, env);
 }
 static SPYValue *builtin(SPYContext *, size_t, SPYValue *const *, void *);
 static SPYValue *source_unit(SPYContext *, Machine *, int, size_t, SPYValue *const *, SPYValue **);
