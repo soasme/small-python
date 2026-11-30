@@ -43,11 +43,15 @@ class Logged(dict):
             log.append("handler" if value is None else "caught")
         if key in ("s", "t"):
             log.append("plain")
+        if key == "__type_params__":
+            log.append("params")
         super().__setitem__(key, value)
     def __getitem__(self, key):
         for _ in (): pass
         if key == "m":
             log.append("load")
+        if key == ".type_params":
+            log.append("params_read")
         return super().__getitem__(key)
     def __delitem__(self, key):
         for _ in (): pass

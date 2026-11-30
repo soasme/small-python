@@ -31,7 +31,10 @@
 (* fill, with no __mro_entries__, __prepare__ or type parameter. A         *)
 (* __prepare__ may return a dict subclass whose Python __setitem__         *)
 (* logs the body's implicit stores of __module__ ("module"), before        *)
-(* its statements, and __static_attributes__ ("static"), after them;       *)
+(* its statements, and __static_attributes__ ("static"), after them; a     *)
+(* generic C's body reads .type_params by its Python __getitem__           *)
+(* ("params_read") and stores __type_params__ ("params") after             *)
+(* __module__;                                                             *)
 (* the body then ends with def m, logging "def", a load of m, logging      *)
 (* "load" by its Python __getitem__, and del m, logging "del" by its       *)
 (* Python __delitem__, then k = j = 1, logging "chain" for j, and del      *)
@@ -61,7 +64,7 @@ Create(p) ==
                    \o (IF p.subclass_hook THEN <<IF p.flag THEN "init_subclass flag" ELSE "init_subclass">> ELSE <<>>)
         logged == p.logged /\ p.meta = "prepare" /\ ~p.call
         before == (IF p.entries /\ ~p.call THEN <<"base", "mro_entries">> ELSE <<>>) \o (IF p.meta = "prepare" /\ ~p.call THEN <<"prepare_get", "prepare">> ELSE <<>>)
-                  \o (IF logged THEN <<"module">> ELSE <<>>) \o (IF p.calls THEN <<"body">> ELSE IF p.call THEN <<>> ELSE <<"add">>) \o (IF logged THEN <<"def", "load", "del", "chain", "del", "del", "caught", "handler", "del", "caught", "handler", "del", "plain", "plain", "static">> ELSE <<>>)
+                  \o (IF logged THEN <<"module">> \o (IF p.generic THEN <<"params_read", "params">> ELSE <<>>) ELSE <<>>) \o (IF p.calls THEN <<"body">> ELSE IF p.call THEN <<>> ELSE <<"add">>) \o (IF logged THEN <<"def", "load", "del", "chain", "del", "del", "caught", "handler", "del", "caught", "handler", "del", "plain", "plain", "static">> ELSE <<>>)
                   \o (IF p.meta \in {"meta", "prepare"} THEN <<"new">> ELSE <<>>)
                   \o (IF p.meta = "mro" THEN <<"mro">> ELSE <<>>) \o typeNew
     IN  IF fails THEN <<before, "TypeError">>
@@ -84,6 +87,11 @@ BodyBetween == Done /\ Logged("body") => (Logged("prepare") => Index("prepare") 
 
 \* The implicit names surround the body's statements.
 ImplicitAroundBody == Done /\ Logged("module") /\ Logged("body") => Index("module") < Index("body") /\ Index("body") < Index("static")
+
+\* A generic body reads .type_params through the namespace, then stores
+\* __type_params__, after __module__ and before its statements.
+ParamsAfterModule == Done /\ Logged("params") => Index("module") < Index("params_read") /\ Index("params_read") < Index("params")
+                                                 /\ Index("params") < Index("def")
 
 \* The body's statements bind and delete through the namespace in order, between the implicit names.
 BindsInBody == Done /\ Logged("def") => Index("module") < Index("def") /\ Index("def") < Index("del") /\ Index("del") < Index("static")

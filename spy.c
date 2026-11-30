@@ -802,7 +802,7 @@ static SPYValue *function_from_code(SPYContext *, SPYValue *, SPYValue *, SPYVal
 static SPYValue *call_module_code(SPYContext *, SPYValue *, size_t, SPYValue *const *, SPYValue *);
 static int body_arguments(SPYContext *, SPYValue *, size_t, SPYValue *);
 static SPYValue *class_env(SPYContext *, SPYValue *, SPYValue *);
-static int class_body_begin(SPYContext *, SPYValue *, Scope *, SPYValue *, SPYValue *, int);
+static int class_body_begin(SPYContext *, SPYValue *, Scope *, SPYValue *);
 static Parameter *replaced_signature(SPYValue *);
 static SPYValue *forward_env(SPYContext *, Scope *, SPYValue *, SPYValue *);
 static SPYValue *compile_builtin(SPYContext *, size_t, SPYValue *const *, SPYValue *);
@@ -23112,7 +23112,7 @@ static NO_INLINE SPYValue *keyword_env(SPYContext *c, SPYValue *fn, size_t argc,
         if (env && env->type == V_ENV) fn->as.function.attributes = NULL;
         else if (body_arguments(c, fn, argc, kwc ? kw[0].key : NULL) ||
                  !(env = class_env(c, fn->as.function.env, namespace_map(module_env(c, fn->as.function.env)))) ||
-                 class_body_begin(c, fn->as.function.unit, fn->as.function.def, env, NULL, 1)) {
+                 class_body_begin(c, fn->as.function.unit, fn->as.function.def, env)) {
             spy_release(env); env = NULL;
         }
         if (take) release_all(argc, argv);
@@ -26584,12 +26584,13 @@ static SPYValue *class_env(SPYContext *c, SPYValue *outer, SPYValue *namespace) 
     return env;
 }
 static SPYValue *store_function(SPYContext *, SPYValue *, const char *);
-/* The namespace of class body env whose Python __setitem__ or __getitem__
- * its implicit names go through on the machine (class_part 9 and 6),
- * borrowed; else NULL. */
+/* The namespace of class body env whose Python __setitem__, __getitem__
+ * or __missing__ its implicit names go through on the machine (class_part
+ * 9 and 6), borrowed; else NULL. */
 static SPYValue *hooked_namespace(SPYContext *c, SPYValue *env) {
     SPYValue *namespace = env->as.map.namespace;
-    return namespace && (store_function(c, namespace, "__setitem__") || store_function(c, namespace, "__getitem__")) ? namespace : NULL;
+    return namespace && (store_function(c, namespace, "__setitem__") || store_function(c, namespace, "__getitem__") || missing_storage(c, env)) ?
+           namespace : NULL;
 }
 /* The names class statement n's body binds before its statements, after
  * module, the value of __name__, as a list of names and values in order:
@@ -26599,7 +26600,8 @@ static SPYValue *hooked_namespace(SPYContext *c, SPYValue *env) {
 static SPYValue *class_names_before(SPYContext *c, Scope *n, SPYValue *module, SPYValue *type_params) {
     SPYValue *names = value_new(c, SPY_LIST), *doc = spy_retain(n->doc);
     SPYValue *values[] = {module, qualified_name(c, n), spy_int(c, (int64_t)(n->first_line)),
-                          type_params, n->flags & F_SETUP_ANNOTATIONS ? c->unbound : NULL, doc};
+                          type_params ? tuple_of(c, 2, (SPYValue *[]){c->unbound, type_params}) : NULL,
+                          n->flags & F_SETUP_ANNOTATIONS ? c->unbound : NULL, doc};
     static const char *const keys[] = {"__module__", "__qualname__", "__firstlineno__", "__type_params__", "__annotations__", "__doc__"};
     for (int i = 0; i < 6 && names; i++) {
         if (i && !values[i] && !c->error_type[0]) continue;
@@ -26607,33 +26609,54 @@ static SPYValue *class_names_before(SPYContext *c, Scope *n, SPYValue *module, S
         if (!key || sequence_append(c, names, key) || sequence_append(c, names, values[i])) { spy_release(names); names = NULL; }
         spy_release(key);
     }
-    release_all(2, (SPYValue *[]){values[1], values[2]}); spy_release(doc);
+    release_all(3, (SPYValue *[]){values[1], values[2], values[3]}); spy_release(doc);
     return names;
+}
+/* Whether value v of class_names_before's is __type_params__'s: a pair of
+ * c->unbound and the scope's tuple, the namespace's .type_params read first. */
+static int params_pending(SPYContext *c, SPYValue *v) { return v->type == SPY_TUPLE && v->as.seq.len == 2 && v->as.seq.items[0] == c->unbound; }
+/* What pending value v of __type_params__ is, the namespace of class body
+ * env holding no Python lookup: its .type_params, or the scope's tuple; borrowed. */
+static SPYValue *params_found(SPYContext *c, SPYValue *env, SPYValue *v) {
+    SPYValue *found = c->error_type[0] ? NULL : local_value(env, name_of(".type_params"));
+    return found ? found : v->as.seq.items[1];
 }
 /* Store names, a list of names and values, from position at in class body
  * env, taking it: 0, or -1 on an error. */
 static int class_names_store(SPYContext *c, SPYValue *env, SPYValue *names, size_t at) {
     for (size_t i = at; names && i + 1 < names->as.seq.len && !c->error_type[0]; i += 2)
         if (names->as.seq.items[i + 1] == c->unbound) annotations_setup(c, env);
-        else name_set(c, env, names->as.seq.items[i]->as.string.data, names->as.seq.items[i + 1]);
+        else name_set(c, env, names->as.seq.items[i]->as.string.data,
+                      params_pending(c, names->as.seq.items[i + 1]) ? params_found(c, env, names->as.seq.items[i + 1]) : names->as.seq.items[i + 1]);
     spy_release(names);
     return names && !c->error_type[0] ? 0 : -1;
 }
+/* The type parameters of generic class body n, in env, their env its
+ * parent, in order; NULL for a class not generic, or on an error. */
+static SPYValue *class_type_params(SPYContext *c, Scope *n, SPYValue *env) {
+    if (!n->generic) return NULL;
+    SPYValue *params = value_new(c, SPY_TUPLE);
+    for (TypeParameter *p = n->generic->type_params; params && p->name; p++)
+        if (sequence_append(c, params, name_local(env->as.map.parent, p->name))) { spy_release(params); params = NULL; }
+    return params;
+}
+/* The names class body n binds in env before its statements (class_names_before),
+ * module the value of __name__, which it takes. */
+static SPYValue *class_names_of(SPYContext *c, Scope *n, SPYValue *env, SPYValue *module) {
+    SPYValue *params = class_type_params(c, n, env), *names = module && (params || !n->generic) ? class_names_before(c, n, module, params) : NULL;
+    spy_release(params); spy_release(module);
+    return names;
+}
 /* The implicit names class statement n binds in env before its body,
  * the global __name__ read for __module__ (16.4.1 step 8). */
-static int class_names_begin(SPYContext *c, Scope *n, SPYValue *env, SPYValue *type_params) {
-    SPYValue *module = name_get(c, env, "__name__");
-    int status = !module || class_names_store(c, env, class_names_before(c, n, module, type_params), 0);
-    spy_release(module);
-    return status;
+static int class_names_begin(SPYContext *c, Scope *n, SPYValue *env) {
+    SPYValue *names = class_names_of(c, n, env, name_get(c, env, "__name__"));
+    return !names || class_names_store(c, env, names, 0);
 }
-/* Before class statement n's body runs in env (16.4.1 step 8): the
- * implicit names, which a body on the machine, unless generic, binds
- * itself in its frame (class_part 9), through a Python __setitem__ or
- * __getitem__ of its namespace too, and the set of its executed
- * conditional annotations, beside the namespace (conditional_env). */
-static int class_body_begin(SPYContext *c, SPYValue *unit, Scope *n, SPYValue *env, SPYValue *type_params, int machine) {
-    if ((!machine || n->generic) && class_names_begin(c, n, env, type_params)) return -1;
+/* Before class statement n's body runs in env (16.4.1 step 8), which
+ * binds its implicit names itself (class_part 9): the set of its
+ * executed conditional annotations, beside the namespace (conditional_env). */
+static int class_body_begin(SPYContext *c, SPYValue *unit, Scope *n, SPYValue *env) {
     env->as.map.scope = n;
     env->as.map.unit = spy_retain(unit);
     declare_locals(c, env);
@@ -26873,7 +26896,7 @@ static SPYValue *make_class(SPYContext *c, SPYValue *function, SPYValue *name, S
     if (n->kind != S_CLASS) spy_release(call(c, function, 0, NULL));
     else {
         Frame f = {function->as.function.env, function->as.function.unit, 0};
-        if (!class_body_begin(c, f.unit, n, s.env, name_local(function->as.function.metadata, "__type_params__"), 1) && (body = function_new(c, &f, n))) {
+        if (!class_body_begin(c, f.unit, n, s.env) && (body = function_new(c, &f, n))) {
             body->as.function.attributes = spy_retain(s.env);
             classcell = call_function(c, body, 0, NULL, NULL);
             if (classcell == c->none) { spy_release(classcell); classcell = NULL; }
@@ -26889,10 +26912,9 @@ static SPYValue *build_class_builtin(SPYContext *, size_t, SPYValue *const *, SP
 static int machine_push_all(SPYContext *, Machine *, size_t, SPYValue *const *);
 /* The arguments a class statement n calls a __build_class__ other than
  * the builtin one with: its body as a function, the name and the bases. */
-static SPYValue *builder_arguments(SPYContext *c, Frame *f, Scope *n, SPYValue *name, SPYValue *bases, SPYValue *type_params) {
+static SPYValue *builder_arguments(SPYContext *c, Frame *f, Scope *n, SPYValue *name, SPYValue *bases) {
     SPYValue *body = function_new(c, f, n), *args = body ? value_new(c, SPY_TUPLE) : NULL;
-    if (args && ((type_params && name_set(c, body->as.function.metadata, "__type_params__", type_params)) ||
-                 sequence_append(c, args, body) || sequence_append(c, args, name) || extend_display(c, args, bases))) {
+    if (args && (sequence_append(c, args, body) || sequence_append(c, args, name) || extend_display(c, args, bases))) {
         spy_release(args); args = NULL;
     }
     spy_release(body);
@@ -28472,9 +28494,9 @@ static SPYValue *build_go(SPYContext *c, Machine *m, SPYValue *state) {
         /* The body: a class statement's runs in the env (keyword_env). */
         Scope *n = func->as.function.def;
         if (n->kind != S_CLASS) return callk(c, m, spy_retain(func), 0, NULL, build_ran, state);
-        SPYValue *params = name_local(func->as.function.metadata, "__type_params__"), *body;
+        SPYValue *body;
         Frame f = {parent, func->as.function.unit, 0};
-        if (class_body_begin(c, f.unit, n, items[BUILD_ENV], params, 1) || !(body = function_new(c, &f, n))) { spy_release(state); return NULL; }
+        if (class_body_begin(c, f.unit, n, items[BUILD_ENV]) || !(body = function_new(c, &f, n))) { spy_release(state); return NULL; }
         body->as.function.attributes = spy_retain(items[BUILD_ENV]);
         SPYValue *result = callk(c, m, body, 0, NULL, build_ran, state);
         return result;
@@ -41729,8 +41751,7 @@ static Frame generic_frame(Machine *m, Scope *n, Frame *f) {
  * namespace, body env, original bases or None, keywords and name. */
 static SPYValue *class_begin(SPYContext *c, Machine *m, Frame *f, Scope *n, SPYValue *name, ClassState *s) {
     SPYValue *body = NULL, *items[] = {s->meta, s->tuple, s->namespace, s->env, s->original ? s->original : c->none, s->keywords, name};
-    SPYValue *params = n->generic ? m->stack[m->len - 1]->as.seq.items[1] : NULL;
-    SPYValue *state = class_body_begin(c, f->unit, n, s->env, params, 1) ? NULL : tuple_of(c, 7, items);
+    SPYValue *state = class_body_begin(c, f->unit, n, s->env) ? NULL : tuple_of(c, 7, items);
     if (state && !machine_push(c, m, state) && (body = function_new(c, f, n))) body->as.function.attributes = spy_retain(s->env);
     class_state_free(s);
     return body;
@@ -41756,14 +41777,20 @@ static void class_prepared(SPYContext *c, Machine *m, Scope *n, SPYValue *namesp
  * enclosing names answer; the next name's position; or minus the
  * position of __annotations__, whose lookup (c->unbound its value) found
  * it, or its KeyError stores a new dict. */
+/* The Python function a lookup of name in namespace, class body env's,
+ * calls on the machine: its __getitem__, or its dict's __missing__ for a
+ * name absent (name_missing); else NULL, the lookup native. */
+static SPYValue *names_lookup(SPYContext *c, SPYValue *env, SPYValue *namespace, const char *name) {
+    SPYValue *getter = store_function(c, namespace, "__getitem__");
+    return getter ? getter : name_missing(c, env, name_of(name));
+}
 static SPYValue *class_names_stored(SPYContext *c, Machine *m, SPYValue *state, SPYValue *result) {
     SPYValue **items = state->as.seq.items, *namespace = items[0], *env = m->frame.env;
     int64_t where = items[1] == c->none ? 0 : items[1]->as.integer_data.small;
     if (!where) {
         SPYValue *names = NULL;
         if (!result && error_is(c, "KeyError")) { spy_clear_error(c); result = name_from(c, env, env->as.map.parent, name_of("__name__"), 1); }
-        if (result) names = class_names_before(c, env->as.map.scope, result, NULL);
-        spy_release(result);
+        names = class_names_of(c, env->as.map.scope, env, result);
         for (size_t i = 0; names && i < names->as.seq.len; i++) sequence_append(c, state, names->as.seq.items[i]);
         spy_release(names);
         result = names && !c->error_type[0] ? spy_none(c) : NULL;
@@ -41771,30 +41798,38 @@ static SPYValue *class_names_stored(SPYContext *c, Machine *m, SPYValue *state, 
         where = 3;
     }
     size_t at = (size_t)(where < 0 ? -where : where);
-    if (where < 0 && !result && error_is(c, "KeyError")) {
-        /* No __annotations__: a new dict's store. */
-        spy_clear_error(c);
+    int params = where < 0 && params_pending(c, items[at + 1]);
+    if (where < 0 && (params || !result) && (result || error_is(c, "KeyError"))) {
+        /* The .type_params found, or none, the scope's; no __annotations__,
+         * a new dict: the store that follows. */
+        if (!result) spy_clear_error(c);
+        SPYValue *value = result ? spy_retain(result) : params ? spy_retain(items[at + 1]->as.seq.items[1]) : value_new(c, SPY_DICT);
         spy_release(items[at + 1]);
-        result = items[at + 1] = value_new(c, SPY_DICT);
-        if (result) spy_retain(result);
+        items[at + 1] = value;
+        if (!result && value) result = spy_retain(value);
     } else if (where < 0 && result) at += 2;
     if (!result || c->error_type[0]) { spy_release(result); spy_release(state); return NULL; }
     spy_release(result);
-    SPYValue *setter = store_function(c, namespace, "__setitem__"), *getter = store_function(c, namespace, "__getitem__");
+    SPYValue *setter = store_function(c, namespace, "__setitem__"), *getter = NULL;
+    const char *looked = NULL;
     for (; at + 1 < state->as.seq.len && !c->error_type[0]; at += 2) {
         SPYValue *key = items[at], *value = items[at + 1];
-        if (value == c->unbound && getter) break;
+        params = params_pending(c, value);
+        looked = value == c->unbound ? "__annotations__" : params ? ".type_params" : NULL;
+        if (looked && (getter = names_lookup(c, env, namespace, looked))) break;
         if (value == c->unbound) annotations_setup(c, env);
-        else if (setter) break;
-        else set_index(c, namespace, key, value);
+        else {
+            if (params) { items[at + 1] = spy_retain(params_found(c, env, value)); spy_release(value); }
+            if (setter) break;
+            set_index(c, namespace, key, items[at + 1]);
+        }
     }
     if (c->error_type[0]) { spy_release(state); return NULL; }
     if (at + 1 >= state->as.seq.len) { SPYValue *value = spy_retain(items[2]); spy_release(state); return value; }
-    int lookup = items[at + 1] == c->unbound;
-    spy_release(items[1]); items[1] = int_value(c, lookup ? -(int64_t)at : (int64_t)at + 2);
-    SPYValue *argv[] = {spy_retain(namespace), spy_retain(items[at]), spy_retain(items[at + 1])};
-    if (lookup) spy_release(argv[2]);
-    return callk(c, m, lookup ? getter : setter, 3 - (size_t)lookup, argv, class_names_stored, state);
+    spy_release(items[1]); items[1] = int_value(c, getter ? -(int64_t)at : (int64_t)at + 2);
+    SPYValue *argv[] = {spy_retain(namespace), getter ? spy_string(c, looked, strlen(looked)) : spy_retain(items[at]), spy_retain(items[at + 1])};
+    if (getter) spy_release(argv[2]);
+    return callk(c, m, getter ? getter : setter, 3 - (getter != NULL), argv, class_names_stored, state);
 }
 /* A class body in frame f, on m, binds names (class_names_before or
  * after) through the Python __setitem__ of its namespace, which
@@ -41810,8 +41845,8 @@ static SPYValue *class_names_call(SPYContext *c, Machine *m, Frame *f, SPYValue 
     if (!state) return NULL;
     if (state->as.seq.items[1] != c->none) return class_names_stored(c, m, state, spy_none(c));
     /* Before the body, __name__ is the namespace's first. */
-    SPYValue *getter = store_function(c, state->as.seq.items[0], "__getitem__");
-    if (!getter) return class_names_stored(c, m, state, name_get(c, f->env, "__name__"));
+    SPYValue *getter = names_lookup(c, f->env, state->as.seq.items[0], "__name__");
+    if (!getter) return c->error_type[0] ? spy_release(state), NULL : class_names_stored(c, m, state, name_get(c, f->env, "__name__"));
     SPYValue *argv[] = {spy_retain(state->as.seq.items[0]), spy_string(c, "__name__", 8)};
     if (!argv[1]) { spy_release(argv[0]); spy_release(state); return NULL; }
     return callk(c, m, getter, 2, argv, class_names_stored, state);
@@ -41821,8 +41856,7 @@ static NO_INLINE SPYValue *class_part(SPYContext *c, Machine *m, Frame *f, Instr
     SPYValue *bases = NULL, *arguments = NULL, *name, *body = NULL;
     if (ins->arg == 9)
         /* The body's implicit names that class_body_begin left (class_names_call). */
-        return n->generic ? spy_none(c) : hooked_namespace(c, f->env) ? class_names_call(c, m, f, NULL, spy_none(c)) :
-               class_names_begin(c, n, f->env, NULL) ? NULL : spy_none(c);
+        return hooked_namespace(c, f->env) ? class_names_call(c, m, f, NULL, spy_none(c)) : class_names_begin(c, n, f->env) ? NULL : spy_none(c);
     if (ins->arg == 6) {
         /* The body's end, in its env, whose scope is the class
          * body's, its line traced (trace_class_line). */
@@ -41891,7 +41925,7 @@ static NO_INLINE SPYValue *class_part(SPYContext *c, Machine *m, Frame *f, Instr
     if (!builtin) {
         /* Another __build_class__ is m's call, which pushes the class
          * alone for the call tuple() after it (class_built). */
-        SPYValue *args = builder_arguments(c, f, n, name, bases, n->generic ? m->stack[m->len - 1]->as.seq.items[1] : NULL);
+        SPYValue *args = builder_arguments(c, f, n, name, bases);
         if (args) {
             for (size_t i = 0; i < args->as.seq.len; i++) spy_retain(args->as.seq.items[i]);
             body = callk_keywords(c, m, builder, args->as.seq.len, args->as.seq.items, arguments->as.map.len ? arguments : NULL, class_built, NULL);
@@ -53577,7 +53611,7 @@ static SPYValue *call_module_code(SPYContext *c, SPYValue *fn, size_t argc, SPYV
         Frame frame = {fn->as.function.env, unit, 0};
         SPYValue *body = NULL;
         if (!(env = class_env(c, fn->as.function.env, namespace_map(global)))) return NULL;
-        if (!class_body_begin(c, unit, def, env, NULL, 1) && (body = function_new(c, &frame, def))) body->as.function.attributes = spy_retain(env);
+        if (!class_body_begin(c, unit, def, env) && (body = function_new(c, &frame, def))) body->as.function.attributes = spy_retain(env);
         spy_release(env);
         if (!body) return NULL;
         /* On the step's machine the body is its call. */

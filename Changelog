@@ -886,6 +886,8 @@ Unreleased (0.10.0):
   reported, raises MemoryError instead of crashing
 - a module's, class's or function's __annotate__ begins at its first statement, first decorator or def line
   (co_firstlineno and its NotImplementedError), as in CPython
+- a generic class's __type_params__ is its namespace's .type_params, else its type parameters, not the
+  body function's __type_params__ a __build_class__ hook may set; that function's is empty
 
 2026-11-10 0.9.0:
 
