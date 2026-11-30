@@ -4,6 +4,10 @@ Unreleased (0.10.0):
   - spy and spyc are now at bin/spy and bin/spyc
   - -M removed: an imported standard module is registered and linked;
     -D sys names one only a dynamic import reaches
+- builtins nested in builtins, such as filter over map(next), nest as deep as
+  the stack budget allows, not the recursion limit, as in CPython
+- a weak reference callback whose __callback__ cannot be cleared is reported
+  as unraisable instead of raising in the running code
 - type.__dict__'s __doc__, __type_params__, __text_signature__, __module__ and
   __abstractmethods__ descriptors read the class itself, not its metaclass's attributes
 - a generator expression in a generic class's bases no longer crashes; lambdas

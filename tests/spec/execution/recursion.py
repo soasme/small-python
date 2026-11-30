@@ -19,6 +19,16 @@ for _ in range(200000):
 assert_raises(RecursionError, repr, nested)
 e = assert_raises((RecursionError, MemoryError, SyntaxError), eval, "(" * 200000 + ")" * 200000)
 
+# So do builtins nested in builtins: next() of a chain of filters over
+# map(next) calls each inner one's next.
+def chain(depth):
+    it = iter([1])
+    for _ in range(depth):
+        it = filter(None, map(next, [it]))
+    return it
+assert_eq(next(chain(10)), 1)
+assert_raises(RecursionError, next, chain(200000))
+
 # The program recovers: the depth is released as frames complete.
 def depth(n):
     return 0 if n == 0 else 1 + depth(n - 1)

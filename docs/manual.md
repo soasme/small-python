@@ -1758,7 +1758,9 @@ Recursion follows CPython's two limits:
 - A nested tuple that `isinstance()` or `issubclass()` walks on the
   machine, and a nested exception group that `split()`, `subgroup()` or
   `except*` walks, charges 128 bytes of that budget for each level of
-  nesting.
+  nesting. So does each builtin call or comparison that the machine runs
+  for a builtin without a frame, such as `next()` of a filter over
+  `map(next, ...)`.
 
 ### 4.4 Garbage collection
 

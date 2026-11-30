@@ -3568,6 +3568,35 @@ static const char *const programs[] = {
     "    a = _collect()\n"
     "    return log, a\n"
     "print(f())\n",
+    /* A weak reference whose __callback__ cannot be cleared, its key a str
+     * whose __eq__ raises: reported, in a collection with a finalizer
+     * (collect_go) and on its own (finalizer_call) */
+    "from _spy import _weak_bind, _collect, _collection_limit\n"
+    "_collection_limit(0)\n"
+    "armed = []\n"
+    "class S(str):\n"
+    "    __hash__ = str.__hash__\n"
+    "    def __eq__(self, o):\n"
+    "        if armed: raise LookupError('eq')\n"
+    "        return str.__eq__(self, o)\n"
+    "class R: pass\n"
+    "class N:\n"
+    "    def __init__(self): self.me = self\n"
+    "class D(N):\n"
+    "    def __del__(self):\n"
+    "        for _ in (): pass\n"
+    "log = []\n"
+    "def cb(r):\n"
+    "    for _ in (): pass\n"
+    "    log.append('cb')\n"
+    "def f(finalized):\n"
+    "    if finalized: d = D(); del d\n"
+    "    n = N(); r = R(); r.__dict__[S('__callback__')] = 0; _weak_bind(n, r, cb); del n\n"
+    "    armed.append(1)\n"
+    "    a = _collect()\n"
+    "    armed.clear()\n"
+    "    return log, r.__dict__\n"
+    "print(f(True), f(False))\n",
     /* A with statement's __exit__ result with a Python __bool__ (with_truth) */
     "class T:\n"
     "    def __bool__(self):\n"
@@ -3775,6 +3804,16 @@ static const char *const programs[] = {
     "gens = [f() for n, f in list(globals().items()) if n[:1] == 'g' and n[1:].isdigit()]\n"
     "for g in gens: next(g)\n"
     "print(sum(g.send(2) for g in gens))\n",
+    /* A yield from a filter of None whose item's truth is a Python
+     * __bool__, its call pushed at every depth of a fresh generator's stack
+     * up to 11, so that one push grows it (convert_call) */
+    "class B:\n"
+    "    def __bool__(self):\n"
+    "        for _ in (): pass\n"
+    "        return True\n"
+    "exec(''.join(f'def g{j}(it):\\n    yield ({\"0, \" * j}(yield from it),)\\n' for j in range(12)))\n"
+    "gens = [f(filter(None, [B()])) for n, f in list(globals().items()) if n[:1] == 'g' and n[1:].isdigit()]\n"
+    "print(sum(isinstance(next(g), B) for g in gens))\n",
 };
 
 static char *read_file(const char *path) {

@@ -23392,7 +23392,8 @@ static const int compare_tokens[] = {'<', T_LE, T_EQ, T_NE, '>', T_GE, O_IN};
  * on m's node and its errors' traceback is m's. Past COMPARE_CALL, the
  * call of native x with the items of tuple y, as a call step's (stack_call),
  * whose machine paths it takes. NULL, x and y released, on an error;
- * nested past the recursion limit, RecursionError. */
+ * each level charging NESTED_LEVEL bytes of the stack budget, past it
+ * RecursionError. */
 static NO_INLINE Call *compare_enter(SPYContext *c, Machine *m, SPYValue *x, SPYValue *y, int rich, int kind) {
     if (!c->compare_code && (c->compare_code = allocate(c, sizeof(Program)))) {
         *c->compare_code = (Program){0};
@@ -23403,8 +23404,8 @@ static NO_INLINE Call *compare_enter(SPYContext *c, Machine *m, SPYValue *x, SPY
         }
         if (c->compare_code->len < 2 * COMPARE_END) { free_program(c->compare_code); c->compare_code = NULL; }
     }
-    if (c->comparing >= (size_t)c->recursion_limit)
-        errorf(c, "RecursionError", "maximum recursion depth exceeded %s", rich < COMPARE_CALL ? "in comparison" : "while calling a Python object");
+    if (c->comparing >= c->stack_size / NESTED_LEVEL)
+        errorf(c, "RecursionError", "Stack overflow (used %zu kB) %s", c->comparing * NESTED_LEVEL / 1024, rich < COMPARE_CALL ? "in comparison" : "while calling a Python object");
     /* A failed allocation of the program or the call raised MemoryError. */
     if (c->error_type[0] || !c->compare_code || !((c->calls_len < c->calls_cap && c->calls[c->calls_len]) || !call_room(c))) {
         spy_release(x); spy_release(y);
@@ -24414,7 +24415,8 @@ static void report_unraisable(SPYContext *c, const char *text, SPYValue *subject
         spy_release(import_module(c, "sys"));
         spy_clear_error(c);
     }
-    SPYValue *hook = spy_retain(c->settings[SET_UNRAISABLE]);
+    /* An error whose value could not be made (MemoryError) goes unreported. */
+    SPYValue *hook = error ? spy_retain(c->settings[SET_UNRAISABLE]) : NULL;
     if (hook) {
         SPYValue *repr = subject ? spy_repr(c, subject) : NULL;
         Buffer message = {.ctx = c};
@@ -31088,11 +31090,12 @@ static NO_INLINE SPYValue *finalizer_call(SPYContext *c, Machine *m, SPYValue **
          * takes the call (weak_machined); the reference and the callback
          * go on m's stack (finalized). */
         SPYValue *ref = weak_pop(c), *callback = spy_retain(name_local(ref, "__callback__"));
-        if (name_set(c, ref, "__callback__", c->none) || machine_push(c, m, spy_retain(ref)) || machine_push(c, m, spy_retain(callback))) {
+        if (machine_push(c, m, spy_retain(ref)) || machine_push(c, m, spy_retain(callback))) {
             spy_release(ref); spy_release(callback); return NULL;
         }
         c->finalizing = c->calls_len + 1;
-        if ((*env = function_env(c, callback, 1, &ref, NULL, 1))) return callback;
+        if (name_set(c, ref, "__callback__", c->none)) spy_release(ref);
+        else if ((*env = function_env(c, callback, 1, &ref, NULL, 1))) return callback;
         spy_release(callback);
         finalized(c, m, NULL);
         return NULL;
