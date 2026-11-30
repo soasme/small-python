@@ -224,7 +224,7 @@ typedef struct { SPYValue *key, *value; int64_t hash; } Entry;
 /* Node flags. An annotation function is synthesized for each module, class,
  * or function with annotations; it evaluates them lazily (PEP 649). */
 enum { F_ANNOTATE = 1, F_SIMPLE = 2, F_CONDITIONAL = 4, F_PARENTHESIZED = 8, F_STAR = 16, F_TYPEPARAMS = 32, F_CONSTRAINTS = 64,
-       F_LAZY = 128, F_FUTURE = 256, F_SETUP_ANNOTATIONS = 512, F_LAZY_COMPAT = 1024, F_ANNOTATED = 2048 /* A class body with an annotated assignment. */, F_FINISHING = 4096 /* In the parser's finishing list (nodes_finish). */,
+       F_LAZY = 128, F_FUTURE = 256, F_SETUP_ANNOTATIONS = 512, F_LAZY_COMPAT = 1024, F_ANNOTATED = 2048 /* A class body with an annotated assignment. */,
        F_EMITTED = 8192 /* A statement compiled in place as it was parsed (at_body). */,
        F_AITER = 16384 /* A comprehension whose first iterable is asynchronous. */,
        F_HEADER = 32768 /* A class whose header's steps were emitted as it was parsed (class_header). */,
@@ -5583,7 +5583,7 @@ static int finish_later(Parser *p, Node *n) {
     if (grow(p->ctx, (void **)&p->finishing, &p->finishing_cap, p->finishing_len + 1, sizeof(*p->finishing))) return -1;
     size_t at = p->finishing_len++;
     for (; at && p->finishing[at - 1]->serial > n->serial; at--) p->finishing[at] = p->finishing[at - 1];
-    p->finishing[at] = n; n->flags |= F_FINISHING;
+    p->finishing[at] = n;
     return 0;
 }
 static Node *node(Parser *p, int kind) {
@@ -9689,7 +9689,6 @@ static int nodes_finish(Parser *p, size_t start) {
     SPYContext *c = p->ctx;
     while (p->finishing_len && p->finishing[p->finishing_len - 1]->serial > start && !c->error_type[0]) {
         Node *n = p->finishing[--p->finishing_len];
-        n->flags &= ~F_FINISHING;
         if (n->folded) { spy_release(n->constant); n->constant = n->folded; n->folded = NULL; }
         if (n->kind == N_DEF || n->kind == N_LAMBDA || n->kind == N_CLASS) compile_generator(c, n);
         if (n->kind == N_COMPREHENSION) comprehension_finish(c, n);
@@ -10726,11 +10725,6 @@ static void free_parsed(Parser *p, Node *n) {
     }
     if (n == p->symbols.open) p->symbols.open = NULL;
     if (n == p->completed) p->completed = NULL;
-    if (n->flags & F_FINISHING) {
-        size_t at = p->finishing_len;
-        while (p->finishing[--at] != n) {}
-        memmove(p->finishing + at, p->finishing + at + 1, (--p->finishing_len - at) * sizeof(*p->finishing));
-    }
     if (n->emitted_at && n->emitted_at <= p->emitted_len && p->emitted[n->emitted_at - 1] == n) p->emitted[n->emitted_at - 1] = NULL;
     if (n->newer) n->newer->allocated = n->allocated;
     else p->unit->as.unit.nodes = n->allocated;
@@ -11198,25 +11192,20 @@ static int generic_table(SPYContext *c, Node *generic) {
     return 0;
 }
 static SPYValue *unary(SPYContext *, int, SPYValue *);
-static SPYValue *binary(SPYContext *, int, SPYValue *, SPYValue *);
 /* The value of literal pattern n (literal_kind). */
 static SPYValue *pattern_constant(SPYContext *c, Node *n) {
-    SPYValue *a, *b, *result;
+    SPYValue *a, *result;
     switch (n->kind) {
     case N_INT: case N_FLOAT: case N_IMAG: return number_literal(c, n);
     case N_STRING: return spy_string(c, n->name.text, (size_t)n->op);
     case N_BYTES: return spy_bytes(c, n->name.text, (size_t)n->op);
     case N_NONE: return spy_none(c);
     case N_BOOL: return spy_bool(c, n->op);
-    case N_UNARY:
+    default: /* N_UNARY, a signed number. */
         if (n->constant) return spy_retain(n->constant);
         a = pattern_constant(c, n->a);
         result = a ? unary(c, n->op, a) : NULL;
         spy_release(a); return result;
-    default: /* N_BINARY, a complex literal: a signed real number and an imaginary one. */
-        a = pattern_constant(c, n->a); b = a ? pattern_constant(c, n->b) : NULL;
-        result = b ? binary(c, n->op, a, b) : NULL;
-        spy_release(a); spy_release(b); return result;
     }
 }
 /* Annotated assignment n's name target: an annotated global or nonlocal is
