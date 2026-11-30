@@ -3721,6 +3721,27 @@ static const char *const programs[] = {
     "ns = {}\n"
     "exec(X(b'def f():\\n    return 3\\nb = f()'), ns)\n"
     "print(ns['b'], eval(X(b'1 + 2')), eval(compile(X(b'4'), 'f', 'eval')))\n",
+    /* Steps that push their state as they begin, at every depth of a fresh
+     * generator's stack up to 11, so that one of them grows it: a discard
+     * chain (chain_step), a search pairing tuples (search_call), a
+     * repetition by an __index__ descriptor's Python __get__ once a Python
+     * __mul__ declined (special_env, operator_returned). */
+    "class A:\n"
+    "    def __hash__(self): return 1\n"
+    "    def __eq__(self, o):\n"
+    "        for _ in (): pass\n"
+    "        return False\n"
+    "class G:\n"
+    "    def __get__(self, obj, owner):\n"
+    "        for _ in (): pass\n"
+    "        return lambda: 2\n"
+    "class X:\n"
+    "    __index__ = G()\n"
+    "    def __mul__(self, o): return NotImplemented\n"
+    "steps = ['s.difference_update(t)', '[(A(),)].count((A(),))', 'X() * [1]']\n"
+    "exec(''.join(f'def g{j}_{k}(s, t):\\n    yield ({\"0, \" * j}{e},)\\n' for j in range(12) for k, e in enumerate(steps)))\n"
+    "gens = [f({A()}, {A()} | set(range(20))) for n, f in list(globals().items()) if n[:1] == 'g' and n[1:2].isdigit()]\n"
+    "print(sum(len(next(g)) for g in gens))\n",
 };
 
 static char *read_file(const char *path) {
