@@ -28409,6 +28409,12 @@ enum { BUILD_FUNC, BUILD_NAME, BUILD_BASES, BUILD_ARGUMENTS, BUILD_ORIGINAL, BUI
        BUILD_META, BUILD_TUPLE, BUILD_NAMESPACE, BUILD_ENV, BUILD_SOURCE, BUILD_KEYWORDS, BUILD_CELL, BUILD_CALLBACKS, BUILD_STAGE, BUILD_LEN };
 enum { BUILD_RESOLVING, BUILD_PREPARING, BUILD_RUNNING, BUILD_MAKING, BUILD_CALLING };
 static SPYValue *build_go(SPYContext *, Machine *, SPYValue *);
+/* The Python __setitem__ of a class's namespace that stores its original
+ * bases, when they changed (__mro_entries__), before the class is made;
+ * else NULL, the store native (name_set). */
+static SPYValue *orig_setter(SPYContext *c, SPYValue *namespace, SPYValue *original) {
+    return original != c->none ? store_function(c, namespace, "__setitem__") : NULL;
+}
 /* Put v, owned, in slot i of the job's state; with stage, go on there. */
 static SPYValue *build_put(SPYContext *c, Machine *m, SPYValue *state, int i, SPYValue *v, int stage) {
     SPYValue **slot = &state->as.seq.items[i], *at = v ? spy_int(c, stage) : NULL;
@@ -28434,6 +28440,12 @@ static SPYValue *build_ran(SPYContext *c, Machine *m, SPYValue *state, SPYValue 
     int body = state->as.seq.items[BUILD_FUNC]->as.function.def->kind == S_CLASS;
     if (result && !body) { spy_release(result); result = spy_none(c); }
     return build_put(c, m, state, BUILD_CELL, result, BUILD_MAKING);
+}
+/* What the store of the job's __orig_bases__ (orig_setter) returned: the job goes on. */
+static SPYValue *build_stored(SPYContext *c, Machine *m, SPYValue *state, SPYValue *result) {
+    if (!result) { spy_release(state); return NULL; }
+    spy_release(result);
+    return build_go(c, m, state);
 }
 static SPYValue *build_called(SPYContext *c, Machine *m, SPYValue *state, SPYValue *result) {
     SPYValue *callbacks = state->as.seq.items[BUILD_CALLBACKS];
@@ -28468,7 +28480,7 @@ static SPYValue *build_go(SPYContext *c, Machine *m, SPYValue *state) {
         if (next) { spy_release(items[BUILD_AT]); items[BUILD_AT] = next; }
         if (read) { spy_release(items[BUILD_READ]); items[BUILD_READ] = spy_retain(c->unbound); }
         spy_release(items[BUILD_HAD]); items[BUILD_HAD] = spy_retain(c->booleans[had]);
-        if (!next) { spy_release(call_); release_locals(env); spy_release(state); return NULL; }
+        if (!next) { spy_release(call_); if (env) release_locals(env); spy_release(state); return NULL; }
         if (changed == 3)
             return attribute_callk(c, m, items[BUILD_ORIGINAL]->as.seq.items[at], "__mro_entries__", call_, build_read, state);
         if (changed == 2) { c->k_fn = call_; c->k_env = env; c->k = build_entries; c->k_ctx = state; return NULL; }
@@ -28503,6 +28515,14 @@ static SPYValue *build_go(SPYContext *c, Machine *m, SPYValue *state) {
     }
     if (stage == BUILD_MAKING) {
         SPYValue *meta = items[BUILD_META], *keywords = items[BUILD_KEYWORDS]->as.map.len ? items[BUILD_KEYWORDS] : NULL;
+        SPYValue *setter = orig_setter(c, items[BUILD_NAMESPACE], items[BUILD_SOURCE]);
+        if (setter) {
+            /* Its Python __setitem__ stores __orig_bases__ first (build_stored). */
+            SPYValue *argv[] = {spy_retain(items[BUILD_NAMESPACE]), spy_string(c, "__orig_bases__", 14), items[BUILD_SOURCE]};
+            items[BUILD_SOURCE] = spy_none(c);
+            if (!argv[1]) { release_all(3, argv); spy_release(state); return NULL; }
+            return callk(c, m, setter, 3, argv, build_stored, state);
+        }
         if (items[BUILD_SOURCE] != c->none && name_set(c, items[BUILD_ENV], "__orig_bases__", items[BUILD_SOURCE])) { spy_release(state); return NULL; }
         if (meta != c->types[SPY_CLASS] && !type_made(c, meta)) {
             SPYValue *args[] = {spy_retain(name), spy_retain(items[BUILD_TUPLE]), spy_retain(items[BUILD_NAMESPACE])};
@@ -41851,6 +41871,15 @@ static SPYValue *class_names_call(SPYContext *c, Machine *m, Frame *f, SPYValue 
     if (!argv[1]) { spy_release(argv[0]); spy_release(state); return NULL; }
     return callk(c, m, getter, 2, argv, class_names_stored, state);
 }
+/* What the store of __orig_bases__ (orig_setter) returned: its class
+ * step runs again, the bases stored. */
+static SPYValue *orig_stored(SPYContext *c, Machine *m, SPYValue *ctx, SPYValue *result) {
+    (void)ctx;
+    if (!result) return NULL;
+    spy_release(result);
+    m->pc--;
+    return c->stepped;
+}
 static NO_INLINE SPYValue *class_part(SPYContext *c, Machine *m, Frame *f, Instruction *ins, SPYValue **env) {
     Scope *n = ins->definition;
     SPYValue *bases = NULL, *arguments = NULL, *name, *body = NULL;
@@ -41876,8 +41905,15 @@ static NO_INLINE SPYValue *class_part(SPYContext *c, Machine *m, Frame *f, Instr
         return env ? make_type_params(c, m, spy_retain(env), generic_class_params, env) : NULL;
     }
     if (ins->arg == 5) {
-        SPYValue *classcell = m->stack[m->len - 1], *v = m->stack[m->len - 2], **items = v->as.seq.items;
+        SPYValue *classcell = m->stack[m->len - 1], *v = m->stack[m->len - 2], **items = v->as.seq.items, *setter;
         ClassState state = {0};
+        if (v->as.seq.len != 1 && (setter = orig_setter(c, items[2], items[4]))) {
+            /* Its Python __setitem__ stores __orig_bases__ first, the step running again (orig_stored). */
+            SPYValue *argv[] = {spy_retain(items[2]), spy_string(c, "__orig_bases__", 14), items[4]};
+            items[4] = spy_none(c);
+            if (!argv[1]) { release_all(3, argv); return NULL; }
+            return callk(c, m, setter, 3, argv, orig_stored, NULL);
+        }
         if (v->as.seq.len == 1) body = spy_retain(items[0]);
         else {
             state = (ClassState){spy_retain(items[0]), spy_retain(items[1]), spy_retain(items[2]), spy_retain(items[3]),

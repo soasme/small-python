@@ -3693,6 +3693,18 @@ static const char *const programs[] = {
     "    it = ns['h'](); next(it)\n"
     "    out.append((list(ns['g']())[0][-3:], it.send(5)))\n"
     "print(out[0], out[-1], len(out))\n",
+    /* __orig_bases__ stored by a namespace's Python __setitem__ (orig_setter), a statement's and __build_class__'s */
+    "class L(dict):\n"
+    "    def __setitem__(self, k, v):\n"
+    "        for _ in (): pass\n"
+    "        dict.__setitem__(self, k, v)\n"
+    "class M(type):\n"
+    "    @classmethod\n"
+    "    def __prepare__(mcls, name, bases): return L()\n"
+    "class E:\n"
+    "    def __mro_entries__(self, bases): return (object,)\n"
+    "class C(E(), metaclass=M): pass\n"
+    "print(C.__orig_bases__ is not None, __build_class__(lambda: None, 'K', E(), metaclass=M).__name__)\n",
 };
 
 static char *read_file(const char *path) {
