@@ -6711,8 +6711,9 @@ static Node *atom_node(Parser *p) {
             if (apart && !keyword(p, "for") && !keyword(p, "async")) { comprehension_apart_undo(p, n, element, apart); apart = NULL; display = SIZE_MAX; }
             if (keyword(p, "for") || keyword(p, "async")) {
                 display = SIZE_MAX;
+                int mapping = item->kind == N_MAPPING;
                 if (!comprehension(p, n, awaits, element, apart)) return NULL;
-                if (at(p, ':') && item->kind == N_MAPPING) return syntax_span(p, item_at, item_at + 1, "cannot use dict unpacking here");
+                if (at(p, ':') && mapping) return syntax_span(p, item_at, item_at + 1, "cannot use dict unpacking here");
                 break;
             }
             if (display != SIZE_MAX) display = display_item(p, item, item_start, display);
@@ -7467,9 +7468,11 @@ static Node *assignment_error(Parser *p, size_t start, Node *generator) {
             first = n;
             /* star_named_expression ',' star_named_expressions: only the element before '=' can match. */
             last_item = here;
-            if (n->kind == N_TUPLE && n->args && p->tokens[here].kind != '(') {
+            size_t items = n->kind == N_TUPLE && n->items ? n->items->count : 0;
+            for (Node *item = n->items ? NULL : n->args; item; item = item->next) items++;
+            if (n->kind == N_TUPLE && items && p->tokens[here].kind != '(') {
                 size_t scan = here;
-                for (Node *item = n->args; item->next; item = item->next) {
+                for (size_t i = 1; i < items; i++) {
                     int depth = 0;
                     while (scan < p->pos && !(depth == 0 && p->tokens[scan].kind == ',')) {
                         int kind = p->tokens[scan].kind;
@@ -20460,7 +20463,14 @@ static Node *call_end(Parser *p, Node *n) {
  * one after another up to the program's end; a chained comparison, a
  * boolean operator and other expressions compile with their statement. */
 static int emitted_operands(Program *, Node *[3], Node *);
+static Node *finished_steps(Parser *, Node *);
 static Node *finished(Parser *p, Node *n) {
+    Node *done = finished_steps(p, n);
+    /* Its links go once it is: no reader follows (release_links). */
+    if (done && done == p->completed) { p->completed = NULL; release_links(p, done, NULL); }
+    return done;
+}
+static Node *finished_steps(Parser *p, Node *n) {
     SPYContext *c = p->ctx;
     if (n && n->kind == N_UNARY && n->op == '-' && !n->constant && n->a->constant && (n->a->kind <= N_IMAG || n->a->kind == N_UNARY) &&
         !(n->constant = unary(c, '-', n->a->constant))) return NULL;
