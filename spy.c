@@ -9962,7 +9962,8 @@ static int parse_children_of(Parser *p, Node *n) {
     if (d && !d->recorded) return 0;
     if (d) {
         at = d->events_at < at ? d->events_at : at, total = d->total;
-        for (int v = 0, any = 0; v < 2; v++) for (Range *r = d->ranges[v]; r < d->ranges[v] + d->ranges_len[v]; r++) {
+        for (int v = 0, any = 0; v < 2; v++) for (size_t i = 0; i < d->ranges_len[v]; i++) {
+            Range *r = &d->ranges[v][i];
             ordered &= !any || r->at == next;
             next = r->end, any = 1;
         }
@@ -9978,7 +9979,8 @@ static int parse_children_of(Parser *p, Node *n) {
         if (grow(p->ctx, (void **)&e->items, &e->cap, e->len + total, sizeof(Event))) return -1;
         Event *copy = e->items + e->len;
         k = (Children){n, NULL, 0};
-        if (d) for (int v = 0; v < 2; v++) for (Range *r = d->ranges[v]; r < d->ranges[v] + d->ranges_len[v]; r++) {
+        if (d) for (int v = 0; v < 2; v++) for (size_t i = 0; i < d->ranges_len[v]; i++) {
+            Range *r = &d->ranges[v][i];
             memcpy(copy, e->items + r->at, (r->end - r->at) * sizeof(Event));
             copy += r->end - r->at;
         }
@@ -19581,11 +19583,11 @@ static int emit_take(SPYContext *c, Program *from, Mark m, size_t v0, size_t v1,
     }
     to->len += count;
     if (operands) { if (to->last) to->last->next = operands; else to->operands = operands; to->last = from->last; }
-    memcpy(to->values + to->values_len, from->values + v0, values * sizeof(*to->values));
+    if (values) memcpy(to->values + to->values_len, from->values + v0, values * sizeof(*to->values));
     to->values_len += values;
     if (from->tested > m.at) to->tested = from->tested - m.at + base;
     *head = NULL; from->last = m.last;
-    memmove(from->values + v0, from->values + v1, (from->values_len - v1) * sizeof(*from->values));
+    if (from->values) memmove(from->values + v0, from->values + v1, (from->values_len - v1) * sizeof(*from->values));
     from->values_len -= values; from->len = m.at;
     if (from->tested > m.at) from->tested = 0;
     if (from->split > m.at) from->split = 0;
