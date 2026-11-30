@@ -3742,6 +3742,39 @@ static const char *const programs[] = {
     "exec(''.join(f'def g{j}_{k}(s, t):\\n    yield ({\"0, \" * j}{e},)\\n' for j in range(12) for k, e in enumerate(steps)))\n"
     "gens = [f({A()}, {A()} | set(range(20))) for n, f in list(globals().items()) if n[:1] == 'g' and n[1:2].isdigit()]\n"
     "print(sum(len(next(g)) for g in gens))\n",
+    /* A class statement under a __build_class__ of the globals' own builtins (builder_arguments) */
+    "def build(body, name, *bases): return name, len(bases)\n"
+    "g = {'__builtins__': {'__build_class__': build}, 'A': int, 'B': str}\n"
+    "exec('class C(A, B): pass\\nr = C', g)\n"
+    "print(g['r'])\n",
+    /* athrow() of a class whose Python __new__ makes another exception,
+     * so that it is called again with it (throw_called) */
+    "class W(Exception):\n"
+    "    def __new__(cls, *args):\n"
+    "        for _ in (): pass\n"
+    "        if args and isinstance(args[0], KeyError): return super().__new__(cls, 'wrapped')\n"
+    "        return KeyError('inner')\n"
+    "async def agen():\n"
+    "    try: yield 1\n"
+    "    except W as e: yield e.args\n"
+    "async def main():\n"
+    "    a = agen(); await a.asend(None)\n"
+    "    return await a.athrow(W)\n"
+    "try: main().send(None)\n"
+    "except StopIteration as e: print(e.value)\n",
+    /* A send passed on to a delegate whose __getattr__ gives the method,
+     * the value pushed at every depth of a fresh generator's stack up to
+     * 11, so that one push grows it (delegate_next) */
+    "class D:\n"
+    "    def __iter__(self): return self\n"
+    "    def __next__(self): return 1\n"
+    "    def __getattr__(self, name):\n"
+    "        def method(*args): return args[0] if args else None\n"
+    "        return method\n"
+    "exec(''.join(f'def g{j}():\\n    yield ({\"0, \" * j}(yield from D()),)\\n' for j in range(12)))\n"
+    "gens = [f() for n, f in list(globals().items()) if n[:1] == 'g' and n[1:].isdigit()]\n"
+    "for g in gens: next(g)\n"
+    "print(sum(g.send(2) for g in gens))\n",
 };
 
 static char *read_file(const char *path) {
@@ -3832,6 +3865,8 @@ int main(int argc, char **argv) {
     /* The intrinsics make 22,000 allocations when first used; the first are
      * the module they run in. */
     if (argc == 1) check("print(list[int])\n", "<intrinsics>", from, from + 400);
+    /* So are they when a step first needs them, on its machine (intrinsics_k). */
+    if (argc == 1) check("class A: pass\nprint(A().__reduce_ex__(1)[0].__name__)\n", "<intrinsics on a machine>", from, from + 400);
     /* Their last end the load, run on the machine, and the steps that
      * needed them run again. */
     static const char generics[] = "def f[T](x=int):\n    class C[U]: pass\n    type A = list[T]\n"

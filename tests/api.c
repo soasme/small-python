@@ -636,6 +636,17 @@ int main(int argc, char **argv) {
     assert(integer(c, spy_call(c, fn, 1, &arg)) == 43);
     spy_release(arg); spy_release(fn);
 
+    /* A throw the host calls into a yield from of an iterator with no
+     * throw, of no exception, fails and leaves the generator where it was
+     * (raise_given). */
+    execute(c, "class It:\n    def __iter__(self): return self\n    def __next__(self): return 1\n"
+               "def outer():\n    yield from It()\ng = outer(); next(g)\n");
+    SPYValue *throw = spy_eval(c, "g.throw", "throw.py"), *number = spy_int(c, 1);
+    assert(!spy_call(c, throw, 1, &number) && !strcmp(spy_error_type(c), "TypeError") &&
+           !strcmp(spy_error_message(c), "exceptions must be classes or instances deriving from BaseException, not int"));
+    spy_clear_error(c); spy_release(throw); spy_release(number);
+    assert(integer(c, spy_eval(c, "next(g)", "throw.py")) == 1);
+
     /* A builtin the host calls runs in C: __build_class__ makes the class,
      * and issubclass and isinstance read __bases__ and __class__ through
      * an object's properties. */
