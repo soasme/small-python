@@ -4,6 +4,8 @@ Unreleased (0.10.0):
   - spy and spyc are now at bin/spy and bin/spyc
   - -M removed: an imported standard module is registered and linked;
     -D sys names one only a dynamic import reaches
+- a generator expression in a generic class's bases no longer crashes; lambdas
+  in comprehensions are qualified as in CPython (outer.<locals>.<lambda>)
 - a `pass` statement no longer loops forever in an engine built by gcc for x86-64 (0.9.0 hung there on every class body)
 - code compiled from source keeps none of its syntax tree (a module's or
   eval() source's code kept part of it, 272 bytes a node, while it lived)

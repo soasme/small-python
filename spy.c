@@ -21741,14 +21741,25 @@ static SPYValue *number_literal(SPYContext *c, Node *n) {
 }
 /* The name of the definition or alias generic's parameters are for: its
  * child that is neither a parameter's bound nor its default, nor a
- * function's __annotate__ (an annotation scope of no type parameters),
- * which it has once it is parsed. */
+ * function's __annotate__ (an annotation scope of no type parameters), nor
+ * a lambda or comprehension of its header, which it has once it is parsed. */
 static const char *generic_name(Scope *generic) {
     for (Scope *child = generic->children;; child = child->sibling) {
-        int lazy = (child->flags & (F_ANNOTATE | F_TYPEPARAMS)) == F_ANNOTATE;
+        int lazy = (child->flags & (F_ANNOTATE | F_TYPEPARAMS)) == F_ANNOTATE || child->form == N_LAMBDA || child->form == N_COMPREHENSION;
         for (TypeParameter *t = generic->type_params; t && t->name; t++) lazy |= child == t->bound || child == t->fallback;
         if (!lazy) return scope_name(child);
     }
+}
+/* Whether scope s is a list, set or dict comprehension whose name is its
+ * enclosing scope's: any but one directly within an annotation scope of a
+ * class body. */
+static int annotating(Scope *s) { return s->form == N_GENERIC || (s->flags & (F_TYPEPARAMS | F_ANNOTATE)); }
+static int inlined_name(Scope *s) {
+    if (s->kind != S_COMPREHENSION || s->op == N_TUPLE) return 0;
+    Scope *p = s->parent;
+    if (!p || !annotating(p)) return 1;
+    while (p && annotating(p)) p = p->parent;
+    return !p || p->kind != S_CLASS;
 }
 static int append_qualname(Buffer *out, Scope *scope) {
     if (!scope || !scope->form) return 0;
@@ -21776,17 +21787,20 @@ static int append_qualname(Buffer *out, Scope *scope) {
         if (scope->annotate && (append_qualname(out, scope->annotate) || puts_buffer(out, "."))) return -1;
         return puts_buffer(out, "__annotate__");
     }
-    if (scope->kind == S_COMPREHENSION && scope->op != N_TUPLE) return append_qualname(out, scope->parent);
-    /* An annotation scope adds nothing to the names within it; a generic
-     * definition's parameter scope above one is named for it. */
+    /* An inlined comprehension or an annotation scope adds nothing to the
+     * names within it; a generic definition's parameter scope above one is
+     * named for it. */
     Scope *parent = scope->parent;
+    while (parent && inlined_name(parent)) parent = parent->parent;
+    if (inlined_name(scope)) return append_qualname(out, parent && parent->form == N_GENERIC ? parent->parent : parent);
     int generic = 0;
     if (parent && (parent->flags & F_ANNOTATE)) { parent = parent->parent; generic = parent && parent->form == N_GENERIC; }
     else if (parent && parent->form == N_GENERIC) parent = parent->parent;
     Symbol *binding = scope->form == N_DEF || scope->form == N_CLASS ? scope_symbol(parent, scope->name) : NULL;
     if ((!binding || !(binding->flags & S_GLOBAL)) && append_qualname(out, parent)) return -1;
     if (out->len && puts_buffer(out, !generic && parent && parent->kind == S_FUNCTION ? ".<locals>." : ".")) return -1;
-    const char *name = scope->form == N_LAMBDA ? "<lambda>" : scope->form == N_COMPREHENSION ? "<genexpr>" : scope_name(scope);
+    const char *name = scope->form == N_LAMBDA ? "<lambda>" : scope->form != N_COMPREHENSION ? scope_name(scope) :
+        scope->op == N_TUPLE ? "<genexpr>" : scope->op == N_LIST ? "<listcomp>" : scope->op == N_SET ? "<setcomp>" : "<dictcomp>";
     return puts_buffer(out, name);
 }
 static SPYValue *qualified_name(SPYContext *c, Scope *scope) {
