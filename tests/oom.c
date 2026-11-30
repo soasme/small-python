@@ -3713,6 +3713,14 @@ static const char *const programs[] = {
     "class A:\n"
     "    __hash__ = G()\n"
     "print(len(set([A(), A()])), len(dict.fromkeys([A()])))\n",
+    /* compile(), eval() and exec() of a Python __buffer__'s copy (source_exported), released first (source_released) */
+    "class X:\n"
+    "    def __init__(self, d): self.d = d\n"
+    "    def __buffer__(self, flags): return memoryview(self.d)\n"
+    "    def __release_buffer__(self, view): pass\n"
+    "ns = {}\n"
+    "exec(X(b'def f():\\n    return 3\\nb = f()'), ns)\n"
+    "print(ns['b'], eval(X(b'1 + 2')), eval(compile(X(b'4'), 'f', 'eval')))\n",
 };
 
 static char *read_file(const char *path) {

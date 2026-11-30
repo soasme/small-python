@@ -34843,6 +34843,8 @@ static NO_INLINE unsigned buffer_arguments_rest(SPYContext *c, SPYValue *callee,
     int joins = argc == 1 + (size_t)(method < 0 && callee->type == SPY_NATIVE) && (method == M_JOIN || bytes_joining(callee));
     int choices = choices_at(callee, method);
     if (callee->type == SPY_METHOD && machine_exporter(c, callee->as.method.self)) return INDEX_BUFFERS;
+    /* compile(), eval() and exec() read their source's later (source_exportk). */
+    if (is_builtin(callee, B_COMPILE) || is_builtin(callee, B_EVAL) || is_builtin(callee, B_EXEC)) return 0;
     /* bytes() prefers __bytes__ (conversion_method). */
     if (callee == c->types[SPY_BYTES] && argc == 1 && argv[0]->type == SPY_INSTANCE && class_lookup(argv[0]->as.map.parent, "__bytes__")) return 0;
     for (size_t i = 0; i < argc; i++)
@@ -51825,6 +51827,26 @@ static SPYValue *code_returned(SPYContext *c, Machine *m, SPYValue *eval, SPYVal
     spy_release(eval);
     return result;
 }
+/* The TypeError of compile(), eval() or exec(), id, whose source has no
+ * buffer or whose buffer failed, in place of that error. */
+static void source_refused(SPYContext *c, int id) {
+    spy_clear_error(c);
+    if (id == B_COMPILE) spy_error(c, "TypeError", "compile() arg 1 must be a string, bytes or AST object");
+    else errorf(c, "TypeError", "%s() arg 1 must be a string, bytes or code object", id == B_EVAL ? "eval" : "exec");
+}
+static SPYValue *source_exportk(SPYContext *, Machine *, SPYValue *, SPYValue *);
+/* compile()'s mode, a str: 0 for 'exec', 1 'eval', 2 'single'; else -1 with an error. */
+static int source_mode(SPYContext *c, SPYValue *v) {
+    SPYValue *mode_value = builtin_value(c, v, SPY_STRING);
+    const char *mode = mode_value->as.string.data;
+    if (strlen(mode) != mode_value->as.string.len) return spy_error(c, "ValueError", "invalid compilation mode"), -1;
+    if (!strcmp(mode, "eval")) return 1;
+    if (!strcmp(mode, "single")) return 2;
+    if (strcmp(mode, "exec")) return spy_error(c, "ValueError", "compile() mode must be 'exec', 'eval' or 'single'"), -1;
+    return 0;
+}
+/* The source of ctx, source_copied's, borrowed. */
+static SPYValue *source_object(SPYValue *ctx) { return ctx->as.seq.items[1]->as.seq.items[0]; }
 /* compile(), eval() or exec() given argc arguments argv: the unit to run
  * in *source_env, both owned, for eval() and exec() of source or of a
  * module's code; else NULL or the call's value, as compile()'s unit or
@@ -51844,12 +51866,7 @@ static SPYValue *source_unit(SPYContext *c, Machine *m, int id, size_t argc, SPY
         /* Its arguments converted already (compile_step). */
         put_text(filename_buffer, sizeof(filename_buffer), argv[1]->as.string.data);
         filename = filename_buffer;
-        SPYValue *mode_value = builtin_value(c, argv[2], SPY_STRING);
-        const char *mode = mode_value->as.string.data;
-        if (strlen(mode) != mode_value->as.string.len) return spy_error(c, "ValueError", "invalid compilation mode");
-        if (!strcmp(mode, "eval")) expression = 1;
-        else if (!strcmp(mode, "single")) expression = 2;
-        else if (strcmp(mode, "exec")) return spy_error(c, "ValueError", "compile() mode must be 'exec', 'eval' or 'single'");
+        if ((expression = source_mode(c, argv[2])) < 0) return NULL;
     }
     SPYValue *env = id != B_COMPILE ? execution_env(c, argc, argv, id != B_EVAL) : NULL;
     if (id != B_COMPILE && !env) return NULL;
@@ -51891,15 +51908,16 @@ static SPYValue *source_unit(SPYContext *c, Machine *m, int id, size_t argc, SPY
                     spy_release(text_encode(c, text, NULL, NULL)); goto execution_fail;
                 }
             text = spy_retain(text);
+        } else if (m && machine_exporter(c, a)) {
+            /* A Python __buffer__ is m's call, the source its copy (source_exported). */
+            SPYValue *kind = int_value(c, id), *args = kind ? tuple_of(c, argc, (SPYValue **)argv) : NULL;
+            SPYValue *ctx = args ? tuple_of(c, 2, (SPYValue *[]){kind, args}) : NULL;
+            spy_release(kind); spy_release(args); spy_release(env);
+            return ctx ? source_exportk(c, m, a, ctx) : NULL;
         } else {
             SPYValue *copy, *bytes = buffer_bytes(c, a, &copy);
             /* A buffer's failure, too, is the argument's TypeError. */
-            if (!bytes) {
-                spy_clear_error(c);
-                if (id == B_COMPILE) spy_error(c, "TypeError", "compile() arg 1 must be a string, bytes or AST object");
-                else errorf(c, "TypeError", "%s() arg 1 must be a string, bytes or code object", id == B_EVAL ? "eval" : "exec");
-                goto execution_fail;
-            }
+            if (!bytes) { source_refused(c, id); goto execution_fail; }
             text = decode_source(c, bytes->as.string.data, bytes->as.string.len, filename);
             spy_release(copy);
         }
@@ -51941,6 +51959,66 @@ static SPYValue *run_source(SPYContext *c, int eval, SPYValue *env, SPYValue *un
     if (r.flow == FLOW_ERROR) { spy_release(r.value); return NULL; }
     if (return_value && r.value) return r.value;
     spy_release(r.value); return spy_none(c);
+}
+/* compile(), eval() or exec() of copy, the bytes of its source's buffer,
+ * which it takes, ctx holding its id and compile_step's state or its
+ * arguments: compile() goes on (compile_step); the others' unit runs on m
+ * as a call (code_returned). */
+static SPYValue *compile_step(SPYContext *, Machine *, SPYValue *);
+static SPYValue *source_copied(SPYContext *c, Machine *m, SPYValue *ctx, SPYValue *copy) {
+    int id = (int)ctx->as.seq.items[0]->as.integer_data.small;
+    SPYValue *args = ctx->as.seq.items[1], *argv[3], *env = NULL, *unit;
+    if (id == B_COMPILE) {
+        spy_release(args->as.seq.items[0]); args->as.seq.items[0] = copy;
+        unit = compile_step(c, m, spy_retain(args));
+        spy_release(ctx);
+        return unit;
+    }
+    memcpy(argv, args->as.seq.items, args->as.seq.len * sizeof *argv);
+    argv[0] = copy;
+    unit = source_unit(c, m, id, args->as.seq.len, argv, &env);
+    spy_release(copy); spy_release(ctx);
+    if (!env) return unit;
+    if (!unit->as.unit.body) return run_source(c, id == B_EVAL, env, unit);
+    if (unit_call(c, unit, env)) { spy_release(env); spy_release(unit); return NULL; }
+    c->k_fn = unit; c->k_env = env; c->k = code_returned; c->k_ctx = spy_bool(c, id == B_EVAL && unit->as.unit.expression == 1); c->k_unit = 1;
+    return NULL;
+}
+/* What a source's Python __buffer__ released, ctx's (source_exported)
+ * after holding ctx, the copy and the view, returned in result, an error
+ * unraisable: the source is the copy (source_copied). */
+static SPYValue *source_released(SPYContext *c, Machine *m, SPYValue *after, SPYValue *result) {
+    SPYValue **a = after->as.seq.items, *ctx = spy_retain(a[0]), *copy = spy_retain(a[1]);
+    spy_release(result);
+    if (c->error_type[0]) release_unraisable(c, source_object(ctx));
+    memory_unexport(a[2]);
+    spy_release(after);
+    return source_copied(c, m, ctx, copy);
+}
+/* What compile()'s, eval()'s or exec()'s source's Python __buffer__
+ * returned, the view result, ctx as source_copied's: the source is its
+ * copy (buffer_copy), after a Python __release_buffer__, m's call
+ * (source_released); a failure is the builtin's TypeError. */
+static SPYValue *source_exported(SPYContext *c, Machine *m, SPYValue *ctx, SPYValue *result) {
+    SPYValue *release = NULL, *inner = NULL, *copy = result ? buffer_copy(c, source_object(ctx), 0, result, &release, &inner) : NULL;
+    spy_release(result);
+    if (!copy) {
+        if (!c->stopped) source_refused(c, (int)ctx->as.seq.items[0]->as.integer_data.small);
+        spy_release(ctx);
+        return NULL;
+    }
+    if (!release) return source_copied(c, m, ctx, copy);
+    SPYValue *after = tuple_of(c, 3, (SPYValue *[]){ctx, copy, inner}), *object = spy_retain(source_object(ctx));
+    spy_release(ctx); spy_release(copy);
+    if (after) return callk(c, m, release, 2, (SPYValue *[]){object, inner}, source_released, after);
+    spy_release(object); memory_unexport(inner); spy_release(inner);
+    return NULL;
+}
+/* The call on m of source's Python __buffer__ (machine_exporter) for
+ * compile(), eval() or exec(), ctx as source_copied's, which it takes
+ * (source_exported). */
+static SPYValue *source_exportk(SPYContext *c, Machine *m, SPYValue *source, SPYValue *ctx) {
+    return callk(c, m, machine_exporter(c, source), 2, (SPYValue *[]){spy_retain(source), spy_int(c, BUFFER_FLAGS)}, source_exported, ctx);
 }
 /* divmod(a, b) once their special methods declined it: of the numbers
  * or of the builtin values of instances of number subclasses. */
@@ -53501,7 +53579,15 @@ static SPYValue *compile_step(SPYContext *c, Machine *m, SPYValue *state) {
         else if (items[6] != c->unbound && items[6]->type != SPY_NONE && !builtin_value(c, items[6], SPY_STRING))
             errorf(c, "TypeError", "compile() argument 'module' must be str or None, not %s", type_name(items[6]));
         else if (flags & CF_ONLY_AST) spy_error(c, "NotImplementedError", "compile() cannot produce an AST without the ast module");
-        else {
+        else if (m && machine_exporter(c, items[0])) {
+            /* A Python __buffer__ is m's call, the source its copy (source_exported), once the mode is known. */
+            SPYValue *kind = source_mode(c, items[2]) < 0 ? NULL : int_value(c, B_COMPILE), *at = kind ? spy_int(c, COMPILE_LENGTH) : NULL;
+            SPYValue *ctx = at ? tuple_of(c, 2, (SPYValue *[]){kind, state}) : NULL;
+            spy_release(kind);
+            if (ctx) { spy_release(items[COMPILE_STAGE]); items[COMPILE_STAGE] = at; at = NULL; }
+            spy_release(at);
+            result = ctx ? source_exportk(c, m, items[0], ctx) : NULL;
+        } else {
             int saved = c->compile_flags, inherit = items[4] == c->unbound || items[4] == c->booleans[0];
             c->compile_flags = (int)(flags & CF_FUTURE_MASK) | (inherit ? caller_future_flags(c) : 0);
             int optimized = c->optimize;
