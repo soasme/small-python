@@ -224,7 +224,7 @@ typedef struct { SPYValue *key, *value; int64_t hash; } Entry;
 /* Node flags. An annotation function is synthesized for each module, class,
  * or function with annotations; it evaluates them lazily (PEP 649). */
 enum { F_ANNOTATE = 1, F_SIMPLE = 2, F_CONDITIONAL = 4, F_PARENTHESIZED = 8, F_STAR = 16, F_TYPEPARAMS = 32, F_CONSTRAINTS = 64,
-       F_LAZY = 128, F_FUTURE = 256, F_SETUP_ANNOTATIONS = 512, F_LAZY_COMPAT = 1024, F_ANNOTATED = 2048 /* A class body with an annotated assignment. */, F_FINISHED = 4096 /* Seen by nodes_finish. */,
+       F_LAZY = 128, F_FUTURE = 256, F_SETUP_ANNOTATIONS = 512, F_LAZY_COMPAT = 1024, F_ANNOTATED = 2048 /* A class body with an annotated assignment. */, F_FINISHING = 4096 /* In the parser's finishing list (nodes_finish). */,
        F_EMITTED = 8192 /* A statement compiled in place as it was parsed (at_body). */,
        F_AITER = 16384 /* A comprehension whose first iterable is asynchronous. */,
        F_HEADER = 32768 /* A class whose header's steps were emitted as it was parsed (class_header). */,
@@ -4850,6 +4850,8 @@ typedef struct Parser {
      * its leaves emit into emitting as they are read, and are listed in
      * emitted; emits says the statement line_statements begins may. */
     Program *emitting; Node **emitted; size_t emitted_len, emitted_cap; int emits;
+    /* The nodes a statement's end finishes (nodes_finish), oldest first. */
+    Node **finishing; size_t finishing_len, finishing_cap;
     EmitMark emitting_from; /* Where the statement's steps begin. */
     EmitMark assigned; /* An assignment's: where its value's begin, after its targets' (target_parsed). */
     EmitMark decorated; /* Where a definition's decorators' steps begin. */
@@ -5573,6 +5575,15 @@ static int expect(Parser *p, int kind, const char *message) {
     if (take(p, kind)) return 1;
     syntax(p, at(p, T_WALRUS) ? "invalid syntax" : message); return 0;
 }
+/* Have n finished at its statement's end (nodes_finish), among the
+ * others in the order they were allocated. */
+static int finish_later(Parser *p, Node *n) {
+    if (grow(p->ctx, (void **)&p->finishing, &p->finishing_cap, p->finishing_len + 1, sizeof(*p->finishing))) return -1;
+    size_t at = p->finishing_len++;
+    for (; at && p->finishing[at - 1]->serial > n->serial; at--) p->finishing[at] = p->finishing[at - 1];
+    p->finishing[at] = n; n->flags |= F_FINISHING;
+    return 0;
+}
 static Node *node(Parser *p, int kind) {
     Node *n = allocate(p->ctx, sizeof(*n));
     if (n) {
@@ -5582,6 +5593,7 @@ static Node *node(Parser *p, int kind) {
         n->allocated = p->unit->as.unit.nodes;
         if (n->allocated) n->allocated->newer = n;
         p->unit->as.unit.nodes = n;
+        if ((kind == N_DEF || kind == N_LAMBDA || kind == N_CLASS) && finish_later(p, n)) return NULL;
     }
     return n;
 }
@@ -6311,6 +6323,7 @@ static Node *field_expression(Parser *p, const char *start, const char *end, int
     if (!failed) { inner.emitting = p->emitting; inner.emitted = p->emitted; inner.emitted_len = p->emitted_len; inner.emitted_cap = p->emitted_cap; }
     /* Its analysis is the statement's. */
     inner.events = p->events; inner.spare = p->spare; inner.spare_cap = p->spare_cap;
+    inner.finishing = p->finishing; inner.finishing_len = p->finishing_len; inner.finishing_cap = p->finishing_cap;
     Node *result = NULL;
     const char *copy = text.data + 1, *copy_end = copy + (end - start);
     if (lex(&inner, text.data)) p->ctx->line += line - 1;
@@ -6360,6 +6373,7 @@ static Node *field_expression(Parser *p, const char *start, const char *end, int
     }
     if (!failed) { p->emitted = inner.emitted; p->emitted_len = inner.emitted_len; p->emitted_cap = inner.emitted_cap; }
     p->events = inner.events; p->spare = inner.spare; p->spare_cap = inner.spare_cap; p->completed = inner.completed;
+    p->finishing = inner.finishing; p->finishing_len = inner.finishing_len; p->finishing_cap = inner.finishing_cap;
     mem_free(inner.tokens); mem_free(inner.literal_error); mem_free(text.data);
     return result;
 }
@@ -7579,6 +7593,7 @@ static int modes(Program *);
 static Node *comprehension(Parser *p, Node *n, int awaits, EmitMark element, Program *enclosing) {
     if (n->args->next) return comprehension_items_error(p, n, NULL);
     n->op = n->kind; n->kind = N_COMPREHENSION;
+    if (finish_later(p, n)) return NULL;
     if (p->unevaluated) n->flags |= F_UNEVALUATED;
     /* Its element and its clauses but its first iterable emit into its
      * own program as they are parsed (comprehension_begin), its element
@@ -9656,9 +9671,9 @@ static int comprehension_finish(SPYContext *, Node *);
  * bodies among them, inner ones first. */
 static int nodes_finish(Parser *p, size_t start) {
     SPYContext *c = p->ctx;
-    for (Node *n = p->unit->as.unit.nodes; n && n->serial > start && !c->error_type[0]; n = n->allocated) {
-        if (n->flags & F_FINISHED) continue;
-        n->flags |= F_FINISHED;
+    while (p->finishing_len && p->finishing[p->finishing_len - 1]->serial > start && !c->error_type[0]) {
+        Node *n = p->finishing[--p->finishing_len];
+        n->flags &= ~F_FINISHING;
         if (n->folded) { spy_release(n->constant); n->constant = n->folded; n->folded = NULL; }
         if (n->kind == N_DEF || n->kind == N_LAMBDA || n->kind == N_CLASS) compile_generator(c, n);
         if (n->kind == N_COMPREHENSION) comprehension_finish(c, n);
@@ -9913,7 +9928,7 @@ static int parse_children_of(Parser *p, Node *n) {
     /* A negated number's value, its constant once its statement ends (nodes_finish). */
     if (n->kind == N_UNARY && n->op == '-' && !n->folded) {
         SPYValue *operand = n->a->kind <= N_IMAG ? n->a->constant : n->a->kind == N_UNARY ? n->a->constant ? n->a->constant : n->a->folded : NULL;
-        if (operand && !(n->folded = unary(p->ctx, '-', operand))) return -1;
+        if (operand && (!(n->folded = unary(p->ctx, '-', operand)) || finish_later(p, n))) return -1;
     }
     if (n->kind == N_ATTR || n->kind == N_INDEX) n->object_end = n->a->flags & F_EMITTED ? n->a->steps_end + 1 : 0;
     if (((n->kind == N_LIST || n->kind == N_TUPLE || n->kind == N_DICT || n->kind == N_SET || ((n->kind == N_CALL || n->kind == N_COMPARE) && n->items)) && items_end(p, n)) || target_facts(p->ctx, n) || list_parts(p, n) || definition_head(p->ctx, n)) return -1;
@@ -10694,6 +10709,11 @@ static void free_parsed(Parser *p, Node *n) {
     }
     if (n == p->symbols.open) p->symbols.open = NULL;
     if (n == p->completed) p->completed = NULL;
+    if (n->flags & F_FINISHING) {
+        size_t at = p->finishing_len;
+        while (p->finishing[--at] != n) {}
+        memmove(p->finishing + at, p->finishing + at + 1, (--p->finishing_len - at) * sizeof(*p->finishing));
+    }
     if (n->emitted_at && n->emitted_at <= p->emitted_len && p->emitted[n->emitted_at - 1] == n) p->emitted[n->emitted_at - 1] = NULL;
     if (n->newer) n->newer->allocated = n->allocated;
     else p->unit->as.unit.nodes = n->allocated;
@@ -11599,7 +11619,7 @@ static SPYValue *parse_normalized(SPYContext *c, const char *source, const char 
         if (c->error_type[0] && !parsing && c->node_start) { p.error_start = c->node_start; p.error_end = c->node_end; }
     }
 lexer_error:
-    mem_free(p.tokens); mem_free(p.deferred_long); mem_free(p.literal_error); mem_free(p.emitted); mem_free(p.events.items); mem_free(p.events.texts); mem_free(p.spare);
+    mem_free(p.tokens); mem_free(p.deferred_long); mem_free(p.literal_error); mem_free(p.emitted); mem_free(p.finishing); mem_free(p.events.items); mem_free(p.events.texts); mem_free(p.spare);
     for (size_t i = 0; i < p.apart_len; i++) free_program(p.aparts[i].program);
     mem_free(p.aparts);
     if (c->error_type[0]) {
