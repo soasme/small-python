@@ -1,5 +1,5 @@
-# spec: PLS-315 9.6, 25.5.3, 26
-# description: Equality of nested lists, tuples and dicts recurses as deep as the stack allows, then raises RecursionError.
+# spec: PLS-315 9.6, 25.5.3, 26, 26.6
+# description: Equality of nested lists, tuples, dicts and mapping proxies recurses as deep as the stack allows, then raises RecursionError.
 from harness import *
 
 def nest(make, depth):
@@ -8,8 +8,11 @@ def nest(make, depth):
         value = make(value)
     return value
 
-# Nesting far past the recursion limit still compares.
-for make in (lambda x: [x], lambda x: (x,), lambda x: {"k": x}, lambda x: [1, x]):
+# Nesting far past the recursion limit still compares, through read-only
+# mapping proxies too.
+mappingproxy = type(type.__dict__)
+for make in (lambda x: [x], lambda x: (x,), lambda x: {"k": x}, lambda x: [1, x],
+             lambda x: mappingproxy({"k": x}), lambda x: [mappingproxy({"k": x})]):
     assert nest(make, 5000) == nest(make, 5000)
     assert not (nest(make, 5000) != nest(make, 5000))
     assert nest(make, 5000) != nest(make, 4999)

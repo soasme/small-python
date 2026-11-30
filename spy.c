@@ -2709,8 +2709,27 @@ static ALWAYS_INLINE int items_equal(SPYValue *a, SPYValue *b, int type) {
     }
     return comparison_length(a) == comparison_length(b);
 }
+static SPYValue *proxy_compared(SPYContext *, SPYValue *, SPYValue *);
+/* Whether a == b compares a mappingproxy's mapping (proxy_compared): a's,
+ * or b's against a dict, which declines it, reflected. */
+static int proxy_pair(SPYValue *a, SPYValue *b) {
+    return a->type == SPY_MAPPINGPROXY || (b->type == SPY_MAPPINGPROXY && a->type == SPY_DICT);
+}
+static int equal_value(SPYValue *, SPYValue *);
+/* a == b of a proxy_pair: their mappings', as deep as proxies nest. */
+static NO_INLINE int proxy_equal(SPYValue *a, SPYValue *b) {
+    spy_retain(a); spy_retain(b);
+    while (a && proxy_pair(a, b)) {
+        SPYValue *proxy = a->type == SPY_MAPPINGPROXY ? a : b, *other = proxy == a ? b : a;
+        a = proxy_compared(other->ctx, proxy, other); b = other;
+    }
+    int result = a && equal_value(a, b);
+    spy_release(a); spy_release(b);
+    return result;
+}
 static int equal_value(SPYValue *a, SPYValue *b) {
     if (special_dispatch(a) || special_dispatch(b)) {
+        if (proxy_pair(a, b)) return proxy_equal(a, b);
         SPYValue *value = rich_compare(a->ctx, R_EQ, a, b);
         int based_a = a->type == SPY_INSTANCE && a->as.map.base, based_b = b->type == SPY_INSTANCE && b->as.map.base;
         if (!value && !a->ctx->error_type[0] && (based_a || based_b)) {
@@ -14214,7 +14233,7 @@ static SPYValue *comparison(SPYContext *c, int op, SPYValue *a, SPYValue *b) {
         if (truth >= 0) return spy_bool(c, truth);
         if ((a->type == SPY_LIST || a->type == SPY_TUPLE) && op != T_EQ && op != T_NE) return sequence_order(c, op, a, b);
     }
-    if ((special_dispatch(a) || special_dispatch(b)) &&
+    if ((special_dispatch(a) || special_dispatch(b)) && !(op == T_EQ && proxy_pair(a, b)) &&
         (op == T_EQ || op == T_NE || op == '<' || op == T_LE || op == '>' || op == T_GE)) {
         SPYValue *value = rich_compare(c, rich_kind(op), a, b);
         return value || c->error_type[0] ? value : comparison_declined(c, op, a, b);

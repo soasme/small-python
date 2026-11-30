@@ -6,6 +6,7 @@ Unreleased (0.10.0):
     -D sys names one only a dynamic import reaches
 - builtins nested in builtins, such as filter over map(next), nest as deep as
   the stack budget allows, not the recursion limit, as in CPython
+- equality of nested mapping proxies nests as deep as that of dicts
 - a weak reference callback whose __callback__ cannot be cleared is reported
   as unraisable instead of raising in the running code
 - type.__dict__'s __doc__, __type_params__, __text_signature__, __module__ and
