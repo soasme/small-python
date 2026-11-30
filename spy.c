@@ -8752,6 +8752,7 @@ static void soft_keyword_error(Parser *p, size_t start) {
  * a later line: a future statement it meets after them is its error;
  * scope analysis finds any other (import_recorded). Neither checks the
  * features a misplaced one names. */
+static void release_links(Parser *, Node *, Node *);
 static Node *statement(Parser *p) {
     Token *first = peek(p);
     int future = token_is(first, "from") && p->pos + 2 < p->len && token_is(first + 1, "__future__") && token_is(first + 2, "import");
@@ -8794,6 +8795,8 @@ static Node *statement(Parser *p) {
         } else if (!(n->flags & F_EMITTED)) p->body.pending = 1;
         if (p->ctx->error_type[0]) return NULL;
     }
+    /* A statement compiled reads its parts no more (release_links). */
+    if (n && (n->flags & F_EMITTED) && n == p->completed && !(n->flags & F_STRING)) { p->completed = NULL; release_links(p, n, NULL); }
     if (n) p->body.begun = 1;
     if (n && (n->kind == N_IF || n->kind == N_WHILE || n->kind == N_FOR || n->kind == N_DEF || n->kind == N_CLASS ||
               n->kind == N_TRY || n->kind == N_WITH || n->kind == N_MATCH) && first->line >= p->last_stmt_line) {
@@ -10735,7 +10738,6 @@ static void free_parsed(Parser *p, Node *n) {
  * since start, is analysed and compiled, free its nodes but those the
  * parse reads later (F_KEEP) and the body's first statement, which ends
  * its chain of statements now and its last compiled. */
-static void release_links(Parser *, Node *, Node *);
 static void free_line(Parser *p, size_t start) {
     free_since(p, start);
     p->body.head->next = NULL;
