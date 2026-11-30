@@ -19376,7 +19376,7 @@ static void compile_node(SPYContext *c, Program *p, Node *n) {
         if (n->kind == N_YIELD && (n->leaf_yield = (unsigned char)yields_leaf(p, n))) {
             size_t start = n->a->steps_at;
             emit(c, p, BC_YIELD, n, 0);
-            patch(p, c->error_type[0] ? SIZE_MAX : emit_before(c, p, start, BC_YIELD, n, 1), p->len); break;
+            { size_t at = c->error_type[0] ? SIZE_MAX : emit_before(c, p, start, BC_YIELD, n, 1); patch(p, at, p->len); } break;
         }
         emit_absent(c, p, n->a);
         emit(c, p, n->op || n->kind == N_AWAIT ? BC_DELEGATE : BC_YIELD, n, n->kind == N_AWAIT); break;
@@ -21031,7 +21031,8 @@ static void compile_statement(SPYContext *c, Program *p, Node *n) {
             /* The sum, past the plain steps that run when it declines (increment_step). */
             size_t start = n->a->steps_at;
             emit(c, p, BC_INPLACE, n, n->op); emit(c, p, BC_STORE, n->a, 1);
-            patch(p, c->error_type[0] ? SIZE_MAX : emit_before(c, p, start, BC_INCREMENT, n, 0), p->len); return;
+            size_t at = c->error_type[0] ? SIZE_MAX : emit_before(c, p, start, BC_INCREMENT, n, 0);
+            patch(p, at, p->len); return;
         }
     }
     switch (n->kind) {
@@ -21088,7 +21089,8 @@ static void compile_statement(SPYContext *c, Program *p, Node *n) {
     /* A del's steps were emitted as it was parsed (deletion_parsed). */
     case N_DELETE: case N_GLOBAL: case N_NONLOCAL: break;
     /* A pass is a step to the next, for its line. */
-    case N_PASS: patch(p, emit(c, p, BC_JUMP, n, 0), p->len); break;
+    /* The jump is emitted before its target, the end, is read. */
+    case N_PASS: { size_t at = emit(c, p, BC_JUMP, n, 0); patch(p, at, p->len); break; }
     case N_BREAK: case N_CONTINUE: emit(c, p, BC_FLOW, n, n->kind == N_BREAK ? FLOW_BREAK : FLOW_CONTINUE); break;
     default: { /* N_CLASS, the last statement that can contain a yield */
         /* Decorators, __build_class__ (BC_BUILDER), then the bases and
