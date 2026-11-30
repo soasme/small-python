@@ -400,7 +400,7 @@ struct SPYValue {
         /* keyed: an environment whose entries are its scope's symbols in
          * order, as open_locals made them; a removal clears it. */
         struct { Entry *items; size_t len, holes, cap, front; uint32_t *index, index_cap, index_dead; uint32_t changes, removed; int odd_keys, keyed; int64_t hash; SPYValue *parent, *unit, *namespace, *class_cell, *bases, *mro, *base, *meta; Scope *scope; int flags, native; } map;
-        struct { Node *nodes, *body, *annotate; size_t serials; Scope *definition; char *filename; Scope *scope; SPYValue *owner, *replaced; Program *flat; Parameter *signature; size_t statements; int expression, setup_annotations, conditional_annotations, future_flags, string_source; } unit;
+        struct { Node *nodes; size_t serials; Scope *definition; char *filename; Scope *scope; SPYValue *owner, *replaced; Program *flat; Parameter *signature; size_t statements; int empty, expression, setup_annotations, conditional_annotations, future_flags, string_source; } unit;
         /* signature: the parameters of a replace()d __code__, owned by it; else def->signature. */
         struct { SPYValue *unit, *env, *attributes, *metadata; Scope *def; Parameter *signature; } function;
         /* static_method: a builtin static method such as str.maketrans, unbound (__self__ None). */
@@ -4884,6 +4884,7 @@ typedef struct Parser {
      * program (F_UNEVALUATED). */
     int unevaluated;
     Node *completed; /* The node completed last, its links still its own (release_links). */
+    Node *module, *annotate; /* The module's statements, and its annotate function. */
 } Parser;
 static Node *emit_parsed(Parser *, Node *, size_t);
 static int event_into(SPYContext *, Events *, int, unsigned, Scope *, Node *, Node *);
@@ -10667,6 +10668,18 @@ static void site_settle(Site *s) {
     Node *n = s->node;
     *s = (Site){NULL, n->line, n->spanned ? n->start : NULL, n->spanned ? n->end : NULL};
 }
+/* A unit compiled reads no node again. A root scope's node is code that
+ * never runs, a string annotation or an assertion optimized away: its
+ * scope tree, which may hold a later node's scope, goes with it. */
+static void compiled_free(Parser *p) {
+    SPYValue *unit = p->unit;
+    for (Node *n = unit->as.unit.nodes; n; n = n->allocated) if (!node_root(unit, n->scope)) n->scope = NULL;
+    while (unit->as.unit.nodes) {
+        Node *n = unit->as.unit.nodes;
+        Scope *root = n->scope;
+        n->scope = NULL; free_parsed(p, n); free_scope_tree(p->ctx, root, 1);
+    }
+}
 static void free_parsed(Parser *p, Node *n) {
     if (n == p->returned.node) site_settle(&p->returned);
     if (n == p->deferred_node) {
@@ -11456,7 +11469,7 @@ static SPYValue *parse_normalized(SPYContext *c, const char *source, const char 
         size_t failures = c->allocation_failures;
         Annotations annotations = collect_begin(&p, 1, 1);
         body_begin(&p, NULL, 0);
-        unit->as.unit.body = p.body.program ? statements(&p) : NULL;
+        p.module = p.body.program ? statements(&p) : NULL;
         Body module = p.body;
         p.body = (Body){0};
         if (c->allocation_failures != failures && !error_is(c, "MemoryError")) {
@@ -11501,7 +11514,7 @@ static SPYValue *parse_normalized(SPYContext *c, const char *source, const char 
             for (size_t i = p.pos; i < p.len; i++) if (p.tokens[i].kind != T_DEDENT && p.tokens[i].kind != T_END) at_end = 0;
         }
         if (c->error_type[0]) invalid_expression_error(&p);
-        Node *body = unit->as.unit.body;
+        Node *body = p.module;
         if (!c->error_type[0] && c->eval_input && !body) {
             /* No tokens: the parser fails at the end marker, on the last line, at offset 0. */
             const char *last = source;
@@ -11541,11 +11554,11 @@ static SPYValue *parse_normalized(SPYContext *c, const char *source, const char 
         unit->as.unit.string_source = c->string_source != 0;
         c->node_start = c->node_end = NULL;
         size_t start = unit->as.unit.serials;
-        if (!c->error_type[0]) collect_end(&p, NULL, &unit->as.unit.annotate, annotations);
+        if (!c->error_type[0]) collect_end(&p, NULL, &p.annotate, annotations);
         if (!c->error_type[0]) nodes_finish(&p, start);
-        if (c->optimize > 1 && !p.module_begun) drop_docstring(unit->as.unit.body);
+        if (c->optimize > 1 && !p.module_begun) drop_docstring(p.module);
         /* What no line of statements analysed: an eval() expression. */
-        Node *rest = p.analysed ? p.analysed->next : unit->as.unit.body;
+        Node *rest = p.analysed ? p.analysed->next : p.module;
         if (!c->error_type[0] && rest && analyse_statements(&p, rest)) {}
         if (!c->error_type[0] && p.future_error) {
             spy_error(c, "SyntaxError", p.future_error);
@@ -11556,8 +11569,8 @@ static SPYValue *parse_normalized(SPYContext *c, const char *source, const char 
         if (!c->error_type[0] && !unit->as.unit.scope) unit->as.unit.scope = scope_new(c, NULL, S_MODULE);
         if (!c->error_type[0]) {
             if (!p.module_begun) {
-                if (unit->as.unit.scope && unit->as.unit.body) unit->as.unit.scope->line = unit->as.unit.body->line;
-                if (unit->as.unit.scope && !unit->as.unit.expression) unit->as.unit.scope->doc = docstring(c, unit->as.unit.body);
+                if (unit->as.unit.scope && p.module) unit->as.unit.scope->line = p.module->line;
+                if (unit->as.unit.scope && !unit->as.unit.expression) unit->as.unit.scope->doc = docstring(c, p.module);
             }
             if (unit->as.unit.scope) scope_resolve(c, unit->as.unit.scope);
         }
@@ -11572,7 +11585,11 @@ static SPYValue *parse_normalized(SPYContext *c, const char *source, const char 
         }
         unit->as.unit.expression = c->eval_input;
         p.body = module;
-        if (!c->error_type[0] && unit->as.unit.body) module_body_finish(&p, unit);
+        if (!c->error_type[0] && p.module) module_body_finish(&p, unit);
+        if (!c->error_type[0]) {
+            unit->as.unit.empty = !p.module;
+            compiled_free(&p);
+        }
         if (c->error_type[0] && !parsing && c->node_start) { p.error_start = c->node_start; p.error_end = c->node_end; }
     }
 lexer_error:
@@ -21178,9 +21195,9 @@ static int body_end(Parser *p, Node *head, size_t start, Body enclosing) {
 static int module_body_finish(Parser *p, SPYValue *unit) {
     SPYContext *c = p->ctx;
     Program *program = p->body.program;
-    Node *body = unit->as.unit.body, *last = p->last_statement ? p->last_statement : body;
+    Node *body = p->module, *last = p->last_statement ? p->last_statement : body;
     while (last->next) last = last->next;
-    if (!unit->as.unit.annotate && !unit->as.unit.conditional_annotations) program->entry = 2;
+    if (!p->annotate && !unit->as.unit.conditional_annotations) program->entry = 2;
     if (body_statements(p, body, last)) return -1;
     if (last->kind == N_EXPR && !program->display) {
         if ((last->flags & F_EMITTED) && program->items[program->len - 1].op == BC_POP) program->len--;
@@ -23221,7 +23238,7 @@ static NO_INLINE Call *unit_enter(SPYContext *c, SPYValue *unit, SPYValue *env, 
         if (!setup_annotations(c, &frame, unit->as.unit.setup_annotations) &&
             ((c->calls_len < c->calls_cap && c->calls[c->calls_len]) || !call_room(c))) {
             Call *call = c->calls[c->calls_len++];
-            call->m.code = unit->as.unit.flat; call->m.pc = call->m.code->entry; call->m.owner = unit->as.unit.body ? unit->as.unit.scope : NULL;
+            call->m.code = unit->as.unit.flat; call->m.pc = call->m.code->entry; call->m.owner = unit->as.unit.empty ? NULL : unit->as.unit.scope;
             call->m.frame = frame;
             call->caller = caller; call->fn = unit;
             call->caller_env = c->eval_env; c->eval_env = env;
@@ -29563,10 +29580,9 @@ static Result module_body(SPYContext *c, Frame *f) {
     /* The body a pausable call runs first (eval_source). */
     int pausable = c->pause_entry;
     SPYValue *unit = f->unit;
-    Node *body = unit->as.unit.body;
-    Machine *m = body ? machine_new(c, unit->as.unit.flat, f->env, unit) : NULL;
+    Machine *m = unit->as.unit.empty ? NULL : machine_new(c, unit->as.unit.flat, f->env, unit);
     c->pause_entry = 0;
-    if (!m) return (Result){body ? FLOW_ERROR : FLOW_NORMAL, NULL};
+    if (!m) return (Result){unit->as.unit.empty ? FLOW_NORMAL : FLOW_ERROR, NULL};
     m->pc = m->code->entry;
     m->owner = unit->as.unit.scope; m->frame.interactive = f->interactive;
     SPYValue *outer = c->eval_env;
@@ -35261,7 +35277,7 @@ static NO_INLINE SPYValue *source_call(SPYContext *c, Machine *m, SPYValue *call
     release_all(argc, argv);
     if (!*env) return unit;
     int expression = unit->as.unit.expression;
-    if (!unit->as.unit.body) {
+    if (unit->as.unit.empty) {
         SPYValue *result = run_source(c, eval, *env, unit);
         *env = NULL;
         return result;
@@ -41121,7 +41137,7 @@ static NO_INLINE SPYValue *import_step(SPYContext *c, Machine *m, Frame *f, cons
         if (!name_local(c->modules, name)) {
             module = module_begin(c, name, &unit, &parent);
             /* An empty module runs no code. */
-            if (unit && !unit->as.unit.body) { module = module_run(c, name, module, unit, parent); unit = NULL; }
+            if (unit && unit->as.unit.empty) { module = module_run(c, name, module, unit, parent); unit = NULL; }
             if (!unit) { spy_release(module); module = NULL; }
         }
         if (end && !unit) *end++ = '.';
@@ -47153,7 +47169,7 @@ static SPYValue *module_loaded(SPYContext *c, Machine *m, SPYValue *state, SPYVa
 static SPYValue *module_loadk(SPYContext *c, Machine *m, const char *name, Continuation k, SPYValue *ctx) {
     SPYValue *unit = NULL, *parent = NULL, *module = module_begin(c, name, &unit, &parent), *key = NULL, *state = NULL;
     if (!unit) return k(c, m, ctx, module);
-    if (!unit->as.unit.body) { spy_release(unit); return k(c, m, ctx, module_finish(c, name, module, parent, 0)); }
+    if (unit->as.unit.empty) { spy_release(unit); return k(c, m, ctx, module_finish(c, name, module, parent, 0)); }
     if (!unit_call(c, unit, module) && (key = spy_string(c, name, strlen(name))))
         state = k_state(c, 3, (SPYValue *[5]){key, spy_retain(module), parent ? spy_retain(parent) : spy_none(c)}, k, spy_retain(ctx));
     if (!state) {
@@ -51983,7 +51999,7 @@ static SPYValue *source_copied(SPYContext *c, Machine *m, SPYValue *ctx, SPYValu
     unit = source_unit(c, m, id, args->as.seq.len, argv, &env);
     spy_release(copy); spy_release(ctx);
     if (!env) return unit;
-    if (!unit->as.unit.body) return run_source(c, id == B_EVAL, env, unit);
+    if (unit->as.unit.empty) return run_source(c, id == B_EVAL, env, unit);
     if (unit_call(c, unit, env)) { spy_release(env); spy_release(unit); return NULL; }
     c->k_fn = unit; c->k_env = env; c->k = code_returned; c->k_ctx = spy_bool(c, id == B_EVAL && unit->as.unit.expression == 1); c->k_unit = 1;
     return NULL;
@@ -53778,7 +53794,7 @@ static SPYValue *call_module_code(SPYContext *c, SPYValue *fn, size_t argc, SPYV
     env->as.map.unit = spy_retain(unit);
     /* On the step's machine the body is its call (unit_enter), its value
      * an expression's or None (code_returned). */
-    Machine *m = unit->as.unit.body ? step_machine(c) : NULL;
+    Machine *m = unit->as.unit.empty ? NULL : step_machine(c);
     if (m) {
         if (unit_call(c, unit, env)) { spy_release(env); return NULL; }
         c->k_fn = spy_retain(unit); c->k_env = env; c->k = code_returned; c->k_ctx = spy_bool(c, unit->as.unit.expression == 1); c->k_unit = 1;

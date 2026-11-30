@@ -5,6 +5,8 @@ Unreleased (0.10.0):
   - -M removed: an imported standard module is registered and linked;
     -D sys names one only a dynamic import reaches
 - a `pass` statement no longer loops forever in an engine built by gcc for x86-64 (0.9.0 hung there on every class body)
+- code compiled from source keeps none of its syntax tree (a module's or
+  eval() source's code kept part of it, 272 bytes a node, while it lived)
 - spyc finds C modules, NAME.c and libNAME.a, in the search roots
 - spyc run, spyc test, spyc clean and spyc version; spyc build is spyc;
   run and test cache programs in __pycache__/spyc
