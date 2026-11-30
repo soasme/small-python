@@ -153,7 +153,7 @@ static const char *const event_errors[] = {
  * holds no node: its text and spelling, kept in the parse's log from
  * text, its line, and the site its error is at; a named expression's
  * (EV_NAMED) is its target's, its own site at place. */
-typedef struct { int kind; unsigned flags; Scope *scope; Node *n, *at; uint32_t text; size_t line; Site site, place; Scope *made; } Event;
+typedef struct { int kind; unsigned flags; Scope *scope; uint32_t text; size_t line; Site site, place; Scope *made; } Event;
 /* A take's events, or the parse's: what each construct the parser
  * analyses records (F_EVENTS), its nodes counted (EV_NODES), which its
  * statement's take runs (events_take). */
@@ -4887,7 +4887,7 @@ typedef struct Parser {
     Node *module, *annotate; /* The module's statements, and its annotate function. */
 } Parser;
 static Node *emit_parsed(Parser *, Node *, size_t);
-static int event_into(SPYContext *, Events *, int, unsigned, Scope *, Node *, Node *);
+static int event_into(SPYContext *, Events *, int, unsigned, Scope *);
 static int name_event(SPYContext *, Events *, int, unsigned, Scope *, Node *, Node *);
 static int text_event(SPYContext *, Events *, int, unsigned, Scope *, const char *, size_t, Node *);
 static int spelled_event(SPYContext *, Events *, int, unsigned, Scope *, const char *, const char *, size_t, Node *);
@@ -9290,7 +9290,7 @@ static int import_recorded(Parser *p, Node *n) {
     /* A misplaced future statement, after its names (statement). */
     int misplaced = error < 0 && p->future_misplaced == 1 && n->kind == N_FROM;
     if (error >= 0) {
-        if (event_into(p->ctx, &p->events, EV_ERROR, (unsigned)error, scope, NULL, NULL)) return -1;
+        if (event_into(p->ctx, &p->events, EV_ERROR, (unsigned)error, scope)) return -1;
         p->events.items[p->events.len - 1].site = site_of(error == 7 ? n->args : n);
     }
     for (Node *item = n->args; error < 0 && item && item->kind != N_STAR; item = item->next) {
@@ -9298,7 +9298,7 @@ static int import_recorded(Parser *p, Node *n) {
         if (name_event(p->ctx, &p->events, EV_BIND, S_LOCAL | S_IMPORT, scope, binding, item)) return -1;
     }
     if (misplaced) {
-        if (event_into(p->ctx, &p->events, EV_ERROR, 8, scope, NULL, NULL)) return -1;
+        if (event_into(p->ctx, &p->events, EV_ERROR, 8, scope)) return -1;
         p->events.items[p->events.len - 1].site = site_of(n);
     }
     return parse_recorded(p, n, scope, 1);
@@ -9693,7 +9693,7 @@ static Scope *parse_scope(Parser *p) {
 static void parse_record(Parser *p, Node *n) { n->events_at = (uint32_t)p->events.len; }
 /* And ends, its nodes counted. */
 static int parse_recorded(Parser *p, Node *n, Scope *scope, unsigned nodes) {
-    if (event_into(p->ctx, &p->events, EV_NODES, nodes, scope, NULL, NULL)) return -1;
+    if (event_into(p->ctx, &p->events, EV_NODES, nodes, scope)) return -1;
     n->events_end = (uint32_t)p->events.len; n->flags |= F_EVENTS;
     return 0;
 }
@@ -9934,7 +9934,7 @@ static int parse_children_of(Parser *p, Node *n) {
         Node *a = n->a;
         if (a && (!(a->flags & F_EVENTS) || (a->flags & F_ANALYSED) || a->events_end != p->events.len)) return 0;
         size_t at = a ? a->events_at : p->events.len;
-        if (event_into(p->ctx, &p->events, EV_CHECK, (unsigned)n->kind, NULL, NULL, NULL)) return -1;
+        if (event_into(p->ctx, &p->events, EV_CHECK, (unsigned)n->kind, NULL)) return -1;
         Event check = p->events.items[p->events.len - 1];
         check.site = site_of(n);
         memmove(p->events.items + at + 1, p->events.items + at, (p->events.len - 1 - at) * sizeof(Event));
@@ -9995,7 +9995,7 @@ static int parse_children_of(Parser *p, Node *n) {
     /* A keyword __debug__ is checked first, in visiting order. */
     if (n->kind == N_KEYWORD && debug_named(n)) {
         if (events_first(p, n, EV_TARGET, 0)) return -1;
-        p->events.items[n->events_at].n = NULL; p->events.items[n->events_at].site = place_site(n, PLACE_DEBUG);
+        p->events.items[n->events_at].site = place_site(n, PLACE_DEBUG);
     }
     return parse_recorded(p, n, NULL, 1 + (d ? d->counted : 0));
 }
@@ -10003,7 +10003,7 @@ static int parse_children_of(Parser *p, Node *n) {
  * n's from its start. */
 static int events_first(Parser *p, Node *n, int kind, unsigned flags) {
     Events *e = &p->events;
-    if (event_into(p->ctx, e, kind, flags, NULL, n, NULL)) return -1;
+    if (event_into(p->ctx, e, kind, flags, NULL)) return -1;
     Event first = e->items[--e->len];
     if (grow(p->ctx, (void **)&e->items, &e->cap, e->len + 1, sizeof(Event))) return -1;
     memmove(e->items + n->events_at + 1, e->items + n->events_at, (e->len - n->events_at) * sizeof(Event));
@@ -10042,7 +10042,7 @@ static void scope_define(Node *);
  * annotation function's scope is within (enter_within). */
 static int enter_event(Parser *p, unsigned flags, Scope *scope, Node *n) {
     Scope *made = flags != 2 ? body_scope(p->ctx, n) : n->scope ? n->scope : string_scope(p->ctx, n);
-    if (!made || event_into(p->ctx, &p->events, EV_ENTER, flags, scope, NULL, NULL)) return -1;
+    if (!made || event_into(p->ctx, &p->events, EV_ENTER, flags, scope)) return -1;
     p->events.items[p->events.len - 1].made = made;
     scope_define(n);
     if (flags && flags != 2) made->within = enter_within[flags];
@@ -10057,8 +10057,8 @@ static Node *events_of(Node *n) { return n->kind == N_STRING && n->annotate ? n-
 static int events_again(Parser *p, Node *t) {
     Events *e = &p->events;
     if (t != events_of(t))
-        return event_into(p->ctx, e, EV_NODES, 1, NULL, NULL, NULL) || enter_event(p, 2, NULL, t) || events_again(p, t->annotate) ||
-               event_into(p->ctx, e, EV_LEAVE, 0, NULL, NULL, NULL) ? -1 : 0;
+        return event_into(p->ctx, e, EV_NODES, 1, NULL) || enter_event(p, 2, NULL, t) || events_again(p, t->annotate) ||
+               event_into(p->ctx, e, EV_LEAVE, 0, NULL) ? -1 : 0;
     size_t count = t->events_end - t->events_at;
     if (grow(p->ctx, (void **)&e->items, &e->cap, e->len + count, sizeof(Event))) return -1;
     memcpy(e->items + e->len, e->items + t->events_at, count * sizeof(Event));
@@ -10087,7 +10087,7 @@ static int parts_events(Parser *p, Scope *scope, const Part *parts, const Part *
             continue;
         }
         if (store > 0 && t->self) {
-            if (event_into(p->ctx, e, EV_STATIC, 0, scope, NULL, NULL)) return -1;
+            if (event_into(p->ctx, e, EV_STATIC, 0, scope)) return -1;
             e->items[e->len - 1].text = t->text; e->items[e->len - 1].line = t->line;
         }
         if (grow(p->ctx, (void **)&e->items, &e->cap, e->len + count, sizeof(Event))) return -1;
@@ -10098,7 +10098,7 @@ static int parts_events(Parser *p, Scope *scope, const Part *parts, const Part *
 }
 static int target_events(Parser *p, Scope *scope, Node *t, int store) {
     if (debug_named(t)) {
-        if (event_into(p->ctx, &p->events, EV_TARGET, store == 0, NULL, NULL, NULL)) return -1;
+        if (event_into(p->ctx, &p->events, EV_TARGET, store == 0, NULL)) return -1;
         p->events.items[p->events.len - 1].site = place_site(t, PLACE_DEBUG);
         return 0;
     }
@@ -10144,7 +10144,7 @@ static int header_recorded(Parser *p, Node *n) {
         if (b && (b->kind == N_NAME && n->kind == N_EXCEPT ? name_event(p->ctx, e, EV_BIND, S_LOCAL, scope, b, n) : target_events(p, scope, b, !del)))
             return -1;
     }
-    if (event_into(p->ctx, e, EV_NODES, 1, scope, NULL, NULL)) return -1;
+    if (event_into(p->ctx, e, EV_NODES, 1, scope)) return -1;
     size_t count = e->len - end;
     memmove(e->items + at, e->items + end, count * sizeof(Event));
     e->len = at + count;
@@ -10176,7 +10176,7 @@ static int generic_events(Parser *p, Node *generic, Node **parts, size_t *len, i
             if (!record) { parts[(*len)++] = fn->b->args->a; continue; }
             if (enter_event(p, k ? 5 + (unsigned)param->op : (unsigned)bound_within(param), generic->scope, fn) ||
                 name_event(p->ctx, e, EV_BIND, S_PARAM, NULL, fn->args, fn->args) || events_again(p, parts[(*len)++]) ||
-                event_into(p->ctx, e, EV_LEAVE, 0, NULL, NULL, NULL)) return -1;
+                event_into(p->ctx, e, EV_LEAVE, 0, NULL)) return -1;
         }
     return record ? generic_table(p->ctx, generic) : 0;
 }
@@ -10225,16 +10225,16 @@ static int definition_recorded(Parser *p, Node *n) {
     Scope *scope = tiles ? parse_scope(p) : NULL;
     if (!scope) { mem_free(parts); return tiles ? -1 : 0; }
     size_t end = e->len, i = 0;
-    int status = event_into(p->ctx, e, EV_MARK, 0, scope, NULL, NULL) || name_event(p->ctx, e, EV_BIND, S_LOCAL, scope, n->a, n) ||
-                 event_into(p->ctx, e, EV_MARK, 0, scope, NULL, NULL);
+    int status = event_into(p->ctx, e, EV_MARK, 0, scope) || name_event(p->ctx, e, EV_BIND, S_LOCAL, scope, n->a, n) ||
+                 event_into(p->ctx, e, EV_MARK, 0, scope);
     for (; i < outer && !status; i++) status = events_again(p, parts[i]);
     Scope *inner = scope;
     if (generic && !status) {
-        status = !(inner = generic_scope(p->ctx, generic, scope)) || event_into(p->ctx, e, EV_ENTER, 0, inner, NULL, NULL) ||
+        status = !(inner = generic_scope(p->ctx, generic, scope)) || event_into(p->ctx, e, EV_ENTER, 0, inner) ||
                  generic_events(p, generic, parts, &i, 1);
     }
     for (; i < based && !status; i++) status = events_again(p, parts[i]);
-    if (generic && !status) status = event_into(p->ctx, e, EV_LEAVE, 0, NULL, NULL, NULL);
+    if (generic && !status) status = event_into(p->ctx, e, EV_LEAVE, 0, NULL);
     if (!status) status = !scope_of(p->ctx, n, inner) || (n->kind == N_CLASS && generic && generic_class_scope(p->ctx, inner, n));
     if (n->kind == N_DEF)
         for (Node *param = n->args; param && !status; param = param->next)
@@ -10242,11 +10242,11 @@ static int definition_recorded(Parser *p, Node *n) {
     if (fn && !status) {
         status = enter_event(p, 1, inner, fn) || name_event(p->ctx, e, EV_BIND, S_PARAM, NULL, fn->args, fn->args);
         for (; i < len && !status; i++) status = events_again(p, parts[i]);
-        if (!status) status = event_into(p->ctx, e, EV_LEAVE, 0, NULL, NULL, NULL);
+        if (!status) status = event_into(p->ctx, e, EV_LEAVE, 0, NULL);
     }
     mem_free(parts);
     if (status) return -1;
-    if (event_into(p->ctx, e, EV_LATER, 0, scope, NULL, NULL) || event_into(p->ctx, e, EV_NODES, 1, scope, NULL, NULL)) return -1;
+    if (event_into(p->ctx, e, EV_LATER, 0, scope) || event_into(p->ctx, e, EV_NODES, 1, scope)) return -1;
     count = e->len - end;
     memmove(e->items + at, e->items + end, count * sizeof(Event));
     e->len = at + count;
@@ -10273,13 +10273,13 @@ static int alias_recorded(Parser *p, Node *n) {
     Scope *inner = scope;
     int status = name_event(p->ctx, e, EV_BIND, S_LOCAL, scope, n->a, n->a);
     if (generic && !status)
-        status = !(inner = generic_scope(p->ctx, generic, scope)) || event_into(p->ctx, e, EV_ENTER, 0, inner, NULL, NULL) ||
+        status = !(inner = generic_scope(p->ctx, generic, scope)) || event_into(p->ctx, e, EV_ENTER, 0, inner) ||
                  generic_events(p, generic, parts, &i, 1);
     if (!status) status = enter_event(p, 8, inner, value) || name_event(p->ctx, e, EV_BIND, S_PARAM, NULL, value->args, value->args) ||
-                          events_again(p, parts[i]) || event_into(p->ctx, e, EV_LEAVE, 0, NULL, NULL, NULL);
+                          events_again(p, parts[i]) || event_into(p->ctx, e, EV_LEAVE, 0, NULL);
     mem_free(parts);
-    if (generic && !status) status = event_into(p->ctx, e, EV_LEAVE, 0, NULL, NULL, NULL);
-    if (status || event_into(p->ctx, e, EV_NODES, 1, scope, NULL, NULL)) return -1;
+    if (generic && !status) status = event_into(p->ctx, e, EV_LEAVE, 0, NULL);
+    if (status || event_into(p->ctx, e, EV_NODES, 1, scope)) return -1;
     count = e->len - end;
     memmove(e->items + at, e->items + end, count * sizeof(Event));
     e->len = at + count;
@@ -10308,8 +10308,8 @@ static int lambda_recorded(Parser *p, Node *n) {
     if (enter_event(p, 0, NULL, n)) return -1;
     for (Node *param = n->args; param; param = param->next)
         if (name_event(p->ctx, e, EV_BIND, S_PARAM, NULL, param, param)) return -1;
-    if (events_again(p, body) || event_into(p->ctx, e, EV_LEAVE, 0, NULL, NULL, NULL) ||
-        event_into(p->ctx, e, EV_NODES, 1, NULL, NULL, NULL)) return -1;
+    if (events_again(p, body) || event_into(p->ctx, e, EV_LEAVE, 0, NULL) ||
+        event_into(p->ctx, e, EV_NODES, 1, NULL)) return -1;
     size_t count = e->len - end;
     memmove(e->items + at, e->items + end, count * sizeof(Event));
     e->len = at + count;
@@ -10363,21 +10363,21 @@ static int comprehension_recorded(Parser *p, Node *n) {
     }
     if (total != e->len - at) return 0;
     size_t end = e->len;
-    if (event_into(p->ctx, e, EV_ITERABLE, 1, NULL, NULL, NULL) || (n->a->a && events_again(p, n->a->a)) ||
-        event_into(p->ctx, e, EV_ITERABLE, 0, NULL, NULL, NULL) || enter_event(p, 0, NULL, n)) return -1;
+    if (event_into(p->ctx, e, EV_ITERABLE, 1, NULL) || (n->a->a && events_again(p, n->a->a)) ||
+        event_into(p->ctx, e, EV_ITERABLE, 0, NULL) || enter_event(p, 0, NULL, n)) return -1;
     size_t index = 0;
     for (Node *clause = n->a; clause; clause = clause->b) {
         int loop = clause->kind == N_FOR;
         if (loop && loop_names(p, n->scope, index, clause->args)) return -1;
-        if (event_into(p->ctx, e, EV_CLAUSE, (unsigned)++index, NULL, NULL, NULL) || (loop && clause->op && event_into(p->ctx, e, EV_CHECK, N_FOR, NULL, NULL, NULL)) ||
+        if (event_into(p->ctx, e, EV_CLAUSE, (unsigned)++index, NULL) || (loop && clause->op && event_into(p->ctx, e, EV_CHECK, N_FOR, NULL)) ||
             (loop && target_events(p, NULL, clause->args, 1))) return -1;
-        if (loop && event_into(p->ctx, e, EV_ITERABLE, 1, NULL, NULL, NULL)) return -1;
+        if (loop && event_into(p->ctx, e, EV_ITERABLE, 1, NULL)) return -1;
         if (clause != n->a && clause->a && events_again(p, clause->a)) return -1;
-        if (loop && event_into(p->ctx, e, EV_ITERABLE, 0, NULL, NULL, NULL)) return -1;
+        if (loop && event_into(p->ctx, e, EV_ITERABLE, 0, NULL)) return -1;
     }
-    if (event_into(p->ctx, e, EV_CLAUSE, 0, NULL, NULL, NULL)) return -1;
-    if ((element && events_again(p, element)) || (key && events_again(p, key)) || event_into(p->ctx, e, EV_LEAVE, 0, NULL, NULL, NULL) ||
-        event_into(p->ctx, e, EV_NODES, 1, NULL, NULL, NULL)) return -1;
+    if (event_into(p->ctx, e, EV_CLAUSE, 0, NULL)) return -1;
+    if ((element && events_again(p, element)) || (key && events_again(p, key)) || event_into(p->ctx, e, EV_LEAVE, 0, NULL) ||
+        event_into(p->ctx, e, EV_NODES, 1, NULL)) return -1;
     size_t count = e->len - end;
     memmove(e->items + at, e->items + end, count * sizeof(Event));
     e->len = at + count;
@@ -10411,7 +10411,7 @@ static int pattern_events(Parser *p, Scope *scope, Node *o) {
     Events *e = &p->events;
     if (!o) return 0;
     if (o->kind != N_PATTERN) return events_again(p, o);
-    if (event_into(p->ctx, e, EV_NODES, 1, NULL, NULL, NULL)) return -1;
+    if (event_into(p->ctx, e, EV_NODES, 1, NULL)) return -1;
     switch (o->op) {
     case PT_CAPTURE: case PT_STAR:
         if (o->a && o->a->kind == N_NAME) return name_event(p->ctx, e, EV_BIND, S_LOCAL, scope, o->a, o);
@@ -10429,7 +10429,7 @@ static int pattern_events(Parser *p, Scope *scope, Node *o) {
         /* A keyword naming __debug__ is an error at its sub-pattern. */
         for (Node *entry = o->c; entry; entry = entry->next)
             if (!strcmp(entry->name.text, "__debug__")) {
-                if (event_into(p->ctx, e, EV_TARGET, 0, NULL, NULL, NULL)) return -1;
+                if (event_into(p->ctx, e, EV_TARGET, 0, NULL)) return -1;
                 e->items[e->len - 1].site = site_of(entry->b);
                 break;
             }
@@ -10448,7 +10448,7 @@ static int case_recorded(Parser *p, Node *n, size_t at) {
     Scope *scope = parse_scope(p);
     if (!scope) return -1;
     size_t end = e->len;
-    if (pattern_events(p, scope, n->a) || (n->b && events_again(p, n->b)) || event_into(p->ctx, e, EV_NODES, 1, scope, NULL, NULL)) return -1;
+    if (pattern_events(p, scope, n->a) || (n->b && events_again(p, n->b)) || event_into(p->ctx, e, EV_NODES, 1, scope)) return -1;
     size_t count = e->len - end;
     memmove(e->items + at, e->items + end, count * sizeof(Event));
     e->len = at + count;
@@ -10480,13 +10480,13 @@ static int annotated_recorded(Parser *p, Node *n) {
     int part = n->a->kind != N_NAME && target_recorded(n->a);
     /* A name target's facts: simple, with a value, naming __debug__. */
     unsigned facts = (n->flags & F_SIMPLE ? 1 : 0) | (n->c ? 2 : 0) | (debug_named(n->a) ? 4 : 0);
-    if (event_into(p->ctx, e, EV_MARK, 0, scope, NULL, NULL) ||
+    if (event_into(p->ctx, e, EV_MARK, 0, scope) ||
         (part ? target_events(p, scope, n->a, n->c ? 1 : -1) : annotated_event(p, scope, EV_ANNOTATED, facts, n)) ||
-        event_into(p->ctx, e, EV_MARK, 0, scope, NULL, NULL) ||
-        event_into(p->ctx, e, here ? EV_WITHIN : EV_ANNOTATE, here ? 0 : (unsigned)n->line, scope, NULL, NULL) ||
-        events_again(p, b) || event_into(p->ctx, e, here ? EV_UNWITHIN : EV_LEAVE, 0, scope, NULL, NULL) ||
-        (v && events_again(p, v)) || event_into(p->ctx, e, EV_LATER, 0, scope, NULL, NULL) ||
-        (!part && (facts & 1) && annotated_event(p, scope, EV_ANNOTATION, facts, n)) || event_into(p->ctx, e, EV_NODES, 1, scope, NULL, NULL)) return -1;
+        event_into(p->ctx, e, EV_MARK, 0, scope) ||
+        event_into(p->ctx, e, here ? EV_WITHIN : EV_ANNOTATE, here ? 0 : (unsigned)n->line, scope) ||
+        events_again(p, b) || event_into(p->ctx, e, here ? EV_UNWITHIN : EV_LEAVE, 0, scope) ||
+        (v && events_again(p, v)) || event_into(p->ctx, e, EV_LATER, 0, scope) ||
+        (!part && (facts & 1) && annotated_event(p, scope, EV_ANNOTATION, facts, n)) || event_into(p->ctx, e, EV_NODES, 1, scope)) return -1;
     size_t count = e->len - end;
     memmove(e->items + at, e->items + end, count * sizeof(Event));
     e->len = at + count;
@@ -10506,10 +10506,10 @@ static int bound_recorded(Parser *p, Node *n, Node *target, Node *rest, Node *va
     size_t at = target_at(target, value->events_at), end = e->len;
     /* An augmented target is loaded, then stored: no static attribute. */
     int store = n->kind == N_ASSIGN && n->op != '=' ? -1 : 1;
-    if (event_into(p->ctx, e, EV_MARK, 0, scope, NULL, NULL) || target_events(p, scope, target, store)) return -1;
+    if (event_into(p->ctx, e, EV_MARK, 0, scope) || target_events(p, scope, target, store)) return -1;
     for (Node *t = rest; t; t = t->next) if (target_events(p, scope, t, 1)) return -1;
-    if (event_into(p->ctx, e, EV_MARK, 0, scope, NULL, NULL) || events_again(p, value) ||
-        event_into(p->ctx, e, EV_LATER, 0, scope, NULL, NULL) || event_into(p->ctx, e, EV_NODES, 1, scope, NULL, NULL)) return -1;
+    if (event_into(p->ctx, e, EV_MARK, 0, scope) || events_again(p, value) ||
+        event_into(p->ctx, e, EV_LATER, 0, scope) || event_into(p->ctx, e, EV_NODES, 1, scope)) return -1;
     size_t count = e->len - end;
     memmove(e->items + at, e->items + end, count * sizeof(Event));
     e->len = at + count;
@@ -10825,9 +10825,9 @@ static int scope_unhold(SPYContext *c, Scope *scope) {
     }
     return 0;
 }
-static int event_into(SPYContext *c, Events *e, int kind, unsigned flags, Scope *scope, Node *n, Node *at) {
+static int event_into(SPYContext *c, Events *e, int kind, unsigned flags, Scope *scope) {
     if (grow(c, (void **)&e->items, &e->cap, e->len + 1, sizeof(*e->items))) return -1;
-    e->items[e->len++] = (Event){kind, flags, scope, n, at, 0, 0, {0}, {0}, NULL};
+    e->items[e->len++] = (Event){kind, flags, scope, 0, 0, {0}, {0}, NULL};
     return 0;
 }
 static int expression_kind(int);
@@ -10849,7 +10849,7 @@ static int spelled_event(SPYContext *c, Events *e, int kind, unsigned flags, Sco
     memcpy(log->texts + text, name, len);
     if (spelled) memcpy(log->texts + text + len, spelling, spelled);
     log->texts[text + len + spelled] = 0; log->texts_len += len + spelled + 1;
-    e->items[e->len++] = (Event){kind, flags, scope, NULL, NULL, (uint32_t)text, line, at ? site_of(at) : (Site){0}, {0}, NULL};
+    e->items[e->len++] = (Event){kind, flags, scope, (uint32_t)text, line, at ? site_of(at) : (Site){0}, {0}, NULL};
     return 0;
 }
 /* Record a name event of kind on name n, reported at at. */
@@ -10997,7 +10997,7 @@ static Scope *scope_named_owner(SPYContext *, Scope *, Event *);
 static int named_take(SPYContext *c, Scope *scope, Event *v, int global) {
     Events *e = c->events;
     if (grow(c, (void **)&e->items, &e->cap, e->len + 1, sizeof(Event))) return -1;
-    e->items[e->len++] = (Event){global ? EV_ADD : EV_BIND, global ? S_GLOBAL : S_LOCAL, scope, NULL, NULL, v->text, v->line, global ? (Site){0} : v->site, {0}, NULL};
+    e->items[e->len++] = (Event){global ? EV_ADD : EV_BIND, global ? S_GLOBAL : S_LOCAL, scope, v->text, v->line, global ? (Site){0} : v->site, {0}, NULL};
     return 0;
 }
 static int scope_named(SPYContext *c, Scope *scope, Event *v, int after) {
