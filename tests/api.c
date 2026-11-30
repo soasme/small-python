@@ -735,6 +735,19 @@ int main(int argc, char **argv) {
            !strcmp(spy_error_message(c), "'module' object is not callable. Did you mean: 'pp.pp(...)'?"));
     spy_clear_error(c);
     spy_release(host_pp);
+    /* type.__instancecheck__ called from the host reads __class__ in C:
+     * an unset __class__ slot's AttributeError answers False, another
+     * exception propagates. */
+    execute(c, "class HostSlot:\n    __slots__ = ('__class__',)\nhost_check = type.__instancecheck__\n"
+               "class HostRaise:\n    @property\n    def __class__(self): raise KeyError('k')\n");
+    SPYValue *host_check = spy_get_global(c, "host_check"), *check_args[2] = {spy_eval(c, "int", "host.py"), spy_eval(c, "HostSlot()", "host.py")};
+    SPYValue *checked = spy_call(c, host_check, 2, check_args);
+    assert(checked && spy_type(checked) == SPY_BOOL && spy_truth(c, checked) == 0);
+    spy_release(checked); spy_release(check_args[1]);
+    check_args[1] = spy_eval(c, "HostRaise()", "host.py");
+    assert(!spy_call(c, host_check, 2, check_args) && !strcmp(spy_error_type(c), "KeyError"));
+    spy_clear_error(c);
+    spy_release(check_args[0]); spy_release(check_args[1]); spy_release(host_check);
     /* The generator type's __del__ slot wrapper called from the host on a
      * suspended generator closes it at its yield, in C, and returns None. */
     execute(c, "host_closed = []\ndef host_gen():\n    try: yield 1\n    finally: host_closed.append(1)\n"
