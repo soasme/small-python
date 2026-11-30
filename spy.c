@@ -9891,12 +9891,19 @@ static int items_end(Parser *p, Node *n) {
     return 0;
 }
 /* Complete n: its analysis and summaries from its parts, whose own
- * links go now (release_links). */
+ * links go now (release_links); its shapes and summaries in every mode. */
+static void summarize(Node *);
+static void operand_shapes(SPYContext *, Node *);
 static int parse_children(Parser *p, Node *n) {
     Node *completed = p->completed;
     p->completed = NULL;
     if (completed && completed != n) release_links(p, completed, n);
     if (parse_children_of(p, n)) return -1;
+    /* A comparison's operand stands for its value (stand_parsed). */
+    if (n->kind != N_BINARY || n->b) {
+        if (expression_kind(n->kind)) operand_shapes(p->ctx, n);
+        summarize(n);
+    }
     p->completed = n;
     return 0;
 }
@@ -19016,7 +19023,62 @@ static int expands(Node *n, int calls) {
     }
     return n->expands_value >> calls & 1;
 }
-static int expanding(Node *n, int calls) {
+enum { ALL_MODES = 0x77 };
+static int expanding_below(Node *, int, int);
+/* Whether any of a list's parts, or of n's, expands, in each mode as a
+ * bit, each part summarized first. */
+static void summarize(Node *);
+static int list_expanding(Node *list) {
+    int below = 0;
+    for (Node *part = list; part; part = part->next) {
+        summarize(part);
+        below |= part->expands_value;
+    }
+    return below;
+}
+static int parts_expanding(Node *n) {
+    return list_expanding(n->a) | list_expanding(n->b) | list_expanding(n->c) | list_expanding(n->args);
+}
+/* expanding in every mode at once, a bit each, its parts' in below; -1
+ * for a comprehension or a fold not known in every mode, which answer
+ * mode by mode. */
+static int expanding_mask(Node *n, int below) {
+    enum { CALLING = 0x66, PAUSES = 0x44, LOADING = 0x60 };
+    int k = n->kind;
+    if (k == N_DEF || k == N_LAMBDA || k == N_CLASS)
+        return list_expanding(n->args) | list_expanding(n->decorators) |
+               ((n->flags & F_NAMESPACE) || n->decorators || n->params || k == N_CLASS ? CALLING : 0);
+    if (k == N_COMPREHENSION || (n->items && (n->items->known & ALL_MODES) != ALL_MODES)) return -1;
+    if (k == N_YIELD || k == N_AWAIT || ((k == N_FOR || k == N_WITH) && n->op)) return ALL_MODES;
+    int mask = (n->items ? n->items->expanding : below) & ALL_MODES;
+    if ((n->flags & F_NAMESPACE) || (k == N_ANNASSIGN && (n->flags & (F_FUTURE | F_CONDITIONAL))) || k == N_TYPEALIAS ||
+        (k == N_RAISE && n->a) || k == N_CALL || k == N_IMPORT || k == N_FROM || k == N_IF || k == N_RETURN ||
+        k == N_FOR || k == N_WHILE || k == N_TRY || k == N_WITH || k == N_MATCH || k == N_UNARY || k == N_BINARY ||
+        k == N_COMPARE || k == N_INDEX || k == N_ATTR || k == N_COND || k == N_SET || k == N_DICT || k == N_SLICE) mask |= CALLING;
+    if (k == N_TYPEALIAS) mask = CALLING;
+    if (k == N_NAME) mask |= LOADING;
+    if (k == N_FORMAT || k == N_DELETE || starred(n) ||
+        (k == N_ASSIGN && ((n->op >= T_ADDEQ && n->op <= T_XOREQ) || unpacks(n->a) || unpacks(n->args)))) mask |= PAUSES;
+    if ((k == N_BINARY || k == N_UNARY || k == N_COMPARE || k == N_INDEX) && (operator_right(n) || arithmetic(n))) mask &= ~(1 << BODY);
+    return mask;
+}
+static void summarize(Node *n) {
+    if ((n->expands_known & ALL_MODES) == ALL_MODES) return;
+    int below = parts_expanding(n), mask = expanding_mask(n, below);
+    if (mask >= 0) {
+        n->expands_value = (unsigned char)((n->expands_value & n->expands_known) | (mask & ~n->expands_known));
+        n->expands_known |= ALL_MODES;
+        return;
+    }
+    for (int mode = 0; mode <= (PAUSING | LOADS); mode++)
+        if ((ALL_MODES >> mode & 1) && !(n->expands_known >> mode & 1)) {
+            n->expands_value |= (unsigned char)(expanding_below(n, mode, below) << mode);
+            n->expands_known |= (unsigned char)(1 << mode);
+        }
+}
+static int expanding(Node *n, int calls) { return expanding_below(n, calls, -1); }
+/* expanding, its parts' answers in below unless it is -1. */
+static int expanding_below(Node *n, int calls, int below) {
     int loads = calls & LOADS;
     calls &= ~LOADS;
     /* A class body binds and loads names through its namespace, and exec()
@@ -19045,12 +19107,13 @@ static int expanding(Node *n, int calls) {
     if ((n->kind == N_FOR || n->kind == N_WITH) && n->op) return 1;
     /* Applying a decorator is a call, and so is a class statement, whose
      * __build_class__, metaclass and body run on the machine (class_part). */
-    if (n->kind == N_TYPEALIAS) return calls;
+    if (n->kind == N_TYPEALIAS) return calls != 0;
     if (n->kind == N_DEF || n->kind == N_LAMBDA || n->kind == N_CLASS)
         return (calls && (n->decorators || n->params || n->kind == N_CLASS)) ||
                list_expands(n->args, mode) || list_expands(n->decorators, mode);
     /* A list's or tuple's items', folded (Items). */
     if (n->items && n->items->known >> mode & 1) return n->items->expanding >> mode & 1;
+    if (below >= 0) return below >> mode & 1;
     return list_expands(n->a, mode) || list_expands(n->b, mode) || list_expands(n->c, mode) || list_expands(n->args, mode);
 }
 static size_t emit_line(SPYContext *c, Program *p, int op, Node *n, size_t line, int arg);
@@ -19463,12 +19526,10 @@ static Node *parsed_steps(Parser *p, Node *n, size_t at) {
     n->steps_at = (uint32_t)at; n->steps_end = (uint32_t)p->emitting->len;
     n->flags |= F_EMITTED;
     n->emitted_at = (uint32_t)++p->emitted_len; p->emitted[p->emitted_len - 1] = n;
-    /* Its analysis and its summary in its program's mode, while its
-     * operands are whole (parse_children, expands). */
+    /* Its analysis, shapes and summaries, while its operands are whole
+     * (parse_children). */
     if (!c->error_type[0] && parse_children(p, n)) return NULL;
-    operand_shapes(c, n);
-    expands(n, modes(p->emitting));
-    if (n->kind == N_ATTR) expands(n->a, modes(p->emitting)), n->receiver_known = n->a->expands_known, n->receiver_value = n->a->expands_value;
+    if (n->kind == N_ATTR) n->receiver_known = n->a->expands_known, n->receiver_value = n->a->expands_value;
     /* A not, as a test, is its operand's, negated once more. */
     if (n->kind == N_UNARY && n->op == O_NOT && !n->tested) {
         TestPlan plan = n->a->tested ? *n->a->tested : test_plan(p->emitting, n->a);
@@ -19945,13 +20006,12 @@ static Node *slice_end(Parser *p, Node *n, size_t start) {
 static int stand_parsed(Parser *p, Node *n) {
     Node *value = n->a;
     if (n->kind == N_BINARY) n->hand = value->hand, n->ops = value->ops, n->arith = value->arith;
+    summarize(n);
     if (!(value->flags & F_EMITTED)) return 0;
     if (grow(p->ctx, (void **)&p->emitted, &p->emitted_cap, p->emitted_len + 1, sizeof(*p->emitted))) return -1;
     n->steps_at = value->steps_at; n->steps_end = value->steps_end;
     n->flags |= F_EMITTED;
     n->emitted_at = (uint32_t)++p->emitted_len; p->emitted[p->emitted_len - 1] = n;
-    /* Its summary in its program's mode, as an emitted node's (parsed_steps). */
-    if (p->emitting) expands(n, modes(p->emitting));
     return 0;
 }
 static int chain_parsed(Parser *p, Node *n, Node *cmp, size_t at, int more) {
