@@ -298,8 +298,9 @@ typedef struct {
  * known, and whether one expands (expands); a dictionary's keys' and
  * values' events, those with some, in order (parse_children), or a
  * call's positional and keyword arguments', its callee's first; the
- * nodes of leaf items whose events it counts in its own (items_add); and
- * the names of a call's keyword arguments that went. */
+ * nodes of leaf items whose events it counts in its own (items_add); the
+ * names of a call's keyword arguments that went; and where its first item
+ * is, an error's place (expression_statement). */
 typedef struct { uint32_t end, line; unsigned char star; } ItemSteps;
 typedef struct { uint32_t at, end; } Range;
 typedef struct {
@@ -311,6 +312,7 @@ typedef struct {
     ItemSteps *steps; size_t steps_cap;
     Range *ranges[2]; size_t ranges_len[2], ranges_cap[2];
     char **names; size_t names_len, names_cap;
+    size_t head_line; const char *head_start, *head_end;
 } Items;
 struct Node {
     int kind, op, asynchronous, flags;
@@ -7099,7 +7101,7 @@ static Node *expression_inner(Parser *p, int min, int named) {
                 cmp->op = op; p->pos += (size_t)width;
                 size_t at = chain ? program_len(p->emitting) : 0;
                 cmp->a = expression(p, 4);
-                if (!cmp->a || parse_children(p, cmp) || stand_parsed(p, cmp)) return NULL;
+                if (!cmp->a || parse_children(p, cmp)) return NULL;
                 *tail = cmp; tail = &cmp->next;
                 op = operator_info(p, &width, &prec);
                 if (chain && (prec == 3 || cmp != n->args) && !(chain = chain_parsed(p, n, cmp, at, prec == 3)) && p->ctx->error_type[0]) return NULL;
@@ -8157,6 +8159,7 @@ static int line_ends_block(Parser *p) {
 static Node *literal_body(Parser *);
 static int literal_kind(Node *);
 static SPYValue *pattern_constant(SPYContext *, Node *);
+static SPYValue *binary(SPYContext *, int, SPYValue *, SPYValue *);
 /* A pattern by parse whose value, its a, is parsed apart in a case whose
  * patterns compile as they are parsed (case_begin). */
 static Node *pattern_apart(Parser *p, Node *(*parse)(Parser *)) {
@@ -8170,27 +8173,37 @@ static Node *literal_pattern(Parser *p) { return pattern_apart(p, literal_body);
 static Node *literal_body(Parser *p) {
     Node *n = pattern_node(p, PT_LITERAL);
     if (!n) return NULL;
-    if (at(p, T_STRING)) {
-        return (n->a = atom(p)) ? n : NULL;
-    }
+    /* Its value, made as it is parsed, a mapping pattern's key compared
+     * by it (mapping_keys); its real part's kind. */
+    SPYContext *c = p->ctx;
+    if (at(p, T_STRING)) return (n->a = atom(p)) && (!literal_kind(n->a) || (n->constant = pattern_constant(c, n->a))) ? n : NULL;
     Node *value;
+    int real;
     if (at(p, '-') || at(p, '+')) {
         value = node(p, N_UNARY);
         if (!value) return NULL;
         value->op = peek(p)->kind; p->pos++;
         if (!at(p, T_INT) && !at(p, T_FLOAT) && !at(p, T_IMAG)) return syntax(p, "invalid syntax");
-        if (!(value->a = atom(p)) || !(value = finished(p, value))) return NULL;
-    } else if (!(value = atom(p))) return NULL;
+        if (!(value->a = atom(p))) return NULL;
+        real = value->a->kind;
+        if (!(n->constant = pattern_constant(c, value)) || !(value = finished(p, value))) return NULL;
+    } else {
+        if (!(value = atom(p))) return NULL;
+        real = value->kind;
+        if (literal_kind(value) && !(n->constant = pattern_constant(c, value))) return NULL;
+    }
     if (at(p, '+') || at(p, '-')) {
-        Node *real = value->kind == N_UNARY ? value->a : value;
-        if (real->kind != N_INT && real->kind != N_FLOAT && real->kind != N_IMAG) return syntax(p, "invalid syntax");
-        if (real->kind == N_IMAG) return syntax(p, "real number required in complex literal");
+        if (real != N_INT && real != N_FLOAT && real != N_IMAG) return syntax(p, "invalid syntax");
+        if (real == N_IMAG) return syntax(p, "real number required in complex literal");
         Node *sum = node(p, N_BINARY);
         if (!sum) return NULL;
         sum->op = peek(p)->kind; p->pos++;
         if (!at(p, T_IMAG)) return syntax(p, at(p, T_INT) || at(p, T_FLOAT) ? "imaginary number required in complex literal" : "invalid syntax");
         sum->a = value;
-        if (!(sum->b = atom(p)) || !(value = finished(p, sum))) return NULL;
+        if (!(sum->b = atom(p))) return NULL;
+        SPYValue *imaginary = pattern_constant(c, sum->b), *made = imaginary ? binary(c, sum->op, n->constant, imaginary) : NULL;
+        spy_release(imaginary); spy_release(n->constant);
+        if (!(n->constant = made) || !(value = finished(p, sum))) return NULL;
     }
     n->a = value;
     return n;
@@ -8296,7 +8309,7 @@ static Node *closed_pattern_body(Parser *p) {
                 if (!key) return NULL;
                 entry->a = key->a;
                 /* Its value, compared with the keys before it (mapping_keys). */
-                if (literal_kind(entry->a) && !(entry->constant = pattern_constant(p->ctx, entry->a))) return NULL;
+                if (literal_kind(entry->a)) entry->constant = spy_retain(key->constant);
             }
             if (!expect(p, ':', "invalid syntax") || !(entry->b = pattern(p))) return NULL;
             *tail = entry; tail = &entry->next;
@@ -9491,10 +9504,10 @@ static Node *expression_statement(Parser *p, Node *n) {
     }
     if (op == ':') {
         /* An unparenthesized tuple's error is at its first item (invalid_ann_assign_target). */
-        Node *target = n->a, *place = target->kind == N_TUPLE && !single_group(p, start, p->pos) ? target->args : target;
-        /* Where its error is, before the probe below completes nodes that free the tuple's items. */
-        size_t place_line = place->line;
-        const char *place_start = place->start, *place_end = place->end;
+        Node *target = n->a;
+        int head = target->kind == N_TUPLE && !single_group(p, start, p->pos) && target->items;
+        size_t place_line = head ? target->items->head_line : target->line;
+        const char *place_start = head ? target->items->head_start : target->start, *place_end = head ? target->items->head_end : target->end;
         /* invalid_assignment's annotation errors need an expression after the ':'. */
         int invalid = target->kind != N_NAME && target->kind != N_ATTR && target->kind != N_INDEX;
         if (invalid && target->kind != N_STAR && !probe_expression(p, p->pos + 1, 0)) return syntax(p, "invalid syntax");
@@ -9795,6 +9808,7 @@ static int items_begin(Parser *p, Node *n) {
     Items *d = allocate(p->ctx, sizeof(*d));
     if (!d || (list && !(d->parts = allocate(p->ctx, sizeof(Part))))) { mem_free(d); return -1; }
     n->items = d;
+    if (n->args) d->head_line = n->args->line, d->head_start = n->args->start, d->head_end = n->args->end;
     d->link = &n->args; d->star = UINT32_MAX; d->parts_ok = list; d->recorded = d->emitted = 1; d->parts_len = d->parts_cap = 1;
     if (list) d->parts->recorded = 1;
     d->first = n->args && (n->args->flags & F_EVENTS) ? n->args->events_at : 0;
@@ -9917,7 +9931,7 @@ static int parse_children(Parser *p, Node *n) {
     if (n->kind != N_BINARY || n->b) {
         if (expression_kind(n->kind)) operand_shapes(p->ctx, n);
         summarize(n);
-    }
+    } else if (stand_parsed(p, n)) return -1;
     p->completed = n;
     return 0;
 }
@@ -20185,7 +20199,7 @@ static void assignment_fused(SPYContext *, Program *, Node *, size_t);
  * steps are not a target's or on an error. With check, only whether
  * they are. */
 /* Whether t is an empty target list, which deletes in no steps. */
-static int empty_target(Node *t) { return (t->kind == N_TUPLE || t->kind == N_LIST) && !t->args; }
+static int empty_target(Node *t) { return (t->kind == N_TUPLE || t->kind == N_LIST) && !t->args && (!t->items || !t->items->count); }
 /* Part n of target t, as t's steps are now. */
 static Part part_of(Node *n, size_t item_line, int starred) {
     return (Part){(unsigned char)n->kind, (unsigned char)starred, !!(n->flags & F_EMITTED), n->stores_fused,
