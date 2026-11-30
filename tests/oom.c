@@ -3705,6 +3705,14 @@ static const char *const programs[] = {
     "    def __mro_entries__(self, bases): return (object,)\n"
     "class C(E(), metaclass=M): pass\n"
     "print(C.__orig_bases__ is not None, __build_class__(lambda: None, 'K', E(), metaclass=M).__name__)\n",
+    /* A set built of keys whose __hash__ is a descriptor with a Python __get__ (consumer_hashed) */
+    "class G:\n"
+    "    def __get__(self, obj, owner):\n"
+    "        for _ in (): pass\n"
+    "        return lambda: 1\n"
+    "class A:\n"
+    "    __hash__ = G()\n"
+    "print(len(set([A(), A()])), len(dict.fromkeys([A()])))\n",
 };
 
 static char *read_file(const char *path) {

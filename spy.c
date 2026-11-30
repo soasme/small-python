@@ -8058,7 +8058,8 @@ static int annotated(Parser *p, Node *n) {
     SPYContext *c = p->ctx;
     Node *entry = annotation_entry(p, n->a->name.text, n->b, p->annotation_index, p->conditional ? F_CONDITIONAL : 0);
     Scope *body = entry ? parse_scope(p) : NULL, *annotate = body ? annotation_scope(c, body, entry->line) : NULL;
-    if (!annotate || (!annotate->flat && !annotate_begin(c, annotate, entry->line, 0))) return -1;
+    /* Out of memory, a program begun has no steps. */
+    if (!annotate || (!annotate->flat && !annotate_begin(c, annotate, entry->line, 0)) || c->error_type[0]) return -1;
     annotate_entry(p, annotate->flat, 0, entry);
     free_parsed(p, entry);
     n->op = p->annotation_index++;
@@ -31693,11 +31694,12 @@ static int next_calls(SPYContext *c, SPYValue *v) {
                                            function == c->types[SPY_PROPERTY] || (bound_steps(function) && bound_next(c, v, function)) ||
                                            (function->type == SPY_CLASS && class_converts(c, function)))));
 }
+static SPYValue *hash_entry(SPYContext *, SPYValue *);
 /* Whether a set takes item on the machine (KEY_HASH): its __hash__ is
- * Python, or it is a tuple whose items' __hash__ or __eq__ may be
+ * Python, or a descriptor with a Python __get__ (hash_entry), or it is a tuple whose items' __hash__ or __eq__ may be
  * (key_reaches). */
 static ALWAYS_INLINE int hashed_item(SPYContext *c, SPYValue *item) {
-    return item->type == SPY_TUPLE ? key_reaches(c, item) : item->type == SPY_FROZENDICT ? hash_calls(c, item) : hash_function(c, item) != NULL;
+    return item->type == SPY_TUPLE ? key_reaches(c, item) : item->type == SPY_FROZENDICT ? hash_calls(c, item) : hash_entry(c, item) != NULL;
 }
 /* Whether a dict takes pair on the machine: a list or tuple of a
  * hashed_item key and a value. */
@@ -33221,6 +33223,8 @@ static SPYValue *truth_function(SPYContext *, SPYValue *, int *);
 static SPYValue *truth_absent(SPYContext *, SPYValue *);
 static int special_function(SPYContext *, SPYValue *);
 static int truth_of(SPYValue *);
+static SPYValue *hash_absent(SPYContext *, SPYValue *);
+static SPYValue *consumer_hashed(SPYContext *, Machine *, SPYValue *, SPYValue *);
 static NO_INLINE SPYValue *key_call(SPYContext *c, Machine *m, Frame *f, SPYValue **env) {
     Block *top = &m->blocks[m->block_len - 1];
     Consumer *s = top->consumer;
@@ -33260,7 +33264,7 @@ static NO_INLINE SPYValue *key_call(SPYContext *c, Machine *m, Frame *f, SPYValu
     }
     /* A set method's decided consumer ends (set_items). */
     if (s->keyed == KEY_DONE) { s->keyed = 0; consumer_took(c, m, f, NULL); return NULL; }
-    if (s->keyed == KEY_HASH && (hash_walked(s->item) ? !hash_calls(c, s->item) : !hash_function(c, s->item))) {
+    if (s->keyed == KEY_HASH && (hash_walked(s->item) ? !hash_calls(c, s->item) : !hash_entry(c, s->item))) {
         /* A tuple, or a set method's item, hashed in C is looked up on the
          * machine (consumer_lookup). */
         int64_t hash;
@@ -33279,6 +33283,14 @@ static NO_INLINE SPYValue *key_call(SPYContext *c, Machine *m, Frame *f, SPYValu
         SPYValue *function = walk_push(c, m, s->item) ? NULL : tuple_next(c, m, env, &hash);
         if (!function) hash_failed(c, s->result, s->item);
         return function;
+    }
+    if (s->keyed == KEY_HASH && !hash_function(c, s->item)) {
+        /* A __hash__ descriptor's Python __get__ reads it, what it gives
+         * called after, returning into key_took (consumer_hashed). */
+        SPYValue *absent = hash_absent(c, s->item);
+        if (!absent) return NULL;
+        special_callk(c, m, hash_entry(c, s->item), s->item, 0, NULL, absent, consumer_hashed, NULL);
+        return c->k_fn ? c->unbound : NULL;
     }
     if (s->keyed == KEY_HASH) {
         SPYValue *function = hash_function(c, s->item);
@@ -33827,6 +33839,12 @@ static NO_INLINE int key_took(SPYContext *c, Machine *m, SPYValue *key) {
         s->best = item; s->result = key;
     } else { spy_release(item); spy_release(key); }
     return c->error_type[0] ? -1 : 0;
+}
+/* What a set's item's __hash__ that its descriptor gave returned (key_call): the consumer takes it. */
+static SPYValue *consumer_hashed(SPYContext *c, Machine *m, SPYValue *ctx, SPYValue *result) {
+    (void)ctx;
+    key_took(c, m, result);
+    return NULL;
 }
 /* The function on the machine that calling v calls with v's self first:
  * a bound method's, or a Python __call__ of an instance's class or a
@@ -37408,17 +37426,23 @@ static SPYValue *hash_entry(SPYContext *c, SPYValue *key) {
     if (machine_function(c, function)) return function;
     return (function->type == SPY_INSTANCE || function->type == SPY_PROPERTY) && descriptor_getter(c, function) ? function : NULL;
 }
+/* The TypeError's arguments when key's __hash__ descriptor's read raises
+ * AttributeError, as slot_tp_hash's; NULL on an error. */
+static SPYValue *hash_absent(SPYContext *c, SPYValue *key) {
+    char message[256];
+    snprintf(message, sizeof(message), "unhashable type: '%s'", class_tname(value_class(c, key)));
+    SPYValue *text = spy_string(c, message, strlen(message)), *absent = text ? tuple_of(c, 1, &text) : NULL;
+    spy_release(text);
+    return absent;
+}
 /* The read of key's __hash__ descriptor d (hash_entry) to enter on m
  * for a step's hash, owned, with *env: the call of what it gives follows
  * (descripted), and its AttributeError makes key unhashable, as
  * slot_tp_hash does; else NULL. */
 static SPYValue *special_env(SPYContext *, Machine *, SPYValue *, SPYValue *, SPYValue *, SPYValue *, SPYValue **);
 static NO_INLINE SPYValue *hash_read(SPYContext *c, Machine *m, SPYValue *key, SPYValue *d, SPYValue **env) {
-    char message[256];
-    snprintf(message, sizeof(message), "unhashable type: '%s'", class_tname(value_class(c, key)));
-    SPYValue *text = spy_string(c, message, strlen(message)), *absent = text ? tuple_of(c, 1, &text) : NULL;
-    SPYValue *function = absent ? special_env(c, m, d, key, NULL, absent, env) : NULL;
-    spy_release(text); spy_release(absent);
+    SPYValue *absent = hash_absent(c, key), *function = absent ? special_env(c, m, d, key, NULL, absent, env) : NULL;
+    spy_release(absent);
     return function;
 }
 /* What key's Python __hash__ (hash_function) is called with: key, or the

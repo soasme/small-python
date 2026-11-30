@@ -883,7 +883,7 @@ Unreleased (0.10.0):
 - a duplicate type parameter is reported over the whole repeated parameter, its star, bound and default included
 - `(a, b for x in y)`, a dictionary display's `for` and a set display's key are "invalid syntax" as in CPython; `[a, b, for x in y]` and other unparenthesized comprehension targets report the parenthesis hint only after a for clause that parses
 - running out of memory while a yield from's delegate closes or throws, while a finalizer's error is
-  reported, or while __build_class__ resolves bases, raises MemoryError instead of crashing
+  reported, while __build_class__ resolves bases or while an annotation compiles, raises MemoryError instead of crashing
 - a module's, class's or function's __annotate__ begins at its first statement, first decorator or def line
   (co_firstlineno and its NotImplementedError), as in CPython
 - a generic class's __type_params__ is its namespace's .type_params, else its type parameters, not the
