@@ -7692,8 +7692,8 @@ static int header_emit(Parser *p, EmitMark *from) {
 }
 static int class_header(Parser *, Node *, EmitMark);
 static int class_arguments(Parser *, Node *);
-static int generic_header(Parser *, Node *, EmitMark *);
-static int generic_header_end(Parser *, Node *, Program *, EmitMark);
+static int generic_header(Parser *, Node *);
+static int generic_header_end(Parser *, Node *, Program *);
 static int with_item(Parser *, Node *, EmitMark, int, uint32_t *);
 enum { TARGET_STORE, TARGET_DELETE, TARGET_CHECK };
 static size_t target_steps(SPYContext *, Program *, Node *, size_t, Node *, int, int);
@@ -8892,12 +8892,11 @@ static Node *statement_body(Parser *p, int emits) {
         if (take(p, '(')) {
             /* A generic class's bases and keywords stream into its type
              * parameters' frame's program (generic_header). */
-            EmitMark header = {0};
             int generic = n->params && !at(p, ')'), emitted = n->flags & F_HEADER;
-            if (generic && generic_header(p, n, &header)) return NULL;
+            if (generic && generic_header(p, n)) return NULL;
             if (!at(p, ')') && class_arguments(p, n)) return NULL;
             if (call_arguments(p, n)) return NULL;
-            if (generic && generic_header_end(p, n, emitting, header)) return NULL;
+            if (generic && generic_header_end(p, n, emitting)) return NULL;
             /* Its decorators and __build_class__ stand, whether or not its bases streamed. */
             if (generic) n->flags |= emitted;
         }
@@ -19607,29 +19606,25 @@ static int class_header(Parser *p, Node *n, EmitMark from) {
 /* Generic class n's bases and keywords to follow: its type parameters'
  * scope's program (header_step), parsed apart (apart_begin) until they
  * end, its first steps emitted, n marked as streaming them
- * (call_arguments); from is where they begin. -1 on an error. */
-static int generic_header(Parser *p, Node *n, EmitMark *from) {
+ * (call_arguments). -1 on an error. */
+static int generic_header(Parser *p, Node *n) {
     Program *emitting;
     apart_begin(p, &emitting, NULL);
     if (!p->emitting || emit(p->ctx, p->emitting, BC_CLASS, n, 18) == SIZE_MAX || emit(p->ctx, p->emitting, BC_CLASS, n, 21) == SIZE_MAX) return -1;
     n->flags |= F_HEADER;
-    *from = emit_mark(p);
     return 0;
 }
-/* Its bases and keywords parsed: when they streamed, their program, its
- * steps making their pair emitted, its type parameters' scope's, which
- * the class statement ends; else undone, to compile from their nodes.
- * Then emitting again. -1 on an error. */
-static int generic_header_end(Parser *p, Node *n, Program *emitting, EmitMark from) {
+/* Its bases and keywords parsed, streamed into their program: its steps
+ * making their pair emitted, its type parameters' scope's, which the
+ * class statement ends. Then emitting again. -1 on an error. */
+static int generic_header_end(Parser *p, Node *n, Program *emitting) {
     SPYContext *c = p->ctx;
     Program *header = p->emitting;
-    int streamed = (n->flags & F_HEADER) != 0;
     n->flags &= ~F_HEADER;
     apart_detach(p, header);
-    if (streamed) emit(c, header, BC_CLASS, n, 19);
-    else emit_back(p, from);
+    emit(c, header, BC_CLASS, n, 19);
     p->emitting = emitting;
-    if (streamed && !c->error_type[0] && body_scope(c, n->params)) { n->params->scope->flat = header; return 0; }
+    if (!c->error_type[0] && body_scope(c, n->params)) { n->params->scope->flat = header; return 0; }
     free_program(header);
     return c->error_type[0] ? -1 : 0;
 }
