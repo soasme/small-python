@@ -14878,6 +14878,19 @@ static SPYValue *class_namespace(SPYContext *, SPYValue *);
 static SPYValue *slot_new(SPYContext *, SPYValue *);
 static SPYValue *native_slot_new(SPYContext *, SPYValue *);
 static int static_type(SPYContext *, SPYValue *);
+/* type's getter for name of class v, a heap type, that reads v's own
+ * namespace whatever its metaclass defines; NULL with no error for a field
+ * the full attribute lookup answers alike. */
+static SPYValue *descriptor_get(SPYContext *, SPYValue *, SPYValue *, SPYValue *);
+static SPYValue *type_getter(SPYContext *c, SPYValue *v, const char *name) {
+    if (!strcmp(name, "__text_signature__")) return class_signature(c, v);
+    int doc = !strcmp(name, "__doc__"), params = !strcmp(name, "__type_params__");
+    if (!doc && !params && strcmp(name, "__module__") && strcmp(name, "__abstractmethods__")) return NULL;
+    SPYValue *own = name_local(v, name);
+    if (own) return doc ? descriptor_get(c, own, NULL, v) : spy_retain(own);
+    if (doc) return spy_none(c);
+    return params ? value_new(c, SPY_TUPLE) : spy_error(c, "AttributeError", name);
+}
 static SPYValue *member_get(SPYContext *c, SPYValue *d, SPYValue *object) {
     if (!member_applies(c, d, object)) return NULL;
     const char *name = d->as.member.name->as.string.data;
@@ -14887,7 +14900,8 @@ static SPYValue *member_get(SPYContext *c, SPYValue *d, SPYValue *object) {
         if (!strcmp(name, "__class__")) return spy_retain(value_class(c, object));
         SPYValue *base = object->type == SPY_INSTANCE ? object->as.map.base : object;
         if (!base) return missing_attribute(c, object, name);
-        return attribute_value(c, base, name);
+        SPYValue *field = object->type == SPY_CLASS && !static_type(c, object) ? type_getter(c, object, name) : NULL;
+        return field || c->error_type[0] ? field : attribute_value(c, base, name);
     }
     if ((d->as.member.flags & DESC_GENERIC) || own) {
         /* subtype_getweakref: None while no weak reference is listed. */
