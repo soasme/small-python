@@ -3069,10 +3069,10 @@ static void map_unindex(SPYValue *map) {
 }
 /* The number of entries in items, holes included. */
 static size_t map_used(SPYValue *map) { return map->as.map.len + map->as.map.holes; }
-static void map_compact(SPYValue *map) {
+static NO_INLINE void map_compact(SPYValue *map) {
     Entry *items = map->as.map.items;
-    size_t to = 0;
-    for (size_t i = 0; i < map_used(map); i++) if (items[i].key) items[to++] = items[i];
+    size_t to = 0, used = map_used(map);
+    for (size_t i = 0; i < used; i++) if (items[i].key) items[to++] = items[i];
     map->as.map.holes = 0;
     map_unindex(map);
 }
@@ -23403,7 +23403,7 @@ static SPYValue *tuple_of(SPYContext *, size_t, SPYValue *const *);
 /* The state of a further continuation, of the n values items, which it
  * takes, then continuation k with ctx, which it takes, c->unbound for
  * none: k held by a native value, as a function of another type. */
-static SPYValue *k_state(SPYContext *c, size_t n, SPYValue **items, Continuation k, SPYValue *ctx) {
+static NO_INLINE SPYValue *k_state(SPYContext *c, size_t n, SPYValue **items, Continuation k, SPYValue *ctx) {
     SPYValue *held = value_new(c, SPY_NATIVE), *state = NULL;
     if (held) held->as.native.call = (SPYNative)(void (*)(void))k;
     items[n] = held; items[n + 1] = ctx ? ctx : spy_retain(c->unbound);
@@ -27680,7 +27680,7 @@ static ErrorState take_error(SPYContext *c) {
     spy_release(object);
     return state;
 }
-static void restore_error(SPYContext *c, ErrorState *state) {
+static NO_INLINE void restore_error(SPYContext *c, ErrorState *state) {
     spy_clear_error(c);
     memcpy(c->error_type, state->type, sizeof(c->error_type));
     memcpy(c->error_message, state->message, sizeof(c->error_message));
