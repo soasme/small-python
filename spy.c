@@ -3285,7 +3285,7 @@ static ALWAYS_INLINE Name operand_name(NameOperand *n) {
     return (Name){n->text, n->len, n->hash};
 }
 /* The entry stored under name in env's own entries. */
-static int key_names(SPYValue *env, SPYValue *key, Name name) {
+static NO_INLINE int key_names(SPYValue *env, SPYValue *key, Name name) {
     if (key->type != SPY_STRING && !(key = builtin_value(env->ctx, key, SPY_STRING))) return 0;
     return key->as.string.len == name.len && !memcmp(key->as.string.data, name.text, name.len);
 }
@@ -4104,7 +4104,7 @@ static unsigned utf8_decode(const char *text, size_t len, size_t *width) {
     return code;
 }
 typedef struct { SPYContext *ctx; uint32_t *items; size_t len, cap; } Units;
-static int units_push(Units *u, uint32_t code) {
+static NO_INLINE int units_push(Units *u, uint32_t code) {
     if (grow(u->ctx, (void **)&u->items, &u->cap, u->len + 1, sizeof(*u->items))) return -1;
     u->items[u->len++] = code;
     return 0;
@@ -4446,7 +4446,7 @@ static NO_INLINE int special_text(Buffer *b, SPYValue *v, int repr) {
 /* As PyObject_Repr and PyObject_Str, bound by the native stack. */
 static int generator_names(SPYContext *, SPYValue *);
 static SPYValue *frame_attribute(SPYContext *, SPYValue *, const char *);
-static int format_value(Buffer *b, SPYValue *v, int repr) {
+static NO_INLINE int format_value(Buffer *b, SPYValue *v, int repr) {
     if (deeper(b->ctx, repr ? " while getting the repr of an object" : " while getting the str of an object")) return -1;
     int status = format_object(b, v, repr);
     b->ctx->depth--; return status;
@@ -5946,7 +5946,7 @@ static int rules_default(ParamRules *r) {
 }
 /* kind 0: param_no_default, 1: param_with_default, 2: param_maybe_default,
  * 3: param_no_default_star_annotation. */
-static int rules_item(ParamRules *r, int kind) {
+static NO_INLINE int rules_item(ParamRules *r, int kind) {
     Parser *p = r->p;
     size_t start = p->pos;
     int status = rules_param(r, kind == 3);
@@ -6133,7 +6133,7 @@ static size_t utf8_encode(char *text, unsigned code) {
     text[0] = (char)(0xf0 | (code >> 18)); text[1] = (char)(0x80 | ((code >> 12) & 63));
     text[2] = (char)(0x80 | ((code >> 6) & 63)); text[3] = (char)(0x80 | (code & 63)); return 4;
 }
-static int append_codepoint(Buffer *b, unsigned code) {
+static NO_INLINE int append_codepoint(Buffer *b, unsigned code) {
     char text[4];
     return append(b, text, utf8_encode(text, code));
 }
@@ -8160,7 +8160,7 @@ enum { PT_WILDCARD, PT_CAPTURE, PT_VALUE, PT_LITERAL, PT_SEQUENCE, PT_STAR, PT_M
 enum { P_BEGIN, P_COPY, P_BIND, P_STORE, P_SEQUENCE, P_MAPPING, P_LEN, P_LENGTH, P_IS, P_UNPACK, P_CLASS,
        P_INSTANCE, P_MATCH_ARGS, P_ATTRIBUTE, P_REVERSE, P_DROP, P_GET, P_LOOKUP, P_REST };
 static Node *pattern(Parser *);
-static Node *pattern_node(Parser *p, int kind) {
+static NO_INLINE Node *pattern_node(Parser *p, int kind) {
     Node *n = node(p, N_PATTERN);
     if (n) n->op = kind;
     return n;
@@ -19040,7 +19040,7 @@ static int expression_kind(int kind) {
            kind == N_JOINED || kind == N_FORMAT || kind == N_ELLIPSIS || kind == N_AWAIT || kind == N_TEMPLATE ||
            kind == N_INTERPOLATION;
 }
-static int expands(Node *n, int calls) {
+static NO_INLINE int expands(Node *n, int calls) {
     if (!n) return 0;
     if (!(n->expands_known >> calls & 1)) {
         n->expands_value |= (unsigned char)(expanding(n, calls) << calls);
@@ -26128,7 +26128,7 @@ static SPYValue *slot_new(SPYContext *c, SPYValue *cls) {
     return native ? native : class_lookup(cls, "__new__");
 }
 /* That builtin new, or NULL when a Python __new__ decides the slot. */
-static SPYValue *native_slot_new(SPYContext *c, SPYValue *cls) {
+static NO_INLINE SPYValue *native_slot_new(SPYContext *c, SPYValue *cls) {
     SPYValue *mro = cls->as.map.mro;
     Name key = name_of("__new__");
     for (size_t i = 0; mro && i < mro->as.seq.len; i++) {
@@ -40589,7 +40589,7 @@ static SPYValue *item_function(SPYContext *c, SPYValue *object, const char *name
 /* What reads descriptor d, a function on the machine, borrowed: the
  * Python __get__ of an instance's class, or a property's getter; else
  * NULL. */
-static SPYValue *descriptor_getter(SPYContext *c, SPYValue *d) {
+static NO_INLINE SPYValue *descriptor_getter(SPYContext *c, SPYValue *d) {
     SPYValue *get = !d ? NULL : d->type == SPY_PROPERTY ? d->as.property.get :
                     d->type == SPY_INSTANCE ? class_lookup(d->as.map.parent, "__get__") : NULL;
     return get && (machine_function(c, get) || (d->type == SPY_PROPERTY && property_enters(c, d))) ? get : NULL;
