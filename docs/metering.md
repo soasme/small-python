@@ -538,15 +538,16 @@ assignment, target list, deletion or f-string field that meets a special
 method to that construct's own steps, so those methods are among the
 calls above.
 
-A call that native code makes runs in an activation of its own: another
-special method (an unpacking's
-`__iter__`, a property of a class with `__getattr__`), and a strict
-`zip` or `map` or one taking from another iterator beside it, the
-comparisons of the items an `in` searches, a host function's `spy_call`
-(its `spy_callk` call runs on the machine and pauses),
-the metaclass call that makes a class, an import, `exec` and `eval`, an
-attribute getter a match pattern's dotted value reads, and a globals
-mapping's `__getitem__` that a store target's name reads. The engine counts
+A call that native code makes runs in an activation of its own: a host
+function's `spy_call` and the host's other entry points, such as
+`spy_repr` or `spy_get_attr`, that reach Python methods (a host
+function's `spy_callk` call runs on the machine and pauses). So do, as
+gaps the machine does not yet take, the Python `__hash__` and `__eq__`
+that a dict view's `&`, `|`, `-` and `^` call, the function a `__slots__`
+member named `__hash__` holds when `hash()` calls it, the `__buffer__`
+of an object passed as `bytes.split`'s `sep` keyword or to an explicit
+`memoryview.__setitem__` call, and the `__len__` of a list subclass that
+`list()` asks for a length hint. The engine counts
 the activations and pauses only in the outermost one, so a pause due
 inside native code waits until that code returns.
 
