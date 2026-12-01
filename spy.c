@@ -39689,7 +39689,7 @@ static NO_INLINE SPYValue *operator_call(SPYContext *c, Machine *m, Instruction 
     }
 found:
     /* A builtin's operator (builtin_operator) goes with the phase. */
-    if (!function || (!machine_function(c, function) && !descriptor_getter(c, function)) ||
+    if (!function || (!machine_function(c, function) && !descriptor_getter(c, function) && !member_function(c, function, self)) ||
         operator_push(c, m, x, y, ins->line ? phase : phase | op << 2) || (negated && machine_push(c, m, spy_retain(c->negating)))) return NULL;
     int maybe = kind == OPERATE_BINARY || kind == OPERATE_COMPARE || (kind == OPERATE_INPLACE && function != class_lookup(value_class(c, x), o->inplace));
     if ((function = special_env(c, m, function, self, kind == OPERATE_UNARY ? NULL : other, maybe ? c->not_implemented : NULL, env))) return function;
@@ -40661,6 +40661,8 @@ static NO_INLINE SPYValue *descriptor_getter(SPYContext *c, SPYValue *d) {
 /* The read of descriptor d, which descriptor_getter reads, on self, as m's
  * call (callk), then k with ctx and what it gave. */
 static SPYValue *descriptor_readk(SPYContext *c, Machine *m, SPYValue *d, SPYValue *self, Continuation k, SPYValue *ctx) {
+    /* A __slots__ member's value is read here (member_function). */
+    if (d->type == SPY_MEMBER_DESCRIPTOR) return k(c, m, ctx, spy_retain(member_function(c, d, self)));
     SPYValue *get = descriptor_getter(c, d);
     if (d->type == SPY_PROPERTY) return callk(c, m, get, 1, (SPYValue *[]){spy_retain(self)}, k, ctx);
     return callk(c, m, get, 3, (SPYValue *[]){spy_retain(d), spy_retain(self), spy_retain(value_class(c, self))}, k, ctx);
@@ -40670,7 +40672,7 @@ static SPYValue *descriptor_readk(SPYContext *c, Machine *m, SPYValue *d, SPYVal
 static SPYValue *item_special(SPYContext *c, SPYValue *object, const char *name) {
     SPYValue *function = (object->type != SPY_INSTANCE && !metaclassed(object)) || builtin_base(c, object, name, NULL) ?
                          NULL : class_lookup(value_class(c, object), name);
-    return function && (machine_function(c, function) || descriptor_getter(c, function)) ? function : NULL;
+    return function && (machine_function(c, function) || descriptor_getter(c, function) || member_function(c, function, object)) ? function : NULL;
 }
 /* The Python __index__ of instance v, borrowed; else NULL. An int's
  * subclass is its int (PyNumber_Index). */
@@ -40723,7 +40725,7 @@ static SPYValue *rich_entry(SPYContext *c, SPYValue *self, int rich, int *negate
  * first (special_env). */
 static SPYValue *rich_special(SPYContext *c, SPYValue *self, int rich, int *negated) {
     SPYValue *function = rich_lookup(c, self, rich, negated);
-    return function && (machine_function(c, function) || descriptor_getter(c, function)) ? function : NULL;
+    return function && (machine_function(c, function) || descriptor_getter(c, function) || member_function(c, function, self)) ? function : NULL;
 }
 /* Whether instance or class self's comparison method rich is object's,
  * which declines a comparison with another object: no class overrides it,
