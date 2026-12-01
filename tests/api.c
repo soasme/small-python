@@ -396,7 +396,12 @@ static void host_protocols(void) {
                "class A:\n    def __getattribute__(self, n): return n * 2\n"
                "class M(type):\n    def __repr__(cls): return 'm'\n"
                "class K(metaclass=M): pass\n"
-               "class Q:\n    @property\n    def __repr__(self): raise AttributeError\n");
+               "class Q:\n    @property\n    def __repr__(self): raise AttributeError\n"
+               "class Fallback:\n    def __getattr__(self, n): return n + '!'\n"
+               "class Items(type):\n    def __getitem__(cls, k): return k * 3\n"
+               "class Indexed(metaclass=Items): pass\n"
+               "class Failing(type):\n    @property\n    def __getitem__(cls): raise LookupError('lookup')\n"
+               "class Broken(metaclass=Failing): pass\n");
     SPYValue *getitem = spy_eval(c, "list.__class_getitem__", "host.py"), *integer_class = spy_eval(c, "int", "host.py");
     assert(text_is(c, spy_repr(c, spy_call(c, getitem, 1, &integer_class)), "list[int]"));
     SPYValue *or = spy_eval(c, "type.__or__", "host.py"), *text_class = spy_eval(c, "str", "host.py");
@@ -415,6 +420,17 @@ static void host_protocols(void) {
     assert(!spy_set_attr(c, p, "p", seven) && integer(c, spy_get_attr(c, p, "seen")) == 7);
     SPYValue *a = spy_eval(c, "A()", "host.py");
     assert(text_is(c, spy_get_attr(c, a, "ab"), "abab"));
+    SPYValue *fallback = spy_eval(c, "Fallback()", "host.py");
+    assert(text_is(c, spy_get_attr(c, fallback, "x"), "x!"));
+    SPYValue *subscripted[] = {spy_eval(c, "Indexed", "host.py"), spy_eval(c, "type", "host.py"), spy_eval(c, "P", "host.py"), spy_eval(c, "Broken", "host.py")};
+    assert(integer(c, spy_get_item(c, subscripted[0], one)) == 3);
+    assert(text_is(c, spy_repr(c, spy_get_item(c, subscripted[1], integer_class)), "type[int]"));
+    assert(!spy_get_item(c, subscripted[2], one) && !strcmp(spy_error_message(c), "type 'P' is not subscriptable"));
+    spy_clear_error(c);
+    assert(!spy_get_item(c, subscripted[3], one) && !strcmp(spy_error_type(c), "LookupError"));
+    spy_clear_error(c);
+    for (int i = 0; i < 4; i++) spy_release(subscripted[i]);
+    spy_release(fallback);
     SPYValue *format = spy_eval(c, "format", "host.py"), *args[] = {spy_eval(c, "F()", "host.py"), spy_string(c, "x", 1)};
     assert(text_is(c, spy_call(c, format, 2, args), "fx"));
     SPYValue *max = spy_eval(c, "max", "host.py"), *sets[] = {spy_eval(c, "{1: 2}.keys()", "host.py"), spy_eval(c, "{1, 2}", "host.py")};

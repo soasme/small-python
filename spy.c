@@ -36597,6 +36597,12 @@ static NO_INLINE SPYValue *stack_keyword_call(SPYContext *c, Machine *m, Instruc
     size_t kwc = names ? names->as.seq.len : 0, positional = argc - kwc;
     relocate(c, ins->line);
     for (size_t i = 0; i < kwc; i++) kw[i] = (Entry){names->as.seq.items[i], argv[positional + i], names->as.seq.items[i]->as.string.hash};
+    if (positional == 1 && kwc == 1 && (is_builtin(callee, B_MIN) || is_builtin(callee, B_MAX)) && !strcmp(names->as.seq.items[0]->as.string.data, "default") &&
+        (argv[0]->type == SPY_LIST || argv[0]->type == SPY_TUPLE) && argv[0]->as.seq.len) {
+        /* min() or max() of a list or tuple with items needs no default (fold_begin). */
+        spy_release(machine_pop(m));
+        return fold_begin(c, m, 1, env);
+    }
     for (SPYValue *wrapped; (wrapped = static_called(c, callee));) {
         /* A staticmethod calls its function, which takes its place. */
         argv[-1] = spy_retain(wrapped);
@@ -36947,11 +36953,6 @@ static int step_operation(Instruction *ins, int *op) {
     if (ins->op == BC_UNARY) { *op = ins->arg; return OPERATE_UNARY; }
     if (ins->op == BC_INPLACE) { *op = ins->arg; return OPERATE_INPLACE; }
     if (ins->op == BC_COMPARE) { *op = (int)ins->other; return OPERATE_COMPARE; }
-    if (ins->op == BC_OPERATE || ins->op == BC_STACKED || ins->op == BC_TEST || ins->op == BC_STACKED_TEST) {
-        int operation = ins->arg >> 8;
-        *op = operation >> 2;
-        return (operation & 3) == FUSED_INDEX ? OPERATE_INDEX : (operation & 3) == FUSED_COMPARE ? OPERATE_COMPARE : OPERATE_BINARY;
-    }
     return OPERATE_INDEX; /* BC_INDEX */
 }
 /* Whether item is x or its comparison with x calls a Python __eq__
