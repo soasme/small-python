@@ -2515,6 +2515,12 @@ static int is_dict(SPYValue *v) { return v->type == SPY_DICT || v->type == SPY_F
 static ALWAYS_INLINE int walk_operand(SPYValue *v) { return set_like(v) || is_dict(v); }
 /* Whether v is a list, tuple, dict, frozendict, set or frozenset, whose
  * repr may be a job (repr_items). */
+/* Whether v is a dict view, slice, Interpolation or FrameLocalsProxy,
+ * whose repr shows its parts' (repr_parts). */
+static ALWAYS_INLINE int repr_wrapper(SPYValue *v) {
+    return UINT64_C(1) << v->type & (UINT64_C(1) << SPY_DICT_KEYS | UINT64_C(1) << SPY_DICT_VALUES | UINT64_C(1) << SPY_DICT_ITEMS |
+                                     UINT64_C(1) << SPY_SLICE | UINT64_C(1) << SPY_INTERPOLATION | UINT64_C(1) << SPY_FRAME_LOCALS) ? 1 : 0;
+}
 static ALWAYS_INLINE int repr_container(SPYValue *v) {
     return UINT64_C(1) << v->type & (UINT64_C(1) << SPY_LIST | UINT64_C(1) << SPY_TUPLE | UINT64_C(1) << SPY_DICT |
                                      UINT64_C(1) << SPY_FROZENDICT | UINT64_C(1) << SPY_SET | UINT64_C(1) << SPY_FROZENSET) ? 1 : 0;
@@ -29396,7 +29402,7 @@ static int print_instances(SPYContext *, SPYValue *, size_t, SPYValue *const *, 
 static SPYValue *entries_file(const Entry *, size_t);
 static int print_call_step(SPYContext *, Machine *, size_t, size_t, SPYValue *, SPYValue **, SPYValue **);
 static ALWAYS_INLINE int repr_job(SPYContext *c, SPYValue *callee, SPYValue *v) {
-    return (repr_container(v) || repr_base(c, v) || UNLIKELY(v->type == SPY_FRAME_LOCALS)) && repr_items(c, callee, v);
+    return (repr_container(v) || repr_base(c, v) || repr_wrapper(v)) && repr_items(c, callee, v);
 }
 static SPYValue *repr_call(SPYContext *, Machine *, SPYValue **);
 static SPYValue *ascii_call(SPYContext *, Machine *, SPYValue **);
@@ -53161,18 +53167,31 @@ static int repr_reaches(SPYContext *, SPYValue *, int *);
 static int repr_item_reaches(SPYContext *c, SPYValue *item, int *budget) {
     int bound;
     return repr_method(c, item, &bound) || repr_descriptor(c, item) ||
-           ((repr_container(item) || repr_base(c, item) || item->type == SPY_FRAME_LOCALS) && repr_reaches(c, item, budget));
+           ((repr_container(item) || repr_base(c, item) || repr_wrapper(item)) && repr_reaches(c, item, budget));
+}
+/* The parts whose reprs show in wrapper v's (repr_wrapper), a new list:
+ * a view's items, a slice's or Interpolation's fields; a FrameLocalsProxy's
+ * snapshot dict. NULL on an error. */
+static SPYValue *repr_parts(SPYContext *c, SPYValue *v) {
+    if (v->type == SPY_FRAME_LOCALS) return frame_contents(c, v->as.bound.self, FRAME_DICT);
+    if (is_view(v)) return view_list(c, v);
+    SPYValue *fields[] = {v->as.slice.start, v->as.slice.stop, v->as.slice.step}, *list = spy_list(c);
+    SPYValue *parts[] = {v->as.interpolation.value, v->as.interpolation.expression, v->as.interpolation.conversion, v->as.interpolation.format_spec};
+    int slice = v->type == SPY_SLICE;
+    for (size_t i = 0; list && i < (slice ? 3u : 4u); i++)
+        if (sequence_append(c, list, slice ? fields[i] : parts[i])) { spy_release(list); list = NULL; }
+    return list;
 }
 /* Whether container v, not in the repr stack, holds an item, a dict's
  * key or value, with such a method or such a container, among the
- * containers left in *budget; a FrameLocalsProxy, its snapshot's, so too
- * when it cannot be taken, which the job then reports. */
+ * containers left in *budget; a wrapper, its parts' (repr_parts), so too
+ * when they cannot be taken, which the job then reports. */
 static int repr_reaches(SPYContext *c, SPYValue *v, int *budget) {
     if (*budget <= 0) return 0;
     --*budget;
     for (size_t i = 0; i < c->repr_len; i++) if (c->repr_stack[i] == repr_key(v)) return 0;
-    if (UNLIKELY(v->type == SPY_FRAME_LOCALS)) {
-        SPYValue *copy = frame_contents(c, v->as.bound.self, FRAME_DICT);
+    if (repr_wrapper(v)) {
+        SPYValue *copy = repr_parts(c, v);
         int reaches = !copy || repr_reaches(c, copy, budget);
         spy_release(copy);
         return reaches;
@@ -53222,8 +53241,8 @@ static void repr_drop(SPYContext *c, SPYValue *v) {
  * held at its third, read there again as its parts grow. */
 static SPYValue *repr_from(SPYContext *c, Machine *m, SPYValue *state, SPYValue **function, SPYValue **env) {
     SPYValue *shown = state->as.seq.items[0], *text = NULL, *index;
-    SPYValue *v = shown->type == SPY_INSTANCE ? shown->as.map.base : shown->type == SPY_FRAME_LOCALS ? state->as.seq.items[3] : shown;
-    size_t first = 3 + (shown->type == SPY_FRAME_LOCALS);
+    SPYValue *v = shown->type == SPY_INSTANCE ? shown->as.map.base : repr_wrapper(shown) ? state->as.seq.items[3] : shown;
+    size_t first = 3 + repr_wrapper(shown);
     int seq = v->type == SPY_LIST || v->type == SPY_TUPLE, dict = is_dict(v);
     for (size_t i = (size_t)state->as.seq.items[1]->as.integer_data.small;; i++) {
         SPYValue *item;
@@ -53279,14 +53298,17 @@ static SPYValue *repr_from(SPYContext *c, Machine *m, SPYValue *state, SPYValue 
     /* A set's, frozenset's or frozendict's subclass names its type; a job's
      * container held items. */
     int named = shown != v && (frozen || v->type == SPY_SET);
-    int status = named ? puts_buffer(&b, type_name(shown)) || puts_buffer(&b, "({") :
-                 puts_buffer(&b, v->type == SPY_FROZENDICT ? "frozendict({" : v->type == SPY_FROZENSET ? "frozenset({" : !seq ? "{" : tuple ? "(" : "[");
+    /* A view shows the list of its parts, a slice and an Interpolation their fields. */
+    int framed = repr_wrapper(shown) && shown->type != SPY_FRAME_LOCALS, bare = framed && !is_view(shown);
+    int status = (framed && (puts_buffer(&b, shown->type == SPY_INTERPOLATION ? "Interpolation" : type_name(shown)) || puts_buffer(&b, "("))) ||
+                 (bare ? 0 : named ? puts_buffer(&b, type_name(shown)) || puts_buffer(&b, "({") :
+                  puts_buffer(&b, v->type == SPY_FROZENDICT ? "frozendict({" : v->type == SPY_FROZENSET ? "frozenset({" : !seq ? "{" : tuple ? "(" : "["));
     for (size_t k = first; !status && k < state->as.seq.len; k++) {
         SPYValue *part = builtin_value(c, state->as.seq.items[k], SPY_STRING);
         status = (k > first && puts_buffer(&b, dict && (k - first) % 2 ? ": " : ", ")) || append(&b, part->as.string.data, part->as.string.len);
     }
     if (!status && tuple && v->as.seq.len == 1) status = puts_buffer(&b, ",");
-    status = status || puts_buffer(&b, frozen || named ? "})" : !seq ? "}" : tuple ? ")" : "]");
+    status = status || (!bare && puts_buffer(&b, frozen || named ? "})" : !seq ? "}" : tuple ? ")" : "]")) || (framed && puts_buffer(&b, ")"));
     repr_drop(c, repr_key(shown));
     return buffer_text(&b, SPY_STRING, status);
 }
@@ -53516,12 +53538,12 @@ static int empty_format(SPYContext *c, SPYValue *callee, SPYValue *spec) {
 static NO_INLINE SPYValue *repr_call(SPYContext *c, Machine *m, SPYValue **env) {
     SPYValue *v = m->stack[m->len - 1], *state = spy_list(c), *zero = int_value(c, 0), *function, *result = NULL, *copy = NULL;
     size_t len = m->len;
-    /* repr_job found v outside the repr stack. A FrameLocalsProxy shows
-     * its snapshot's items, which its job holds after its third. */
+    /* repr_job found v outside the repr stack. A wrapper shows its parts
+     * (repr_parts), which its job holds after its third. */
     int entered = repr_enter(c, repr_key(v));
     if (!entered && (!state || !zero || sequence_append(c, state, v) || sequence_append(c, state, zero) ||
-                     sequence_append(c, state, c->none) || (UNLIKELY(v->type == SPY_FRAME_LOCALS) &&
-                     (!(copy = frame_contents(c, v->as.bound.self, FRAME_DICT)) || sequence_append(c, state, copy))))) repr_drop(c, repr_key(v));
+                     sequence_append(c, state, c->none) || (repr_wrapper(v) &&
+                     (!(copy = repr_parts(c, v)) || sequence_append(c, state, copy))))) repr_drop(c, repr_key(v));
     else if (!entered && (result = repr_from(c, m, state, &function, env)) && function) {
         /* What the job pushed takes the callee's and argument's places. */
         spy_release(m->stack[len - 2]); spy_release(m->stack[len - 1]);
