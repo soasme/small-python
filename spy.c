@@ -17380,6 +17380,7 @@ suspend:
     return c->unbound;
 }
 static int format_markup(SPYContext *c, Buffer *out, const char *text, size_t start, size_t end, FormatArgs *args, int depth);
+static int str_python(SPYContext *, SPYValue *);
 static SPYValue *format_build(SPYContext *c, const char *text, size_t start, size_t end, FormatArgs *args, int depth) {
     if (depth <= 0) return spy_error(c, "ValueError", "Max string recursion exceeded");
     Buffer out = {.ctx = c};
@@ -17438,10 +17439,12 @@ static int format_replacement(SPYContext *c, Buffer *out, const char *text, size
     SPYValue *object = format_field_object(c, text, name, name_end, args), *format = NULL, *found[2];
     /* The field's lookup suspends the job, which takes it up again at its brace. */
     if (object == c->unbound) { args->resume = name - 1; return 4; }
-    /* A container formats by an empty spec as by !s, as does a builtin's
-     * subclass keeping its __format__ (format_spec). */
+    /* A container formats by an empty spec as by !s, as do a builtin's
+     * subclass keeping its __format__ (format_spec) and an instance by
+     * object.__format__ (str_python). */
     unsigned converting = conversion ? conversion : object && !expanding && spec == spec_end &&
-        (repr_container(object) || repr_base(c, object) || (object->type == SPY_INSTANCE && builtin_base(c, object, "__format__", NULL))) ? 's' : 0;
+        (repr_container(object) || repr_base(c, object) || (object->type == SPY_INSTANCE && builtin_base(c, object, "__format__", NULL)) ||
+         str_python(c, object)) ? 's' : 0;
     SPYValue *converter = converting == 's' ? c->types[SPY_STRING] : c->field_calls[0];
     if (object && args->suspend && (!expanding || depth == 2) && (converting == 's' || converting == 'r' || converting == 'a') &&
         (object->type == SPY_INSTANCE ? conversion_method(c, converter, 1, &object, found) ? (spy_release(found[0]), 1) :
@@ -31430,13 +31433,13 @@ static int generator_function(SPYContext *c, SPYValue *fn) {
     Scope *def = fn->type == SPY_FUNCTION && fn->ctx == c ? fn->as.function.def : NULL;
     return def && def->form == N_DEF && !def->op && def->code && !def->flat;
 }
-/* The Python __iter__ of plain instance v's class, or of a list's,
+/* The Python __iter__ of plain instance v's class or class v's metaclass, or of a list's,
  * tuple's or dict's subclass, or of a builtin's that has none (an int's),
  * which every consumer iterates by it, borrowed: one on the machine, or a
  * generator function (generator_function); else NULL. */
 static SPYValue *iter_function(SPYContext *c, SPYValue *v) {
     SPYValue *base = v->type == SPY_INSTANCE ? v->as.map.base : NULL;
-    SPYValue *cls = v->type != SPY_INSTANCE ||
+    SPYValue *cls = metaclassed(v) ? v->as.map.meta : v->type != SPY_INSTANCE ||
                     (base && base->type != SPY_LIST && base->type != SPY_TUPLE && !is_dict(base) &&
                      class_lookup(value_class(c, base), "__iter__")) ||
                     builtin_base(c, v, "__iter__", NULL) ? NULL : v->as.map.parent;
@@ -44222,8 +44225,8 @@ static HOT Result run_steps(SPYContext *c, Machine *m, SPYValue *sent, SPYValue 
             /* A mappingproxy iterates its mapping (mappingproxy_getiter). */
             if (UNLIKELY(proxies_instance(m->stack[m->len - 1])) && !ins->arg) proxy_mapping(&m->stack[m->len - 1]);
             /* An instance's Python __iter__ or __aiter__ is a call (iter_call),
-             * as is a class's metaclass's __aiter__. */
-            if (m->stack[m->len - 1]->type == SPY_INSTANCE || (ins->arg && metaclassed(m->stack[m->len - 1]))) {
+             * as is a class's metaclass's. */
+            if (m->stack[m->len - 1]->type == SPY_INSTANCE || metaclassed(m->stack[m->len - 1])) {
                 callee_env = NULL;
                 if ((value = iter_call(c, m, ins, ins->arg ? "__aiter__" : "__iter__", &callee_env))) {
                     if (value == c->unbound) { pc--; break; }
@@ -44370,7 +44373,7 @@ static HOT Result run_steps(SPYContext *c, Machine *m, SPYValue *sent, SPYValue 
             /* A mappingproxy iterates its mapping (mappingproxy_getiter). */
             if (ins->arg == 1) proxy_mapping(&m->stack[m->len - 1]);
             if ((ins->arg == 1 || ins->arg == 2) &&
-                (m->stack[m->len - 1]->type == SPY_INSTANCE || (ins->arg == 2 && metaclassed(m->stack[m->len - 1])))) {
+                (m->stack[m->len - 1]->type == SPY_INSTANCE || metaclassed(m->stack[m->len - 1]))) {
                 callee_env = NULL;
                 if ((value = iter_call(c, m, ins, ins->arg == 2 ? "__aiter__" : "__iter__", &callee_env))) {
                     if (value == c->unbound) break;
@@ -53214,6 +53217,15 @@ static SPYValue *repr_from(SPYContext *c, Machine *m, SPYValue *state, SPYValue 
     repr_drop(c, repr_key(shown));
     return buffer_text(&b, SPY_STRING, status);
 }
+/* Whether plain instance v formats by object.__format__, which for an
+ * empty spec is str(v), with a Python __str__, or else __repr__. */
+static int str_python(SPYContext *c, SPYValue *v) {
+    if (v->type != SPY_INSTANCE || v->as.map.base) return 0;
+    SPYValue *cls = v->as.map.parent, *function = class_lookup(cls, "__str__");
+    if (class_lookup(cls, "__format__") != class_lookup(c->object, "__format__")) return 0;
+    if (function == class_lookup(c->object, "__str__")) function = class_lookup(cls, "__repr__");
+    return function && special_function(c, function);
+}
 /* A str.format job, its state a list of the format str, the positional
  * arguments' tuple, the numbering's state and number, the markup's
  * position, the text so far, inside a nested spec its field's object,
@@ -53307,8 +53319,9 @@ again:;
             spy_release(items[6]); items[6] = spy_none(c);
             spy_release(items[8]); items[8] = spy_string(c, "", 0);
             if (!spec || !items[8]) { spy_release(object); spy_release(spec); return NULL; }
-            if (!spec->as.string.len && (repr_container(object) || repr_base(c, object)) && repr_items(c, c->types[SPY_STRING], object)) {
-                /* A container by an empty spec converts as by !s. */
+            if (!spec->as.string.len && (((repr_container(object) || repr_base(c, object)) && repr_items(c, c->types[SPY_STRING], object)) ||
+                                         str_python(c, object))) {
+                /* A container, or an instance by object.__format__, by an empty spec converts as by !s. */
                 status = 3; format.conversion = 's'; format.spec_end = pos;
             } else if (!format_function(c, object)) {
                 Buffer joined = {.ctx = c};
