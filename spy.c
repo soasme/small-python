@@ -18778,7 +18778,7 @@ typedef struct {
         SPYValue *constant; /* BC_LOAD: its program's; BC_CALLK: its keywords' names, and a future BC_ANNOTATE: its name and text, its program's. */
         NameOperand *name; /* BC_NAME, and a name's BC_STORE, BC_NAMED or BC_DELETE, a keyword's BC_ARG, or a parameter's BC_DEFAULT: spelling and lookup cache, its program's. */
         const ImportRecord *import; /* BC_IMPORT: its program's. */
-        AttributeOperand *attribute; /* BC_ATTR, or an attribute's target step or BC_DELETE, or a method call's BC_CALLN: its program's. */
+        AttributeOperand *attribute; /* BC_ATTR, or an attribute's target step, or a method call's BC_CALLN: its program's. */
         Scope *definition; /* BC_FUNCTION, BC_GENERIC_FUNCTION, BC_COMPREHENSION and BC_CLASS: the body of the function,
                             * comprehension or class they make, or an alias's value, borrowed from the source unit. */
     };
@@ -19205,7 +19205,7 @@ static size_t emit_line(SPYContext *c, Program *p, int op, Node *n, size_t line,
     if (op == BC_NAME || op == BC_INTERPOLATION || op == BC_DEFAULT || ((op == BC_STORE || op == BC_NAMED || op == BC_DELETE) && n->kind == N_NAME) || (op == BC_ARG && arg == N_KEYWORD))
         { Operand *o = operand_new(c, p, n->name.text, op == BC_NAME || op == BC_STORE || op == BC_NAMED || op == BC_DELETE ? USE_NAME : USE_NONE, 0);
           p->items[pc].name = o ? &o->name : NULL; }
-    if ((op == BC_ATTR || op == BC_SET_TARGET || op == BC_LOAD_TARGET || op == BC_SAVE_TARGET || op == BC_DELETE) && n->kind == N_ATTR)
+    if ((op == BC_ATTR || op == BC_SET_TARGET || op == BC_LOAD_TARGET || op == BC_SAVE_TARGET) && n->kind == N_ATTR)
         p->items[pc].attribute = attribute_operand(c, p, n);
     if (op == BC_FUNCTION || op == BC_GENERIC_FUNCTION || op == BC_COMPREHENSION || op == BC_CLASS)
         p->items[pc].definition = !n ? NULL : n->kind == N_TYPEALIAS ? body_scope(c, n->b) :
@@ -20307,12 +20307,11 @@ static size_t part_steps(SPYContext *c, Program *p, const Part *t, size_t at, in
     if (t->kind == N_ATTR || t->kind == N_INDEX) {
         if (p->items[at + length - 1].op != (t->kind == N_ATTR ? BC_ATTR : BC_INDEX)) return 0;
         if (check) return length;
-        /* Its read becomes its store, without the fused read before it;
-         * while calls can pause, BC_SET_TARGET deletes. */
+        /* Its read becomes its store or deletion, on the machine, without
+         * the fused read before it. */
         if (x->op == BC_OPERATE && x->target == at + length) emit_drop(p, at), length--;
         x = &p->items[at + length - 1];
-        int op = deletes && p->calls != PAUSING ? BC_DELETE : BC_SET_TARGET;
-        x->op = op; x->step = c->steps ? c->steps[op] : NULL; x->arg = !deletes ? 0 : op == BC_SET_TARGET ? 1 : t->kind == N_INDEX ? 2 : 1;
+        x->op = BC_SET_TARGET; x->step = c->steps ? c->steps[BC_SET_TARGET] : NULL; x->arg = deletes;
         if (deletes) return length;
         if (pops && emit_line_before(c, p, at + length++, BC_POP, pop_line, 0) == SIZE_MAX) return 0;
         if (stores_at && t->fused && !p->loads && p->calls != PAUSING) {
@@ -22318,15 +22317,6 @@ static ALWAYS_INLINE SPYValue *operator_fast(SPYContext *c, int operation, SPYVa
     if (kind == FUSED_BINARY) return number_fast(c, op, x, y, 0);
     int truth = ordering(op) ? number_order(op, x, y) : -1;
     return truth < 0 ? NULL : spy_bool(c, truth);
-}
-/* Fused operator step ins on its operands x and y. */
-static ALWAYS_INLINE SPYValue *operate(SPYContext *c, Instruction *ins, SPYValue *x, SPYValue *y) {
-    int operation = ins->arg >> 8, kind = operation & 3, op = operation >> 2;
-    relocate(c, ins->line);
-    spy_retain(x); spy_retain(y);
-    SPYValue *result = kind == FUSED_INDEX ? get_index(c, x, y) : kind == FUSED_COMPARE ? comparison(c, op, x, y) : binary(c, op, x, y);
-    spy_release(x); spy_release(y);
-    return result;
 }
 
 static int declare_name(SPYContext *c, SPYValue *env, const char *name) {
@@ -42581,33 +42571,34 @@ static NO_INLINE Machine *checked_returned(SPYContext *c, Machine *m, Instructio
     spy_release(v);
     return m;
 }
-/* Test ins of x in or not in y, a list or tuple: its value, or c->unbound
- * for the machine to search (sequence_contains); of x == y or x != y, NULL
- * for the native comparison, or c->unbound for the machine's (python_pair). */
-static NO_INLINE SPYValue *sequence_test(SPYContext *c, Instruction *ins, SPYValue *x, SPYValue *y) {
-    int op = 0;
-    if (step_operation(ins, &op) != OPERATE_COMPARE) return c->unbound;
-    /* == and != of two such sequences, natively when no item calls Python. */
-    if (op == T_EQ || op == T_NE) {
-        if (x->type != y->type || (x->type == SPY_LIST && x->as.seq.len != y->as.seq.len)) return NULL;
-        relocate(c, ins->line);
-        int same = sequence_equal_from(c, x, y, 0, 1);
-        return same == 2 ? c->unbound : same < 0 ? NULL : spy_bool(c, (op == T_EQ) == same);
-    }
-    if (op != O_IN && op != O_NOTIN) return c->unbound;
-    relocate(c, ins->line);
-    int found = sequence_contains(c, x, y, 1);
-    return found == 2 ? c->unbound : found < 0 ? NULL : spy_bool(c, (op == O_IN) == found);
+/* Whether subscript a[b] may call Python: only these types of container
+ * or key may. */
+static ALWAYS_INLINE int index_python(SPYContext *c, SPYValue *a, SPYValue *b) {
+    return (UINT64_C(1) << a->type & (UINT64_C(1) << SPY_INSTANCE | UINT64_C(1) << SPY_CLASS | UINT64_C(1) << SPY_DICT |
+                                      UINT64_C(1) << SPY_FROZENDICT | UINT64_C(1) << SPY_MAPPINGPROXY) ||
+            UINT64_C(1) << b->type & (UINT64_C(1) << SPY_INSTANCE | UINT64_C(1) << SPY_TUPLE | UINT64_C(1) << SPY_FROZENDICT |
+                                      UINT64_C(1) << SPY_SLICE)) &&
+           (a->type == SPY_INSTANCE || a->type == SPY_CLASS || b->type == SPY_INSTANCE ||
+            ((a->type == SPY_DICT || a->type == SPY_FROZENDICT) && UNLIKELY(eq_keyed(a))) ||
+            (b->type == SPY_TUPLE ? key_reaches(c, b) || a->type == SPY_MEMORYVIEW : walk_reaches(c, b)) ||
+            (b->type == SPY_SLICE && index_special(c, slice_part(c, b))) || UNLIKELY(proxies_instance(a)));
 }
 /* A fused operator step's ins on operands x and y, computed natively when
- * that runs no Python code: neither is an instance, nor y an iterator, nor
- * a sequence's or dict's items compare by Python; else c->unbound for its
- * plain steps to run. */
+ * that runs no Python code, as its plain steps decide (BC_INDEX,
+ * compare_operand, binary_operand); else c->unbound for those steps to run. */
 static NO_INLINE SPYValue *operate_native(SPYContext *c, Instruction *ins, SPYValue *x, SPYValue *y) {
-    if (x->type == SPY_INSTANCE || y->type == SPY_INSTANCE || y->type == SPY_ITERATOR || x->type == SPY_MAPPINGPROXY) return c->unbound;
-    SPYValue *value = y->type == SPY_LIST || y->type == SPY_TUPLE ? sequence_test(c, ins, x, y) :
-                      y->type == SPY_DICT && x->type == SPY_DICT ? c->unbound : NULL;
-    return value || c->error_type[0] ? value : operate(c, ins, x, y);
+    int operation = ins->arg >> 8, op = operation >> 2;
+    /* Proxies stand for their mappings on the plain steps. */
+    if (x->type == SPY_MAPPINGPROXY || x->type == SPY_FRAME_LOCALS || ((operation & 3) == FUSED_INDEX && index_python(c, x, y))) return c->unbound;
+    relocate(c, ins->line);
+    spy_retain(x); spy_retain(y);
+    /* An int or str looked up in a dict no Python key compares with, as
+     * those decide, at once. */
+    int keyed = (operation & 3) == FUSED_COMPARE && y->type == SPY_DICT && (x->type == SPY_INT || x->type == SPY_STRING) && !eq_keyed(y);
+    SPYValue *left = x, *value = (operation & 3) == FUSED_INDEX ? get_index(c, x, y) : keyed ? comparison(c, op, x, y) :
+                                 (operation & 3) == FUSED_COMPARE ? compare_operand(c, op, &left, y) : binary_operand(c, op, &left, y);
+    spy_release(x); spy_release(y);
+    return value || c->error_type[0] ? value : c->unbound;
 }
 /* The value of fused operator step ins on x, its left operand, and its
  * right one at hand, owned; else NULL, with an error or for its plain
@@ -44112,15 +44103,7 @@ static HOT Result run_steps(SPYContext *c, Machine *m, SPYValue *sent, SPYValue 
             machine_push(c, m, value); NEXT_RELEASE;
         CASE(BC_INDEX)
             b = machine_pop(m); a = machine_pop(m);
-            /* Only these types of container or key may call Python. */
-            if ((UINT64_C(1) << a->type & (UINT64_C(1) << SPY_INSTANCE | UINT64_C(1) << SPY_CLASS | UINT64_C(1) << SPY_DICT |
-                                           UINT64_C(1) << SPY_FROZENDICT | UINT64_C(1) << SPY_MAPPINGPROXY) ||
-                 UINT64_C(1) << b->type & (UINT64_C(1) << SPY_INSTANCE | UINT64_C(1) << SPY_TUPLE | UINT64_C(1) << SPY_FROZENDICT |
-                                           UINT64_C(1) << SPY_SLICE)) &&
-                (a->type == SPY_INSTANCE || a->type == SPY_CLASS || b->type == SPY_INSTANCE ||
-                 ((a->type == SPY_DICT || a->type == SPY_FROZENDICT) && UNLIKELY(eq_keyed(a))) ||
-                 (b->type == SPY_TUPLE ? key_reaches(c, b) || a->type == SPY_MEMORYVIEW : walk_reaches(c, b)) ||
-                 (b->type == SPY_SLICE && index_special(c, slice_part(c, b))) || UNLIKELY(proxies_instance(a)))) { x = a; y = b; goto operator_step; }
+            if (index_python(c, a, b)) { x = a; y = b; goto operator_step; }
             machine_push(c, m, get_index(c, a, b)); break;
         CASE(BC_ATTR)
             a = machine_pop(m);
@@ -44675,16 +44658,12 @@ static HOT Result run_steps(SPYContext *c, Machine *m, SPYValue *sent, SPYValue 
             machine_push(c, m, value); break;
         }
         CASE(BC_DELETE)
-            if (!ins->arg) { name_unbind(c, &f, ins->name); break; }
             if (ins->arg == 3) {
                 value = name_delete(c, m, &f, ins->name);
                 if (c->k_fn) goto enter_k;
                 machine_push(c, m, value); break;
             }
-            b = ins->arg == 2 ? machine_pop(m) : NULL; a = machine_pop(m);
-            if (b) delete_evaluated(c, a, b);
-            else delete_attribute(c, a, ins->attribute->name->text);
-            break;
+            name_unbind(c, &f, ins->name); break;
         CASE(BC_STAR_RERAISE) {
             Block *block = &m->blocks[m->block_len - 1];
             SPYValue *rest = block->value->as.seq.items[0], *raised = block->value->as.seq.items[1], *kept = NULL;
