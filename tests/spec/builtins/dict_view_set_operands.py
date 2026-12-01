@@ -43,10 +43,15 @@ def main():
     out.append(counted(lambda: D(h).keys() | set()))
     out.append(counted(lambda: set() | h.keys()))
     out.append(counted(lambda: h.items() | set()))
+    # An items view's unhashable value fails the set's making.
+    for f in (lambda: {1: []}.items() | set(), lambda: {1: []}.items() - {2}, lambda: {1: []}.items() ^ set()):
+        try: f()
+        except TypeError as e: out.append(str(e))
     return out
 
 NI = NotImplemented
 expected = [NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, {1}, {1, 2},
-            ([1, 2], 0), ([2], 1), ([1, 2], 0), ([1, 2], 0), ([1, 2], 2), ([1, 2], 2), ([1, 2], 2)]
+            ([1, 2], 0), ([2], 1), ([1, 2], 0), ([1, 2], 0), ([1, 2], 2), ([1, 2], 2), ([1, 2], 2)] + \
+           ["cannot use 'tuple' as a set element (unhashable type: 'list')"] * 3
 
 assert_eq(main(), expected)
