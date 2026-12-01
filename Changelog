@@ -10,6 +10,7 @@ Unreleased (0.10.0):
 - `x |= y` of classes, None and sentinels makes their union instead of raising TypeError
 - set and frozenset operator methods return NotImplemented for a dict view, as for any non-set
 - `|`, `-` and `^` of a dict's keys view reuse its keys' stored hashes instead of calling __hash__
+- str.partition, bytes.partition and their rpartition return the separator found as the argument object itself
 - a weak reference callback whose __callback__ cannot be cleared is reported
   as unraisable instead of raising in the running code
 - type.__dict__'s __doc__, __type_params__, __text_signature__, __module__ and

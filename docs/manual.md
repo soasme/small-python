@@ -499,6 +499,7 @@ chooses as follows, on a 64-bit build:
 | `id` and `object.__repr__` | 19.3.19, 20.1.3 | the value's address |
 | Hashes | 22.1.9, 23.1, 25.2 | `str` and `bytes` by FNV-1a, the same in every process; an object hashed by identity, its address divided by 16; `None`, 4238894112; width 64 |
 | Iteration order of sets | 26.3 | insertion order |
+| Separator `bytes.partition` returns for a Python `__buffer__` exporter | 24.3 | the argument itself |
 | Elements of a set added to an empty set compared with one another | 26.3.1 | never |
 | Keys of a mapping merged into an empty dict compared with one another | 26.1.1 | never |
 | A dict iterator after keys were removed and added at an unchanged size | 26.1.4 | it produces no further key and raises `RuntimeError` at its next step |

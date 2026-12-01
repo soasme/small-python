@@ -48262,7 +48262,9 @@ static SPYValue *text_partition(SPYContext *c, size_t argc, SPYValue *const *arg
             SPYValue **whole = &tuple->as.seq.items[reverse ? 2 : 0];
             spy_release(*whole); *whole = spy_retain(argv[0]);
         }
-    } else if (list_add_units(c, tuple, type, text.items, found) || list_add_units(c, tuple, type, sep.items, sep.len) ||
+    /* An immutable text's separator found is the argument itself. */
+    } else if (list_add_units(c, tuple, type, text.items, found) ||
+               (type == SPY_BYTEARRAY ? list_add_units(c, tuple, type, sep.items, sep.len) : sequence_append(c, tuple, args[0])) ||
                list_add_units(c, tuple, type, text.items + found + sep.len, text.len - found - sep.len)) {
         spy_release(tuple); tuple = NULL;
     }
