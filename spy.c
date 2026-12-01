@@ -750,6 +750,7 @@ struct SPYContext {
     SPYValue *ascii_field; /* The builtin ascii, as an f-string's !a field calls it. */
     int lazy_made; /* Whether a lazy import object was made, which a module's attribute may hold (attribute_step). */
     struct Events *events; /* While analysis records (analyse_statements), where its symbol steps wait to replay. */
+    SPYValue *hash_call; /* The builtin hash, as a lookup calls it on a machine for a tuple key (map_lookupk). */
 };
 /* The settings: the lazy-import mode ('all' makes eligible imports lazy) and
  * filter (17.5), the asynchronous generator hooks (B.5.1), the frames each
@@ -39923,13 +39924,18 @@ static SPYValue *map_compared(SPYContext *c, Machine *m, SPYValue *state, SPYVal
 }
 static SPYValue *lookup_hashed(SPYContext *, Machine *, SPYValue *, SPYValue *);
 /* The search of map for key, both borrowed, as map_findk, key hashed
- * first by its Python __hash__ on m (callk, lookup_hashed). */
+ * first by its Python __hash__ on m (callk, lookup_hashed), or a tuple's
+ * or frozen mapping's walk reaching one by hash() there (comparek). */
 static SPYValue *map_lookupk(SPYContext *c, Machine *m, SPYValue *map, SPYValue *key, Continuation k, SPYValue *ctx) {
     SPYValue *function = hash_function(c, key);
+    int walked = !function && hash_walked(key) && hash_entered(c, key);
     int64_t hash;
-    if (function) {
+    if (function || walked) {
         SPYValue *state = k_state(c, 2, (SPYValue *[]){spy_retain(map), spy_retain(key), NULL, NULL}, k, ctx);
-        return state ? callk(c, m, function, 1, (SPYValue *[]){spy_retain(hash_self(key))}, lookup_hashed, state) : NULL;
+        SPYValue *args = state && walked ? tuple_of(c, 1, &key) : NULL;
+        if (args) return comparek(c, m, spy_retain(c->hash_call), args, COMPARE_CALL + 1, lookup_hashed, state);
+        if (walked || !state) { spy_release(state); return NULL; }
+        return callk(c, m, function, 1, (SPYValue *[]){spy_retain(hash_self(key))}, lookup_hashed, state);
     }
     if (map_hash(c, map, key, &hash)) return k(c, m, ctx, NULL);
     return map_findk(c, m, map, key, hash, map_cursor(namespace_map(map), hash), k, ctx);
@@ -39994,6 +40000,10 @@ static SPYValue *view_found(SPYContext *, Machine *, SPYValue *, SPYValue *);
 static SPYValue *view_containsk(SPYContext *c, Machine *m, SPYValue *x, SPYValue *view, Continuation k, SPYValue *ctx) {
     SPYValue *pair = view->type == SPY_DICT_ITEMS ? items_pair(x) : x;
     if (!pair) return k(c, m, ctx, spy_bool(c, 0));
+    /* A tuple key in an exact dict's keys is in the dict, its pairs
+     * compared there (pairs_walk). */
+    if (view->type == SPY_DICT_KEYS && is_dict(view->as.bound.self) && (x->type == SPY_TUPLE || x->type == SPY_FROZENDICT))
+        return comparek(c, m, spy_retain(x), spy_retain(view->as.bound.self), COMPARE_IN, k, ctx);
     SPYValue *state = k_state(c, 2, (SPYValue *[]){spy_retain(view), spy_retain(pair), NULL, NULL}, k, ctx);
     return state ? map_lookupk(c, m, view_map(view), view->type == SPY_DICT_KEYS ? x : pair->as.seq.items[0], view_found, state) : NULL;
 }
@@ -56352,6 +56362,7 @@ SPYContext *spy_context_new(void) {
         if (i == B_REPR || i == B_FORMAT) c->field_calls[i == B_FORMAT] = spy_retain(v);
         if (i == B_SORTED) c->sorter = spy_retain(v);
         if (i == B_NEXT) c->next_call = spy_retain(v);
+        if (i == B_HASH) c->hash_call = spy_retain(v);
         if (i == B_ASCII) c->ascii_field = spy_retain(v);
         if (i == B_LEN || i == B_ISINSTANCE) c->pattern_calls[i == B_ISINSTANCE] = spy_retain(v);
         int status = name_set(c, c->builtins, names[i], v);

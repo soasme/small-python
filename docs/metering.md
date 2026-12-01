@@ -545,7 +545,8 @@ function's `spy_callk` call runs on the machine and pauses). So do, as
 gaps the machine does not yet take, the Python `__hash__` and `__eq__`
 that a dict view's `&`, `|`, `-` and `^` call with an operand neither a
 set nor a view, as methods such as `__or__`, or in place with the view on
-the left, the function a
+the left, the Python `__eq__` of a tuple key's items found by a lookup
+in an items view or a dict subclass's view, the function a
 `__slots__` member named `__hash__` holds when `hash()` calls it, and the
 Python `__repr__` of an `ImportError`'s name or path, or of an exception
 group's message or exceptions, when the error or group is shown inside a
