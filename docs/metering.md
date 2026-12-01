@@ -543,8 +543,11 @@ function's `spy_call` and the host's other entry points, such as
 `spy_repr` or `spy_get_attr`, that reach Python methods (a host
 function's `spy_callk` call runs on the machine and pauses). So do, as
 gaps the machine does not yet take, the Python `__hash__` and `__eq__`
-that a dict view's `&`, `|`, `-` and `^` call, and the function a
-`__slots__` member named `__hash__` holds when `hash()` calls it. The engine counts
+that a dict view's `&`, `|`, `-` and `^` call, the function a
+`__slots__` member named `__hash__` holds when `hash()` calls it, and the
+Python `__repr__` of an `ImportError`'s name or path, or of an exception
+group's message or exceptions, when the error or group is shown inside a
+container. The engine counts
 the activations and pauses only in the outermost one, so a pause due
 inside native code waits until that code returns.
 
