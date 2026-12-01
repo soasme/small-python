@@ -29160,20 +29160,54 @@ static int sequence_check(SPYContext *c, SPYValue *v) {
     spy_release(method);
     return method != NULL;
 }
-/* BaseExceptionGroup_repr: the saved repr of a custom sequence, else the
- * exceptions, shown as a list when they were given as one. */
-static SPYValue *group_repr(SPYContext *c, SPYValue *self, SPYValue *message, SPYValue *items) {
-    SPYValue *saved = hidden_field(self, "excs_str"), *args = hidden_field(self, "args"), *shown = NULL;
+/* A group's repr from state, (its type's name, its exceptions' repr),
+ * which it takes, and its message's repr, text (group_repr). */
+static SPYValue *group_reprk(SPYContext *c, Machine *m, SPYValue *state, SPYValue *text) {
+    (void)m;
     Buffer out = {.ctx = c};
-    int status = puts_buffer(&out, type_name(self)) || puts_buffer(&out, "(") || format_value(&out, message, 1) || puts_buffer(&out, ", ");
-    if (!status && saved) status = format_value(&out, saved, 0);
-    else if (!status) {
-        int list = args && args->type == SPY_TUPLE && args->as.seq.len == 2 && builtin_value(c, args->as.seq.items[1], SPY_LIST);
-        shown = list ? spy_list(c) : spy_retain(items);
-        status = !shown || (list && extend_display(c, shown, items)) || format_value(&out, shown, 1);
+    SPYValue **parts = state->as.seq.items, *result = NULL;
+    if (text) result = buffer_text(&out, SPY_STRING, append(&out, parts[0]->as.string.data, parts[0]->as.string.len) || puts_buffer(&out, "(") ||
+                                                    append(&out, text->as.string.data, text->as.string.len) || puts_buffer(&out, ", ") ||
+                                                    append(&out, parts[1]->as.string.data, parts[1]->as.string.len) || puts_buffer(&out, ")"));
+    spy_release(state); spy_release(text);
+    return result;
+}
+/* A group's exceptions' repr, text, its state (its type's name, its
+ * message), which it takes: then its message's (group_reprk). */
+static SPYValue *group_excsk(SPYContext *c, Machine *m, SPYValue *state, SPYValue *text) {
+    SPYValue *message = spy_retain(state->as.seq.items[1]), *next = text ? parts_tuple(c, 2, (SPYValue *[]){spy_retain(state->as.seq.items[0]), text}) : NULL;
+    SPYValue *argv = next ? tuple_of(c, 1, &message) : NULL;
+    spy_release(state); spy_release(message);
+    if (!argv) { spy_release(next); return NULL; }
+    return comparek(c, m, spy_retain(c->field_calls[0]), argv, COMPARE_CALL + 1, group_reprk, next);
+}
+/* BaseExceptionGroup_repr: its type's name, then in parentheses its
+ * message's repr and the saved repr of a custom sequence, or else the repr
+ * of its exceptions, shown as a list when they were given as one, read
+ * first; on the call step's machine (comparek) when either reaches a
+ * Python __repr__ (group_excsk). */
+static int repr_item_reaches(SPYContext *, SPYValue *, int *);
+static SPYValue *group_repr(SPYContext *c, SPYValue *self, SPYValue *message, SPYValue *items) {
+    SPYValue *saved = hidden_field(self, "excs_str"), *args = hidden_field(self, "args"), *shown = saved ? spy_retain(saved) : NULL;
+    SPYValue *name = spy_string(c, type_name(self), strlen(type_name(self))), *state, *argv, *result = NULL;
+    int list = !saved && args && args->type == SPY_TUPLE && args->as.seq.len == 2 && builtin_value(c, args->as.seq.items[1], SPY_LIST);
+    int status = !name || (!saved && (!(shown = list ? spy_list(c) : spy_retain(items)) || (list && extend_display(c, shown, items))));
+    int budget = 64;
+    Machine *m = status || saved ? NULL : step_machine(c);
+    if (m && (repr_item_reaches(c, shown, &budget) || repr_item_reaches(c, message, &budget))) {
+        state = parts_tuple(c, 2, (SPYValue *[]){name, spy_retain(message)});
+        argv = state ? tuple_of(c, 1, &shown) : NULL;
+        spy_release(shown);
+        if (!argv) { spy_release(state); return NULL; }
+        return comparek(c, m, spy_retain(c->field_calls[0]), argv, COMPARE_CALL + 1, group_excsk, state);
     }
-    SPYValue *result = status || puts_buffer(&out, ")") ? NULL : spy_string(c, out.data, out.len);
-    spy_release(shown); mem_free(out.data); return result;
+    Buffer excs = {.ctx = c}, out = {.ctx = c};
+    if (!status && !format_value(&excs, shown, !saved) &&
+        !(append(&out, name->as.string.data, name->as.string.len) || puts_buffer(&out, "(") || format_value(&out, message, 1) || puts_buffer(&out, ", ") ||
+          append(&out, excs.data ? excs.data : "", excs.len) || puts_buffer(&out, ")"))) result = spy_string(c, out.data ? out.data : "", out.len);
+    mem_free(excs.data); mem_free(out.data);
+    spy_release(shown); spy_release(name);
+    return result;
 }
 /* Whether condition is one split() and subgroup() take (MatcherFor). */
 static int split_condition(SPYContext *c, SPYValue *condition) {
@@ -34371,14 +34405,16 @@ static size_t exception_shown(SPYValue *, SPYValue *, SPYValue **, int *);
 static int unicode_error_python(SPYContext *, SPYValue *, SPYValue *);
 /* The native __str__ or __repr__ of exception v's class that callee, str
  * or repr, calls, borrowed, when an argument's Python method gives its
- * text (exception_str_target, exception_shown); else NULL. */
+ * text (exception_str_target, exception_shown) or v is a group; else NULL. */
 static SPYValue *repr_args(SPYValue *);
 static SPYValue *exception_texter(SPYContext *c, SPYValue *callee, SPYValue *v) {
     int repr = callee == c->field_calls[0];
     if (v->type != SPY_INSTANCE || (!repr && callee != c->types[SPY_STRING])) return NULL;
     SPYValue *fn = class_lookup(v->as.map.parent, repr ? "__repr__" : "__str__"), *converter, *field[2];
     int python = 0;
-    /* BaseException's repr is a repr job's (repr_args). */
+    /* A group's repr may call its exceptions' (group_repr); BaseException's
+     * is a repr job's (repr_args). */
+    if (repr && fn && fn->type == SPY_NATIVE && fn->as.native.kwcall == group_method && fn->as.native.data == (void *)5) return fn;
     if (!fn || !is_builtin(fn, repr ? B_EXCEPTION_REPR : B_EXCEPTION_STR) || !fn->as.native.owner || (repr && repr_args(v))) return NULL;
     if (repr) exception_shown(v, fn->as.native.owner, field, &python);
     return python || (!repr && (exception_str_target(c, v, fn->as.native.owner, &converter) || unicode_error_python(c, v, fn->as.native.owner) >= 0)) ? fn : NULL;
@@ -56326,8 +56362,9 @@ SPYContext *spy_context_new(void) {
             method->as.native.kwcall = group_method;
             method->as.native.data = (void *)(intptr_t)i;
             method->as.native.method = i != 0;
-            /* __new__ of a custom sequence may leave its __repr__ to the step (group_newk). */
-            method->as.native.host = i == 0 ? 2 : 0;
+            /* __new__ of a custom sequence may leave its __repr__ to the step
+             * (group_newk), and __repr__ its exceptions' (group_repr). */
+            method->as.native.host = i == 0 || i == 5 ? 2 : 0;
             status = name_set(c, group, methods[i], method);
             spy_release(method);
         }
