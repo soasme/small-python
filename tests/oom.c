@@ -3814,6 +3814,22 @@ static const char *const programs[] = {
     "exec(''.join(f'def g{j}(it):\\n    yield ({\"0, \" * j}(yield from it),)\\n' for j in range(12)))\n"
     "gens = [f(filter(None, [B()])) for n, f in list(globals().items()) if n[:1] == 'g' and n[1:].isdigit()]\n"
     "print(sum(isinstance(next(g), B) for g in gens))\n",
+    /* A weak reference's Python callback, its target dying as an
+     * assignment expression rebinds its last name, its reference and
+     * callback pushed at every depth of a fresh generator's stack up to
+     * 12, so that one push grows it (finalizer_call) */
+    "from _spy import _weak_bind\n"
+    "class R: pass\n"
+    "class O: pass\n"
+    "def cb(r):\n"
+    "    for _ in (): pass\n"
+    "refs = []\n"
+    "def make():\n"
+    "    o = O(); r = R(); _weak_bind(o, r, cb); refs.append(r)\n"
+    "    return {'o': o}\n"
+    "exec(''.join(f'def g{j}(d):\\n    z = d.pop(\"o\")\\n    yield ({\"0, \" * j}(z := 0), 0)\\n' for j in range(12)))\n"
+    "gens = [g(make()) for n, g in list(globals().items()) if n[:1] == 'g' and n[1:].isdigit()]\n"
+    "print(sum(len(next(g)) for g in gens))\n",
 };
 
 static char *read_file(const char *path) {

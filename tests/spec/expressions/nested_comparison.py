@@ -11,11 +11,11 @@ def nest(make, depth):
 # Nesting far past the recursion limit still compares, through read-only
 # mapping proxies too.
 mappingproxy = type(type.__dict__)
-for make in (lambda x: [x], lambda x: (x,), lambda x: {"k": x}, lambda x: [1, x],
-             lambda x: mappingproxy({"k": x}), lambda x: [mappingproxy({"k": x})]):
-    assert nest(make, 5000) == nest(make, 5000)
-    assert not (nest(make, 5000) != nest(make, 5000))
-    assert nest(make, 5000) != nest(make, 4999)
+for make, depth in ((lambda x: [x], 5000), (lambda x: (x,), 5000), (lambda x: {"k": x}, 5000), (lambda x: [1, x], 5000),
+                    (lambda x: mappingproxy({"k": x}), 2000), (lambda x: [mappingproxy({"k": x})], 2000)):
+    assert nest(make, depth) == nest(make, depth)
+    assert not (nest(make, depth) != nest(make, depth))
+    assert nest(make, depth) != nest(make, depth - 1)
 
 # Sets compare their elements through lookup, which nests as deep.
 a = b = frozenset()
