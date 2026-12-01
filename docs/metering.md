@@ -347,8 +347,7 @@ These run as machines on the heap, in one native activation of
   and `__getitem__`, and the generator its `keys` returns, that `dict`
   and `dict.update` merge it by as a mapping, the generators and such
   instances whose items a store to a slice of a list takes, also after
-  its parts' Python `__index__`, and, in
-  code compiled while pausing, the generators and such instances a target
+  its parts' Python `__index__`, the generators and such instances a target
   list unpacks, the generators, such instances and iterators over them,
   and the maps, filters, zips and enumerates above, that a list, tuple
   or set display stars or a call's starred argument takes, the instances
@@ -401,7 +400,7 @@ These run as machines on the heap, in one native activation of
   dict or set argument and of those inside it, each after the conversions before it, the
   `__bool__` or `__len__` that `not`, `if`, `and` and `or` test, and that a test or a
   chain tests of a comparison's result, also of a
-  builtin subclass's instance and of a class by its metaclass, and, in code compiled while pausing, the
+  builtin subclass's instance and of a class by its metaclass, the
   `__str__` of the instances that a call of `print` writes, each after
   the objects before it, the property getter, `__getattribute__` or
   `__getattr__` by which `print` reads its file's `write` and `flush`, and the items' `__repr__` in `repr`, `str`,
@@ -458,7 +457,7 @@ These run as machines on the heap, in one native activation of
   object finds in a class after the start,
   also in `getattr` and `hasattr`; an
   attribute store's `__setattr__`, property setter or `__set__` in
-  function code, and, in code compiled while pausing, an attribute
+  function code, and an attribute
   deletion's `__delattr__`, property deleter or `__delete__`;
 - a dead instance's `__del__`, and the close of a dead generator or
   coroutine, or of an async generator without a finalizer hook,
@@ -532,18 +531,15 @@ These run as machines on the heap, in one native activation of
 - class bodies that hold a call or a loop, also of a generic class, when
   the builtin `__build_class__` makes the class.
 
-Code compiled while pausing is set (`SPY_LIMIT_PAUSE` is 1 when a module,
-function or comprehension is first compiled) runs every function and
-class body on the machine and gives every operator, subscript,
-augmented assignment, target list, deletion and f-string field a step
-of its own, so their special methods are among the calls above. Code compiled without pausing keeps faster steps that
-evaluate an assignment of one operator, or arithmetic on names and
-literals, whole.
+Every function and class body runs on the machine. The faster
+steps, which evaluate an assignment of one operator, or arithmetic on
+names and literals, whole, hand an operator, subscript, augmented
+assignment, target list, deletion or f-string field that meets a special
+method to that construct's own steps, so those methods are among the
+calls above.
 
 A call that native code makes runs in an activation of its own: another
-special method (outside code compiled while pausing, an augmented
-subscript assignment's or a target list's `__setitem__` and a deletion's
-`__delitem__`; an unpacking's
+special method (an unpacking's
 `__iter__`, a property of a class with `__getattr__`), and a strict
 `zip` or `map` or one taking from another iterator beside it, the
 comparisons of the items an `in` searches, a host function's `spy_call`
@@ -561,8 +557,7 @@ under the stop rule (3.1), running no handler or `finally` body.
 `tests/api.c` pauses a program of calls, a generator, a class call and a
 comprehension more than twenty times and checks its value; checks that
 another call runs while it is paused, that a sort pauses in its key
-calls, a class body inside its loop, and code compiled while pausing
-inside operator, subscript, augmented assignment and f-string special
+calls, a class body inside its loop, and code inside operator, subscript, augmented assignment and f-string special
 methods, that a pause
 due inside a host function's call back waits for it,
 within one further budget, that a host function's `spy_callk` call

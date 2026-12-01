@@ -322,10 +322,10 @@ struct Node {
      * innermost rule that matched it has set the range. */
     const char *start, *end;
     unsigned char spanned;
-    /* An expression's summaries, once asked (expands, loads_name): for
-     * each mode, whether expands is known and its answer; and loads_name,
-     * plus one. Expressions are whole when they compile. */
-    unsigned char expands_known, expands_value, loads;
+    /* An expression's summaries, once asked (expands): for each mode,
+     * whether expands is known and its answer. Expressions are whole when
+     * they compile. */
+    unsigned char expands_known, expands_value;
     /* An attribute's object's, or a comprehension's first iterable's,
      * expands summaries, as its own (receiver_expands). */
     unsigned char receiver_known, receiver_value;
@@ -13820,7 +13820,7 @@ static NO_INLINE SPYValue *binary_operand(SPYContext *c, int op, SPYValue **left
                (b->type == SPY_ITERATOR && iterated_python(c, a, b)) || (b->type == SPY_DICT_VALUES && values_python(c, a, b)) ||
                (hashes_key(b, 1) && (walk_reaches(c, a) || eq_keyed(b))) || (set_view(b) && view_python(c, a, b)) ? NULL :
                b->type == SPY_LIST || b->type == SPY_TUPLE ? sequence_operand(c, op, a, b) : comparison(c, op, a, b);
-    /* A lone == or != while pausing, or a comparison's (compare_enter). */
+    /* A rich comparison: a match pattern's ==, or a comparison's (compare_enter). */
     if (rich_kind(op) >= 0) return compare_operand(c, op, left, b);
     return (python_kinds(a, b) && (a->type == SPY_INSTANCE || b->type == SPY_INSTANCE || metaclassed(a) || metaclassed(b) ||
                                     (is_set(a) && set_walks(op, a, b)) || class_union(op, a, b))) ||
@@ -18999,17 +18999,10 @@ static Machine *machine_new(SPYContext *c, Program *code, SPYValue *env, SPYValu
  * arithmetic on names and literals (arithmetic) or an operator on
  * operands at hand (operator_right), whose special methods its steps
  * call. */
-enum { BODY = 1, PAUSING = 2, LOADS = 4 /* expands' mode bit: Program.loads */ };
+enum { BODY = 1, LOADS = 2 /* expands' mode bit: Program.loads */ };
 static int expands(Node *n, int calls);
 /* The mode a program's nodes expand in (expands). */
 static int modes(Program *p) { return p->calls | (p->loads ? LOADS : 0); }
-/* Whether n is a display with a starred item (Items). */
-static int starred(Node *n) { return n->items && n->items->starred; }
-/* Whether a target among n and those after it is a target list. */
-static int unpacks(Node *n) {
-    for (; n; n = n->next) if (n->kind == N_TUPLE || n->kind == N_LIST) return 1;
-    return 0;
-}
 static int list_expands(Node *n, int calls) {
     for (; n; n = n->next) if (expands(n, calls)) return 1;
     return 0;
@@ -19039,7 +19032,7 @@ static int expands(Node *n, int calls) {
     }
     return n->expands_value >> calls & 1;
 }
-enum { ALL_MODES = 0x77 };
+enum { ALL_MODES = 0xF };
 static int expanding_below(Node *, int, int);
 /* Whether any of a list's parts, or of n's, expands, in each mode as a
  * bit, each part summarized first. */
@@ -19059,7 +19052,7 @@ static int parts_expanding(Node *n) {
  * for a comprehension or a fold not known in every mode, which answer
  * mode by mode. */
 static int expanding_mask(Node *n, int below) {
-    enum { CALLING = 0x66, PAUSES = 0x44, LOADING = 0x60 };
+    enum { CALLING = 0xA, LOADING = 0x8 };
     int k = n->kind;
     if (k == N_DEF || k == N_LAMBDA || k == N_CLASS)
         return list_expanding(n->args) | list_expanding(n->decorators) |
@@ -19073,8 +19066,6 @@ static int expanding_mask(Node *n, int below) {
         k == N_COMPARE || k == N_INDEX || k == N_ATTR || k == N_COND || k == N_SET || k == N_DICT || k == N_SLICE || k == N_FORMAT) mask |= CALLING;
     if (k == N_TYPEALIAS) mask = CALLING;
     if (k == N_NAME) mask |= LOADING;
-    if (k == N_DELETE || starred(n) ||
-        (k == N_ASSIGN && ((n->op >= T_ADDEQ && n->op <= T_XOREQ) || unpacks(n->a) || unpacks(n->args)))) mask |= PAUSES;
     if ((k == N_BINARY || k == N_UNARY || k == N_COMPARE || k == N_INDEX) && (operator_right(n) || arithmetic(n))) mask &= ~(1 << BODY);
     return mask;
 }
@@ -19086,8 +19077,8 @@ static void summarize(Node *n) {
         n->expands_known |= ALL_MODES;
         return;
     }
-    for (int mode = 0; mode <= (PAUSING | LOADS); mode++)
-        if ((ALL_MODES >> mode & 1) && !(n->expands_known >> mode & 1)) {
+    for (int mode = 0; mode <= (BODY | LOADS); mode++)
+        if (!(n->expands_known >> mode & 1)) {
             n->expands_value |= (unsigned char)(expanding_below(n, mode, below) << mode);
             n->expands_known |= (unsigned char)(1 << mode);
         }
@@ -19113,13 +19104,11 @@ static int expanding_below(Node *n, int calls, int below) {
         (calls && (n->kind == N_CALL || n->kind == N_IMPORT || n->kind == N_FROM || n->kind == N_IF || n->kind == N_RETURN ||
                    n->kind == N_FOR || n->kind == N_WHILE || n->kind == N_TRY || n->kind == N_WITH || n->kind == N_MATCH ||
                    n->kind == N_UNARY || n->kind == N_BINARY || n->kind == N_COMPARE || n->kind == N_INDEX || n->kind == N_ATTR ||
-                   n->kind == N_COND || n->kind == N_SET || n->kind == N_DICT || n->kind == N_SLICE || n->kind == N_FORMAT)) || (calls == PAUSING && (n->kind == N_DELETE || starred(n) || (n->kind == N_ASSIGN && ((n->op >= T_ADDEQ && n->op <= T_XOREQ) ||
-                                                                                                  unpacks(n->a) || unpacks(n->args)))))) return 1;
+                   n->kind == N_COND || n->kind == N_SET || n->kind == N_DICT || n->kind == N_SLICE || n->kind == N_FORMAT))) return 1;
     /* A list, set or dictionary comprehension runs on the machine of the
-     * code holding it, which can pause in its body; while calls can pause,
-     * so does a generator expression's iter() of its source. */
+     * code holding it, which can pause in its body. */
     if (n->kind == N_COMPREHENSION)
-        return (calls && n->op != N_TUPLE) || calls == PAUSING || receiver_expands(n, mode) || (n->op != N_TUPLE && n->asynchronous);
+        return (calls && n->op != N_TUPLE) || receiver_expands(n, mode) || (n->op != N_TUPLE && n->asynchronous);
     if ((n->kind == N_FOR || n->kind == N_WITH) && n->op) return 1;
     /* Applying a decorator is a call, and so is a class statement, whose
      * __build_class__, metaclass and body run on the machine (class_part). */
@@ -19346,14 +19335,13 @@ static void retest(SPYContext *, Program *, Node *, size_t);
 /* Make the value of n, whose steps from start on compiled it, a test:
  * its fused step tests it, or it takes one now; a constant folded from
  * an operand not at hand stays a value. */
-static int loads_name(Node *);
 enum { TEST_NONE, TEST_MARK, TEST_FUSE };
 static TestPlan test_plan(Program *p, Node *n) {
     TestPlan t = {0};
     if (!n || at_hand(n) || expands(n, modes(p))) return t;
     int right = operator_right(n), stacked = stacked_right(n);
     if (!right && (!stacked || n->constant)) return t;
-    int fused = !n->constant && (n->kind != N_COMPARE || right) && !(p->calls == PAUSING && loads_name(n));
+    int fused = !n->constant && (n->kind != N_COMPARE || right);
     return (TestPlan){0, fused ? TEST_MARK : TEST_FUSE, (unsigned char)right, n->left, n->right, fused_operation(n), (uint32_t)n->line};
 }
 /* Make a value whose steps from start on compiled it a test, as t plans. */
@@ -19433,8 +19421,8 @@ static void compile_stack_call(SPYContext *c, Program *p, Node *n) {
     if (!plain && call != SIZE_MAX) p->items[call].constant = keyword_names(c, p, n);
 }
 /* Whether yield n yields a name or literal in a step of its own (arg 1). */
-static int yields_leaf(Program *p, Node *n) {
-    return !n->op && n->a && ((n->a->kind == N_NAME && p->calls != PAUSING) || n->a->constant);
+static int yields_leaf(Node *n) {
+    return !n->op && n->a && (n->a->kind == N_NAME || n->a->constant);
 }
 /* None for value n when it is absent; a present value's steps were
  * emitted as it was parsed (emit_parsed). */
@@ -19449,13 +19437,11 @@ static void compile_node(SPYContext *c, Program *p, Node *n) {
     /* What cannot suspend is evaluated whole, a leaf or an operator on
      * leaves in one step; a comparison of other operands costs less as
      * machine steps. */
-    /* While calls can pause, a name's dictionary may hold a key with a
-     * Python __eq__ (name_load): an expression loading one takes steps. */
     /* Arithmetic on arithmetic takes its steps; an operator on operands at
      * hand, or on one at hand right of another's value, is fused once its
      * steps are compiled. */
     int right = 0, stacked = 0;
-    if (!expands(n, modes(p)) && (n->kind != N_COMPARE || operator_right(n)) && !(p->calls == PAUSING && loads_name(n)))
+    if (!expands(n, modes(p)) && (n->kind != N_COMPARE || operator_right(n)))
         right = operator_right(n), stacked = stacked_right(n);
     /* Operands emitted as they were parsed are its first steps (finished). */
     size_t parts, start = n->a ? n->a->steps_at : p->len;
@@ -19476,9 +19462,8 @@ static void compile_node(SPYContext *c, Program *p, Node *n) {
         emit(c, p, BC_CALLN, n, 1 + !!n->b); break;
     case N_YIELD: case N_AWAIT:
         /* A yield of a name or literal yields it in its own step (arg 1),
-         * past the plain steps that run when the name is not at hand; while
-         * calls can pause, a name takes those alone. */
-        if (n->kind == N_YIELD && (n->leaf_yield = (unsigned char)yields_leaf(p, n))) {
+         * past the plain steps that run when the name is not at hand. */
+        if (n->kind == N_YIELD && (n->leaf_yield = (unsigned char)yields_leaf(n))) {
             size_t start = n->a->steps_at;
             emit(c, p, BC_YIELD, n, 0);
             { size_t at = c->error_type[0] ? SIZE_MAX : emit_before(c, p, start, BC_YIELD, n, 1); patch(p, at, p->len); } break;
@@ -19701,7 +19686,7 @@ static Program *comprehension_begin(Parser *p, Node *n, EmitMark element) {
     Program *outer = p->emitting;
     Node *item = n->args, *fixed[3] = {item->kind == N_STAR || item->kind == N_MAPPING || n->op == N_DICT ? item->a : item};
     if (n->op == N_DICT && item->kind != N_MAPPING) fixed[1] = item->b;
-    int calls = c->pausing ? PAUSING : BODY, loads = c->string_source != 0;
+    int calls = BODY, loads = c->string_source != 0;
     /* A dictionary's or set's new value, emitted at its first item (emit_display), goes. */
     size_t at = element.steps.mark.at, display = n->op == N_DICT || n->op == N_SET;
     if (!outer || outer->calls != calls || outer->loads != loads || !emitted_operands(outer, fixed, NULL) ||
@@ -19731,7 +19716,7 @@ static int comprehension_ahead(Parser *p) {
 static Program *comprehension_apart(Parser *p, Node *n) {
     SPYContext *c = p->ctx;
     Program *outer = p->emitting;
-    int calls = c->pausing ? PAUSING : BODY, loads = c->string_source != 0;
+    int calls = BODY, loads = c->string_source != 0;
     if (!outer || (outer->calls == calls && outer->loads == loads) || n->scope || !comprehension_ahead(p)) return NULL;
     Program *program = allocate(c, sizeof(*program));
     if (!program || !(n->scope = scope_new(c, NULL, S_COMPREHENSION))) { mem_free(program); return NULL; }
@@ -19852,7 +19837,7 @@ static EmitMark apart_begin(Parser *p, Program **emitting, Program *modes) {
     if (program && grow(c, (void **)&p->aparts, &p->apart_cap, p->apart_len + 1, sizeof(*p->aparts))) { mem_free(program); program = NULL; }
     if (program) {
         p->aparts[p->apart_len++] = (struct Apart){NULL, -1, program};
-        program->calls = modes ? modes->calls : c->pausing ? PAUSING : BODY; program->loads = modes ? modes->loads : c->string_source != 0;
+        program->calls = modes ? modes->calls : BODY; program->loads = modes ? modes->loads : c->string_source != 0;
         if (modes) { program->namespace = modes->namespace; program->unbinds = modes->unbinds; }
     }
     p->emitting = program;
@@ -19892,7 +19877,7 @@ static int apart_took(Parser *p, Program *to, Node *value) {
 static Program *annotate_begin(SPYContext *c, Scope *scope, size_t line, int lazy) {
     Program *program = scope->flat = allocate(c, sizeof(*program));
     if (!program) return NULL;
-    program->calls = c->pausing ? PAUSING : BODY; program->loads = c->string_source != 0;
+    program->calls = BODY; program->loads = c->string_source != 0;
     size_t pc = emit_line(c, program, BC_CLASS, NULL, line, 12);
     if (pc != SIZE_MAX) program->items[pc].target = lazy;
     return program;
@@ -20051,7 +20036,7 @@ static EmitMark lambda_body(Parser *p, Node *n) {
     Program *program = p->emitting && body_scope(c, n) ? allocate(c, sizeof(*program)) : NULL;
     p->emitting = program;
     if (!program) return (EmitMark){0};
-    program->calls = c->pausing ? PAUSING : BODY; program->loads = c->string_source != 0;
+    program->calls = BODY; program->loads = c->string_source != 0;
     n->scope->flat = program;
     return emit_mark(p);
 }
@@ -20269,7 +20254,7 @@ static size_t part_steps(SPYContext *c, Program *p, const Part *t, size_t at, in
         x->op = BC_SET_TARGET; x->step = c->steps ? c->steps[BC_SET_TARGET] : NULL; x->arg = deletes;
         if (deletes) return length;
         if (pops && emit_line_before(c, p, at + length++, BC_POP, pop_line, 0) == SIZE_MAX) return 0;
-        if (stores_at && t->fused && !p->loads && p->calls != PAUSING) {
+        if (stores_at && t->fused && !p->loads) {
             size_t fused = emit_line_before(c, p, at, BC_STORE_AT, t->line, pops);
             if (fused == SIZE_MAX) return 0;
             patch(p, fused, at + ++length);
@@ -20546,11 +20531,8 @@ static void with_end(SPYContext *c, Program *p, uint32_t last, int asynchronous)
 /* The steps of arithmetic or a comparison n after its left operand's. */
 static void compile_operation(SPYContext *c, Program *p, Node *n) {
     if (n->kind == N_BINARY) { emit(c, p, BC_BINARY, n, n->op); return; }
-    if (!n->args->next && (n->args->op == O_IN || n->args->op == O_NOTIN ||
-                           (p->calls == PAUSING && (n->args->op == T_EQ || n->args->op == T_NE)))) {
-        /* A lone in is a BC_BINARY, whose container may be a generator,
-         * and so while pausing is a lone == or !=, whose operands' items
-         * may compare by a Python __eq__ (binary_operand). */
+    if (!n->args->next && (n->args->op == O_IN || n->args->op == O_NOTIN)) {
+        /* A lone in is a BC_BINARY, whose container may be a generator. */
         emit(c, p, BC_BINARY, n->args, n->args->op);
         return;
     }
@@ -20611,33 +20593,11 @@ static int unpacks_annotation(Node *n) {
     if (n->kind == N_ANNOTATIONS) for (Node *entry = n->args; entry; entry = entry->next) if (entry->a->kind == N_STAR) return 1;
     return 0;
 }
-/* Whether expression n loads a name, outside the functions in it. */
-static int loads_name(Node *n) {
-    if (!n || n->kind == N_LAMBDA || n->kind == N_COMPREHENSION) return 0;
-    if (n->kind == N_NAME) return 1;
-    if (n->loads) return n->loads - 1;
-    int loads = loads_name(n->a) || loads_name(n->b) || loads_name(n->c);
-    for (Node *a = n->args; a && !loads; a = a->next) loads = loads_name(a);
-    if (expression_kind(n->kind)) n->loads = (unsigned char)(loads + 1);
-    return loads;
-}
-/* Whether statement n, while calls can pause, loads a name through its
- * dictionary on the machine (name_load): an assignment's value or a
- * target's container, or an expression statement's. */
-static int pausing_loads(Program *p, Node *n) {
-    if (p->calls != PAUSING) return 0;
-    if (n->kind == N_EXPR) return loads_name(n->a);
-    if (n->kind != N_ASSIGN || n->op != '=') return 0;
-    if (loads_name(n->b) || (n->a->kind != N_NAME && loads_name(n->a))) return 1;
-    for (Node *t = n->args; t; t = t->next) if (t->kind != N_NAME && loads_name(t)) return 1;
-    return 0;
-}
 /* Whether n is an assignment BC_ASSIGN takes at hand: of one target, a
  * name or an item of literals or names, and a value at hand or an
- * operator on such, outside a class body and while no name load takes
- * steps (pausing_loads); a counter's is BC_INCREMENT's. */
+ * operator on such, outside a class body; a counter's is BC_INCREMENT's. */
 static int assigns_at_hand(Program *p, Node *n) {
-    if (n->kind != N_ASSIGN || n->args || increment(n) || p->namespace || pausing_loads(p, n) || expands(n, modes(p))) return 0;
+    if (n->kind != N_ASSIGN || n->args || increment(n) || p->namespace || expands(n, modes(p))) return 0;
     Node *t = n->a;
     return (t->kind == N_NAME || (t->kind == N_INDEX && t->stores_fused)) &&
            (item_at_hand(n->b) || operator_right(n->b));
@@ -20645,7 +20605,7 @@ static int assigns_at_hand(Program *p, Node *n) {
 /* Whether n is an assignment as assigns_at_hand takes, of arithmetic or a
  * list or tuple display. */
 static int assigns_steps(Program *p, Node *n) {
-    if (n->kind != N_ASSIGN || n->args || increment(n) || p->namespace || pausing_loads(p, n) || expands(n, modes(p))) return 0;
+    if (n->kind != N_ASSIGN || n->args || increment(n) || p->namespace || expands(n, modes(p))) return 0;
     Node *t = n->a;
     return (t->kind == N_NAME || (t->kind == N_INDEX && t->stores_fused)) && (operands_at_hand(n->b) || packed(n->b));
 }
@@ -21123,7 +21083,7 @@ static void compile_statement(SPYContext *c, Program *p, Node *n) {
     if (assigns_at_hand(p, n)) { compile_assignment(c, p, n); return; }
     /* A starred annotation unpacks on the machine (annotation_step); an
      * assignment of arithmetic to a target at hand takes its steps. */
-    if (!expands(n, modes(p)) && !unpacks_annotation(n) && !(p->display && n->kind == N_EXPR) && !pausing_loads(p, n) &&
+    if (!expands(n, modes(p)) && !unpacks_annotation(n) && !(p->display && n->kind == N_EXPR) &&
         !(assigns_steps(p, n))) {
         if (increment(n) && !p->namespace) {
             /* The sum, past the plain steps that run when it declines (increment_step). */
@@ -21169,8 +21129,8 @@ static void compile_statement(SPYContext *c, Program *p, Node *n) {
     case N_RETURN:
         /* A return of a name or literal returns it in its own step, before
          * the plain steps that run when the name is not at hand; one through
-         * a namespace, or any while calls can pause, takes those alone. */
-        branch = n->a && ((n->a->kind == N_NAME && !p->loads && p->calls != PAUSING) || n->a->constant);
+         * a namespace takes those alone. */
+        branch = n->a && ((n->a->kind == N_NAME && !p->loads) || n->a->constant);
         end = n->a ? n->a->steps_at : p->len;
         emit_absent(c, p, n->a); emit(c, p, BC_FLOW, n, FLOW_RETURN);
         if (branch && !c->error_type[0]) emit_before(c, p, end, BC_RETURN, n, 0);
@@ -21250,7 +21210,7 @@ static Body body_begin(Parser *p, Node *n, size_t depth) {
     size_t first_line = n && n->kind == N_DEF ? n->decorators ? n->decorators->line : n->line : 0;
     p->body = (Body){program, NULL, NULL, NULL, depth, !n, 1, 0, 0, 0, first_line, 0};
     if (!program) return enclosing;
-    program->calls = c->pausing ? PAUSING : BODY;
+    program->calls = BODY;
     program->namespace = n && n->kind == N_CLASS;
     program->unbinds = !n || program->namespace;
     program->loads = program->namespace || c->string_source;
