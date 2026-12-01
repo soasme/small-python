@@ -7,6 +7,7 @@ Unreleased (0.10.0):
 - builtins nested in builtins, such as filter over map(next), nest as deep as
   the stack budget allows, not the recursion limit, as in CPython
 - equality of nested mapping proxies nests as deep as that of dicts
+- `x |= y` of classes, None and sentinels makes their union instead of raising TypeError
 - a weak reference callback whose __callback__ cannot be cleared is reported
   as unraisable instead of raising in the running code
 - type.__dict__'s __doc__, __type_params__, __text_signature__, __module__ and

@@ -13474,12 +13474,6 @@ static SPYValue *sequence_binary(SPYContext *c, int op, SPYValue *a, SPYValue *b
         }
         return v;
     }
-    if (op == '|' && (a->type == SPY_CLASS || b->type == SPY_CLASS) &&
-        (a->type == SPY_CLASS || a->type == SPY_NONE) && (b->type == SPY_CLASS || b->type == SPY_NONE)) {
-        /* type.__or__ (PEP 604). */
-        SPYValue *args[] = {a, b};
-        return call_intrinsic(c, "_union", 2, args);
-    }
     const char *symbol = binary_symbol(op);
     /* Sequence concatenation reports the left operand's type. */
     if (op == '+' && (a->type == SPY_STRING || a->type == SPY_LIST || a->type == SPY_TUPLE))
@@ -38959,7 +38953,7 @@ static NO_INLINE SPYValue *class_item(SPYContext *c, Machine *m, Instruction *in
 static NO_INLINE int operator_intrinsic(SPYContext *c, Instruction *ins, SPYValue *x, SPYValue *y) {
     int op = 0, kind = step_operation(ins, &op), generic = 0;
     if (kind == OPERATE_INDEX && x->type == SPY_CLASS) class_item_function(c, x, &generic);
-    return generic || (kind == OPERATE_BINARY && class_union(op, x, y));
+    return generic || ((kind == OPERATE_BINARY || kind == OPERATE_INPLACE) && class_union(kind == OPERATE_BINARY ? op : operators[op - T_ADDEQ].token, x, y));
 }
 /* Whether x | y is type.__or__ of classes or None, one a class, whose
  * metaclasses take __or__ and __ror__ from type (unionable), the intrinsic
@@ -39411,7 +39405,8 @@ static NO_INLINE SPYValue *operator_call(SPYContext *c, Machine *m, Instruction 
         c->entering_kind = CALL_CHECKED;
         return bool_call(c, m, x, env);
     }
-    if (kind == OPERATE_BINARY && class_union(op, x, y)) return union_call(c, m, x, y, env);
+    if ((kind == OPERATE_BINARY || kind == OPERATE_INPLACE) && class_union(kind == OPERATE_BINARY ? op : operators[op - T_ADDEQ].token, x, y))
+        return union_call(c, m, x, y, env);
     if ((kind == OPERATE_BINARY ? op : kind == OPERATE_INPLACE ? operators[op - T_ADDEQ].token : 0) == '%' && percent_converts(c, x, y))
         return percent_call(c, m, x, y);
     /* == and != of dicts, a subclass's instance among them keeping its
@@ -44192,7 +44187,8 @@ static HOT Result run_steps(SPYContext *c, Machine *m, SPYValue *sent, SPYValue 
                 if (began) { a = b = NULL; break; }
             }
             if ((python_kinds(a, b) && (a->type == SPY_INSTANCE || b->type == SPY_INSTANCE || metaclassed(a) || metaclassed(b) || is_set(a))) ||
-                (UNLIKELY(ins->arg == T_MODEQ) && percent_converts(c, a, b)) || (UNLIKELY(ins->arg == T_OREQ) && merges(a, b))) {
+                (UNLIKELY(ins->arg == T_MODEQ) && percent_converts(c, a, b)) ||
+                (UNLIKELY(ins->arg == T_OREQ) && (merges(a, b) || class_union('|', a, b)))) {
                 x = a; y = b; goto operator_step;
             }
             machine_push(c, m, augmented(c, ins->arg, a, b)); break;

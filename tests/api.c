@@ -372,12 +372,66 @@ static void native_modules(const char *library) {
     dlclose(handle);
     spy_context_free(c);
 }
+/* The text of v, which it takes, is text. */
+static int text_is(SPYContext *c, SPYValue *v, const char *text) {
+    size_t n;
+    const char *s = v ? spy_as_string(c, v, &n) : NULL;
+    int same = s && n == strlen(text) && !memcmp(s, text, n);
+    spy_release(v);
+    return same;
+}
+/* A host's call of a native, and its protocol entry points, outside any
+ * step run the Python methods they reach in activations of their own:
+ * the intrinsics a generic alias and a union load, conversions, a class
+ * subscript, a property setter, __getattribute__ and __format__, and a
+ * set view's comparison. */
+static void host_protocols(void) {
+    SPYContext *c = spy_context_new();
+    assert(c);
+    execute(c, "class R:\n    def __repr__(self): return 'r'\n"
+               "class S:\n    def __str__(self): return 's'\n"
+               "class F:\n    def __format__(self, spec): return 'f' + spec\n"
+               "class G:\n    def __class_getitem__(cls, k): return k + 1\n"
+               "class P:\n    @property\n    def p(self): return 0\n    @p.setter\n    def p(self, v): self.seen = v\n"
+               "class A:\n    def __getattribute__(self, n): return n * 2\n"
+               "class M(type):\n    def __repr__(cls): return 'm'\n"
+               "class K(metaclass=M): pass\n"
+               "class Q:\n    @property\n    def __repr__(self): raise AttributeError\n");
+    SPYValue *getitem = spy_eval(c, "list.__class_getitem__", "host.py"), *integer_class = spy_eval(c, "int", "host.py");
+    assert(text_is(c, spy_repr(c, spy_call(c, getitem, 1, &integer_class)), "list[int]"));
+    SPYValue *or = spy_eval(c, "type.__or__", "host.py"), *text_class = spy_eval(c, "str", "host.py");
+    assert(text_is(c, spy_repr(c, spy_call(c, or, 2, (SPYValue *[]){integer_class, text_class})), "int | str"));
+    spy_release(getitem); spy_release(or); spy_release(text_class);
+    assert(text_is(c, spy_str(c, spy_eval(c, "S()", "host.py")), "s"));
+    assert(text_is(c, spy_str(c, spy_eval(c, "R()", "host.py")), "r"));
+    assert(text_is(c, spy_repr(c, spy_eval(c, "[R(), (R(),)]", "host.py")), "[r, (r,)]"));
+    assert(text_is(c, spy_repr(c, spy_eval(c, "K", "host.py")), "m"));
+    SPYValue *bare = spy_repr(c, spy_eval(c, "Q()", "host.py"));
+    assert(bare && !strncmp(spy_as_string(c, bare, &(size_t){0}), "<Q object at ", 13));
+    spy_release(bare);
+    SPYValue *g = spy_eval(c, "G", "host.py"), *one = spy_int(c, 1);
+    assert(integer(c, spy_get_item(c, g, one)) == 2);
+    SPYValue *p = spy_eval(c, "P()", "host.py"), *seven = spy_int(c, 7);
+    assert(!spy_set_attr(c, p, "p", seven) && integer(c, spy_get_attr(c, p, "seen")) == 7);
+    SPYValue *a = spy_eval(c, "A()", "host.py");
+    assert(text_is(c, spy_get_attr(c, a, "ab"), "abab"));
+    SPYValue *format = spy_eval(c, "format", "host.py"), *args[] = {spy_eval(c, "F()", "host.py"), spy_string(c, "x", 1)};
+    assert(text_is(c, spy_call(c, format, 2, args), "fx"));
+    SPYValue *max = spy_eval(c, "max", "host.py"), *sets[] = {spy_eval(c, "{1: 2}.keys()", "host.py"), spy_eval(c, "{1, 2}", "host.py")};
+    SPYValue *largest = spy_call(c, max, 2, sets);
+    assert(largest == sets[1]);
+    spy_release(largest);
+    for (int i = 0; i < 2; i++) { spy_release(args[i]); spy_release(sets[i]); }
+    spy_release(g); spy_release(one); spy_release(p); spy_release(seven); spy_release(a); spy_release(format); spy_release(max); spy_release(integer_class);
+    spy_context_free(c);
+}
 int main(int argc, char **argv) {
     if (argc != 2) {
         fputs("usage: tests/api LIBRARY   (a native module defining fib, as examples/fib.so)\n", stderr);
         return 2;
     }
     native_modules(argv[1]);
+    host_protocols();
     namespace_cycles();
     errno_classes();
     {
