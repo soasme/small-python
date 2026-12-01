@@ -49685,7 +49685,12 @@ static SPYValue *view_binary(SPYContext *c, int op, SPYValue *a, SPYValue *b) {
         if (c->error_type[0]) { spy_release(result); return NULL; }
         return result;
     }
-    if (extend_display(c, result, a)) { spy_release(result); return NULL; }
+    /* A keys view of an exact dict or frozendict is its dict's keys, their
+     * hashes kept (dictviews_to_set). */
+    if (extend_display(c, result, a->type == SPY_DICT_KEYS && is_dict(a->as.bound.self) ? a->as.bound.self : a)) {
+        spy_release(result);
+        return NULL;
+    }
     SPYValue *other = set_operand(c, b, 1);
     int which = op == '|' ? SET_UNION : op == '-' ? SET_DIFFERENCE : SET_SYMMETRIC;
     if (!other || set_combine(c, result, which, other)) { spy_release(other); spy_release(result); return NULL; }
@@ -55045,6 +55050,8 @@ static int slot_accepts(SPYContext *c, int type, SPYValue *other) {
     if (type == SPY_INT) return builtin_value(c, other, SPY_INT) != NULL;
     if (type == SPY_FLOAT) return builtin_value(c, other, SPY_INT) || builtin_value(c, other, SPY_FLOAT);
     if (type == SPY_COMPLEX) return builtin_value(c, other, SPY_INT) || builtin_value(c, other, SPY_FLOAT) || builtin_value(c, other, SPY_COMPLEX);
+    /* A set's operators take sets (PyAnySet_Check). */
+    if (type == SPY_SET || type == SPY_FROZENSET) return set_like(other);
     return 1;
 }
 static SPYValue *operand_value(SPYContext *c, SPYValue *other) {
