@@ -544,7 +544,8 @@ function's `spy_call` and the host's other entry points, such as
 function's `spy_callk` call runs on the machine and pauses). So do, as
 gaps the machine does not yet take, the Python `__hash__` and `__eq__`
 that a dict view's `&`, `|`, `-` and `^` call with a mapping, instance or
-class operand, or as methods such as `__or__`, the function a `__slots__` member named `__hash__` holds when `hash()` calls it, and the
+class operand, or as methods such as `__or__`, a special method a `__slots__` member holds, but for hashing, truth, a
+container's repr and builtins such as `len()` and `hash()`, and the
 Python `__repr__` of an `ImportError`'s name or path, or of an exception
 group's message or exceptions, when the error or group is shown inside a
 container. The engine counts
