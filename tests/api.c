@@ -401,7 +401,10 @@ static void host_protocols(void) {
                "class Items(type):\n    def __getitem__(cls, k): return k * 3\n"
                "class Indexed(metaclass=Items): pass\n"
                "class Failing(type):\n    @property\n    def __getitem__(cls): raise LookupError('lookup')\n"
-               "class Broken(metaclass=Failing): pass\n");
+               "class Broken(metaclass=Failing): pass\n"
+               "class Hidden(type):\n    @property\n    def __repr__(cls): raise AttributeError\n"
+               "class Shown(metaclass=Hidden): pass\n"
+               "class Wrong:\n    def __format__(self, spec): return 1\n");
     SPYValue *getitem = spy_eval(c, "list.__class_getitem__", "host.py"), *integer_class = spy_eval(c, "int", "host.py");
     assert(text_is(c, spy_repr(c, spy_call(c, getitem, 1, &integer_class)), "list[int]"));
     SPYValue *or = spy_eval(c, "type.__or__", "host.py"), *text_class = spy_eval(c, "str", "host.py");
@@ -437,6 +440,13 @@ static void host_protocols(void) {
     SPYValue *largest = spy_call(c, max, 2, sets);
     assert(largest == sets[1]);
     spy_release(largest);
+    SPYValue *shown = spy_repr(c, spy_eval(c, "Shown", "host.py"));
+    assert(shown && !strncmp(spy_as_string(c, shown, &(size_t){0}), "<Hidden object at ", 18));
+    spy_release(shown);
+    SPYValue *wrong = spy_eval(c, "Wrong()", "host.py"), *empty = spy_string(c, "", 0);
+    assert(!spy_call(c, format, 2, (SPYValue *[]){wrong, empty}) && !strcmp(spy_error_message(c), "Wrong.__format__() must return a str, not int"));
+    spy_clear_error(c);
+    spy_release(wrong); spy_release(empty);
     for (int i = 0; i < 2; i++) { spy_release(args[i]); spy_release(sets[i]); }
     spy_release(g); spy_release(one); spy_release(p); spy_release(seven); spy_release(a); spy_release(format); spy_release(max); spy_release(integer_class);
     spy_context_free(c);
