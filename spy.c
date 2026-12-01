@@ -11464,32 +11464,6 @@ static int plain_call(Node *n) {
 static int sort_call(Node *n) {
     return n->a->kind == N_NAME ? !strcmp(n->a->name.text, "sorted") : n->a->kind == N_ATTR && !strcmp(n->a->name.text, "sort");
 }
-/* Whether plain call n names print, or repr, ascii, str or format of one
- * argument, whose arguments' Python __str__, or a list's or tuple's items'
- * __repr__, the step of a call with its operands on the stack calls
- * (print_from, repr_call, ascii_call), or getattr or delattr of two or setattr of
- * three, whose attribute's Python getter, setter or deleter it calls
- * (getattr_call, setattr_call). */
-static int text_call(Node *n) {
-    if (n->a->kind != N_NAME || !n->args) return 0;
-    const char *name = n->a->name.text;
-    return !strcmp(name, "print") || (!n->args->next && (!strcmp(name, "repr") || !strcmp(name, "ascii") || !strcmp(name, "str") || !strcmp(name, "format"))) ||
-           ((!strcmp(name, "getattr") || !strcmp(name, "delattr")) && n->args->next && !n->args->next->next) ||
-           (!strcmp(name, "setattr") && n->args->next && n->args->next->next && !n->args->next->next->next);
-}
-/* Whether call node n may be index, count or remove of one item, index
- * with its start and stop too, or min or max of positional arguments,
- * whose items' Python comparisons the step of a call with its operands on
- * the stack calls (search_call, fold_call). */
-static int comparing_call(Node *n) {
-    if (!n->args) return 0;
-    size_t argc = 0;
-    for (Node *a = n->args; a; a = a->next, argc++) if (a->kind == N_STAR || a->kind == N_KEYWORD || a->kind == N_MAPPING) return 0;
-    if (n->a->kind == N_NAME) return !strcmp(n->a->name.text, "min") || !strcmp(n->a->name.text, "max");
-    if (n->a->kind != N_ATTR) return 0;
-    const char *name = n->a->name.text;
-    return argc == 1 ? !strcmp(name, "index") || !strcmp(name, "count") || !strcmp(name, "remove") : argc <= 3 && !strcmp(name, "index");
-}
 /* A call of at most 8 positional and keyword arguments, with a keyword. */
 static int keyword_plain_call(Node *n) {
     size_t argc = 0, keywords = 0;
@@ -19529,7 +19503,7 @@ static void compile_node(SPYContext *c, Program *p, Node *n) {
     }
     case N_CALL:
         if (plain_call(n) && (n->a->kind == N_ATTR || at_hand(n->a)) && !(n->a->kind == N_ATTR ? receiver_expands(n->a, modes(p)) : expands(n->a, modes(p))) && !list_expands(n->args, modes(p)) &&
-            !sort_call(n) && fused_arguments(n) && (p->calls != PAUSING || (!text_call(n) && !comparing_call(n)))) {
+            !sort_call(n) && fused_arguments(n)) {
             /* The fused call, then its plain steps. */
             compile_stack_call(c, p, n);
             size_t fused = c->error_type[0] ? SIZE_MAX : emit_before(c, p, start, BC_CALLF, n, 0);
