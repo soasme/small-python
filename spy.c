@@ -1506,7 +1506,7 @@ static void list_clear(SPYValue *list) {
     for (size_t i = 0; i < len; i++) spy_release(items[i]);
     mem_free(items);
 }
-static void swap_contents(SPYValue *a, SPYValue *b) {
+static NO_INLINE void swap_contents(SPYValue *a, SPYValue *b) {
     unsigned char swap[sizeof(a->as)];
     size_t size = value_size(a->type) - offsetof(SPYValue, as);
     memcpy(swap, &a->as, size); memcpy(&a->as, &b->as, size); memcpy(&b->as, swap, size);
@@ -5581,7 +5581,7 @@ static void defer_future(Parser *p, const char *message) {
     p->future_error = p->future_text; p->future_line = peek(p)->line;
     p->future_start = peek(p)->start; p->future_end = peek(p)->start + peek(p)->len;
 }
-static void defer(Parser *p, const char *message) {
+static NO_INLINE void defer(Parser *p, const char *message) {
     if (p->deferred) return;
     put_text(p->deferred_text, sizeof(p->deferred_text), message);
     p->deferred = p->deferred_text; p->deferred_line = peek(p)->line;
@@ -5595,7 +5595,7 @@ static void defer_node(Parser *p, Node *n, const char *message) {
     p->deferred_line = n->line;
     if (n->spanned) p->deferred_start = n->start, p->deferred_end = n->end;
 }
-static int expect(Parser *p, int kind, const char *message) {
+static NO_INLINE int expect(Parser *p, int kind, const char *message) {
     if (take(p, kind)) return 1;
     syntax(p, at(p, T_WALRUS) ? "invalid syntax" : message); return 0;
 }
@@ -5637,7 +5637,7 @@ static void span_block(Parser *p, Node *n, size_t first) {
 static Site site_of(Node *);
 /* A comprehension spanned once its brackets closed, after it completed: its scope's site. */
 static void scope_spanned(Node *n) { if (n->kind == N_COMPREHENSION && n->scope) n->scope->site = site_of(n); }
-static Node *span(Parser *p, Node *n, size_t first) {
+static NO_INLINE Node *span(Parser *p, Node *n, size_t first) {
     if (n && !n->spanned && p->pos > first) {
         Token *last = &p->tokens[p->pos - 1];
         n->start = p->tokens[first].start; n->end = last->start + last->len; n->spanned = 1;
@@ -7341,7 +7341,7 @@ static Node *target_error(Parser *p, Node *n, int type) {
     return place_error(p, n, 1 + type, message);
 }
 /* Place i of n, that of place j of its part o (o itself when SELF); -1 on an error. */
-static int place_from(SPYContext *c, Node *n, int i, Node *o, int j) {
+static NO_INLINE int place_from(SPYContext *c, Node *n, int i, Node *o, int j) {
     int where = o->places[j];
     if ((where == SPOT_SELF || where == SPOT_AT) && !n->spots && !(n->spots = allocate(c, PLACES * sizeof(Spot)))) return -1;
     if (where == SPOT_SELF || where == SPOT_AT) n->spots[i] = where == SPOT_AT ? o->spots[j] : (Spot){j && j < PLACE_DEBUG ? expression_name(o) : NULL, o->start, o->end, o->line, o->spanned};
@@ -10824,7 +10824,7 @@ static void scope_define(Node *n) {
 }
 /* The scope of body n, made when its program or an instruction making
  * it first needs it; NULL with an error. */
-static Scope *body_scope(SPYContext *c, Node *n) {
+static NO_INLINE Scope *body_scope(SPYContext *c, Node *n) {
     if (!n->scope) n->scope = scope_new(c, NULL, n->kind == N_CLASS ? S_CLASS : n->kind == N_COMPREHENSION ? S_COMPREHENSION : S_FUNCTION);
     return n->scope;
 }
@@ -13383,7 +13383,7 @@ static NO_INLINE SPYValue *operand_error(SPYContext *c, const char *op, SPYValue
 static SPYValue *buffer_export(SPYContext *, size_t, SPYValue *const *, SPYValue *, void *);
 /* Whether v is an instance whose class has a __buffer__ of its own, not
  * the one bytes and bytearray export their contents by. */
-static int own_buffer(SPYValue *v) {
+static NO_INLINE int own_buffer(SPYValue *v) {
     SPYValue *function = v->type == SPY_INSTANCE ? class_lookup(v->as.map.parent, "__buffer__") : NULL;
     return function && !(function->type == SPY_NATIVE && function->as.native.kwcall == buffer_export);
 }
@@ -15061,7 +15061,7 @@ static int data_descriptor(SPYValue *value) {
 }
 /* A data descriptor that takes precedence over the instance dictionary on
  * reads: one without __get__ yields to a value stored there. */
-static int data_descriptor_get(SPYValue *value) {
+static NO_INLINE int data_descriptor_get(SPYValue *value) {
     return data_descriptor(value) && (value->type != SPY_INSTANCE || class_lookup(value->as.map.parent, "__get__"));
 }
 /* Whether super subclass instance v's class takes super's own __get__. */
@@ -17809,7 +17809,7 @@ static int wrapper_arguments(SPYContext *c, const char *name, size_t argc, SPYVa
     return c->error_type[0] ? -1 : 0;
 }
 /* A method of owner taking min to max positional arguments and no keywords. */
-static int positional_only(SPYContext *c, const char *owner, const char *name, size_t min, size_t max, size_t argc, SPYValue *keywords) {
+static NO_INLINE int positional_only(SPYContext *c, const char *owner, const char *name, size_t min, size_t max, size_t argc, SPYValue *keywords) {
     if (keywords && keywords->as.map.len) errorf(c, "TypeError", "%s.%s() takes no keyword arguments", owner, name);
     else if (argc < min || argc > max) method_arity(c, owner, name, min, max, argc);
     return c->error_type[0] ? -1 : 0;
@@ -18946,7 +18946,7 @@ static SPYValue *suspended_delegate(SPYContext *c, SPYValue *value) {
     return !value->as.generator.running && m && m->awaiting >= AWAIT_DELEGATE && m->delegate ?
            spy_retain(m->operation ? m->operation : m->awaited ? m->awaited : m->delegate) : spy_none(c);
 }
-static void free_program(Program *code) {
+static NO_INLINE void free_program(Program *code) {
     if (!code) return;
     for (ImportRecord *r = code->imports, *next; r; r = next) { next = r->next; mem_free(r); }
     for (Operand *o = code->operands, *next; o; o = next) { next = o->next; mem_free(o); }
@@ -28944,7 +28944,7 @@ static SPYValue *manager_error(SPYContext *c, SPYValue *manager, int async, int 
 }
 /* Whether v is callable: its type defines __call__, whatever reading it
  * would give, or v is a builtin callable. */
-static int callable_value(SPYContext *c, SPYValue *v) {
+static NO_INLINE int callable_value(SPYContext *c, SPYValue *v) {
     return (special_dispatch(v) && class_lookup(value_class(c, v), "__call__")) || v->type == SPY_CLASS || v->type == SPY_STATICMETHOD ||
            v->type == SPY_FUNCTION || v->type == SPY_NATIVE || v->type == SPY_BOUND_METHOD || v->type == SPY_METHOD || builtin_classmethod(v);
 }
@@ -31726,7 +31726,7 @@ static int getitem_iterated(SPYContext *c, SPYValue *v) {
 /* Whether a call gives iterator v's next items (next_call_of): a map's,
  * a filter's, a __getitem__ or reversed one's over an instance, or one
  * that adapts a map's (adapts). */
-static int called_iterator(SPYValue *v) {
+static NO_INLINE int called_iterator(SPYValue *v) {
     if (v->type != SPY_ITERATOR) return 0;
     int kind = v->as.iterator.kind;
     return kind == I_MAP || kind == I_FILTER ||
@@ -33955,7 +33955,7 @@ static SPYValue *consumer_hashed(SPYContext *c, Machine *m, SPYValue *ctx, SPYVa
 /* The function on the machine that calling v calls with v's self first:
  * a bound method's, or a Python __call__ of an instance's class or a
  * class's metaclass; borrowed, or NULL. */
-static SPYValue *bound_function(SPYContext *c, SPYValue *v) {
+static NO_INLINE SPYValue *bound_function(SPYContext *c, SPYValue *v) {
     SPYValue *function = v->type == SPY_METHOD ? v->as.method.function :
                          v->type == SPY_INSTANCE ? class_lookup(v->as.map.parent, "__call__") :
                          metaclassed(v) ? class_lookup(v->as.map.meta, "__call__") : NULL;
@@ -40634,7 +40634,7 @@ static SPYValue *slice_part(SPYContext *c, SPYValue *s) {
 /* The Python __setitem__ or __delitem__, as name, of instance object's
  * class, also of a builtin's subclass overriding it, or of a class's
  * metaclass, borrowed, or NULL. */
-static SPYValue *store_function(SPYContext *c, SPYValue *object, const char *name) {
+static NO_INLINE SPYValue *store_function(SPYContext *c, SPYValue *object, const char *name) {
     SPYValue *owner = object->type == SPY_INSTANCE ? object->as.map.parent : metaclassed(object) ? object->as.map.meta : NULL;
     SPYValue *function = !owner || builtin_base(c, object, name, NULL) ? NULL : class_lookup(owner, name);
     return function && machine_function(c, function) ? function : NULL;
