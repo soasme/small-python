@@ -35527,6 +35527,7 @@ static ALWAYS_INLINE int attribute_owner(SPYValue *v) {
 }
 /* Call callee on argc arguments argv, which have a free slot before
  * them for a self (init_enter) and room for one more after. */
+static ALWAYS_INLINE SPYValue *searched(SPYValue *, int, size_t, SPYValue *const *, int *);
 static ALWAYS_INLINE SPYValue *operand_dispatch(SPYContext *c, Machine *m, AttributeOperand *at, SPYValue *callee, int method, size_t argc,
                                                 SPYValue **argv, SPYValue **env) {
     /* A call on the machine takes the arguments and the callee. */
@@ -35548,11 +35549,14 @@ static ALWAYS_INLINE SPYValue *operand_dispatch(SPYContext *c, Machine *m, Attri
                                 UNLIKELY(keyed_lookup(callee, method)))) ||
                       /* a slice's parts (slice_part), a list's or tuple's search (search_call) */
                       method == M_INDICES ||
-                      ((method == M_INDEX || method == M_COUNT || method == M_REMOVE) && (callee->type == SPY_LIST || callee->type == SPY_TUPLE))) ||
+                      ((method == M_INDEX || method == M_COUNT || method == M_REMOVE) &&
+                       (builtin_value(c, callee, SPY_LIST) || builtin_value(c, callee, SPY_TUPLE)))) ||
         (argc && (argv[0]->type == SPY_GENERATOR || argv[0]->type == SPY_ITERATOR || argv[0]->type == SPY_COROUTINE_ITERATOR ||
                   argv[0]->type == SPY_ASYNC_GENERATOR_ASEND || argv[0]->type == SPY_ASYNC_GENERATOR_ATHROW || argv[0]->type == SPY_ANEXT_AWAITABLE)) ||
         /* type.__call__ of a class (unbound_called) */
         (callee->type == SPY_NATIVE && ((argc && argv[0]->type == SPY_CLASS && (argv[0]->as.map.meta || callee->as.native.kwcall == type_method)) ||
+                                        /* list.index of a list, and the like (slot_searched) */
+                                        (callee->as.native.kwcall == slot_call && searched(callee, -1, argc, argv, &(int){0})) ||
                                         /* memoryview.release() of a view (native_entered), len() of
                                          * a mappingproxy (proxy_unwrapped) */
                                         (argc == 1 && ((UINT64_C(1) << argv[0]->type & (UINT64_C(1) << SPY_INSTANCE | UINT64_C(1) << SPY_MEMORYVIEW |
