@@ -12395,6 +12395,13 @@ static SPYValue *sequence_measured(SPYContext *c, Machine *m, SPYValue *o, SPYVa
     spy_release(length);
     return length_hinted(c, m, o, NULL);
 }
+/* Whether v's LengthHint (7.7.7) calls Python: an instance's __len__,
+ * or else its __length_hint__, or the __len__ of the instance a sequence
+ * iterator v goes over (instance_special). */
+static int hint_calls(SPYContext *c, SPYValue *v) {
+    SPYValue *o = sequence_iterator(v) ? v->as.iterator.source : v;
+    return o->type == SPY_INSTANCE && (instance_special(c, o, "__len__") || (o == v && instance_special(c, o, "__length_hint__")));
+}
 static SPYValue *length_hint(SPYContext *c, Machine *m, SPYValue *o) {
     SPYValue *function = instance_special(c, sequence_iterator(o) ? o->as.iterator.source : o, "__len__");
     if (function) return special_callk(c, m, function, sequence_iterator(o) ? o->as.iterator.source : o, 0, NULL, NULL,
@@ -32082,7 +32089,7 @@ static NO_INLINE int consumer_id(SPYContext *c, SPYValue *callee, int method, si
     /* So do bytes(), bytearray() and bytearray.extend() of bytes by Python __index__. */
     int bytes = callee == c->types[SPY_BYTES] || callee == c->types[SPY_BYTEARRAY] || bytes_extend(callee);
     if (!argc || (argc > 1 && updates != -1 ? 0 : mapping ? !keys_function(c, argv[0], &(int){0}) && !asked_function(c, argv[0], "keys") :
-                  !machine_source(c, argv[0]) && !(sets && hashed_items(c, argv[0])) && !(bytes && indexed_items(c, argv[0])) &&
+                  !machine_source(c, argv[0]) && !hint_calls(c, argv[0]) && !(sets && hashed_items(c, argv[0])) && !(bytes && indexed_items(c, argv[0])) &&
                   !(updates != -1 && compared_items(c, set_storage(callee->as.method.self), argv[0], (int)((intptr_t)function->as.native.data & 255))) && !(updates == B_SET_DISJOINT && set_storage(argv[0]) != argv[0]) &&
                   !(pairs && hashed_pairs(c, argv[0])) && !((sets || pairs) && zip_hashed(c, argv[0])))) return -1;
     int id = method >= 0 ? method == M_JOIN && callee->type == SPY_STRING ? B_JOIN :
@@ -32610,7 +32617,7 @@ static SPYValue *unpack_counted(SPYContext *c, Machine *m, Frame *f, size_t line
 static NO_INLINE int extend_step(SPYContext *c, Machine *m, SPYValue *display, SPYValue *a, int arg, int hints) {
     SPYValue *keys = (a->type == SPY_INSTANCE || a->type == SPY_FUNCTION) && display->type == SPY_DICT ? keys_function(c, a, &(int){0}) : NULL;
     int merging = keys && (machine_function(c, keys) || getitem_function(c, a));
-    if (!merging && ((!machine_items(c, a) &&
+    if (!merging && ((!machine_items(c, a) && !(hints && hint_calls(c, a)) &&
                       !(is_set(display) && hashed_items(c, a))) || is_dict(display))) {
         (hints ? extend_list : extend_display)(c, display, a);
         if (arg) seal_tuple(c, display);
@@ -32658,8 +32665,9 @@ static NO_INLINE int keywords_merge(SPYContext *c, Machine *m, SPYValue *keyword
  * its consumer began, else -1, the list extended or an error pending; 0
  * for any other source, both kept. */
 static NO_INLINE int list_augments(SPYContext *c, Machine *m, SPYValue *list, SPYValue *source) {
-    if ((source->type == SPY_INSTANCE && (source->as.map.base || class_lookup(source->as.map.parent, "__radd__"))) ||
-        !machine_source(c, source) || (called_iterator(source) && !sequence_iterator(source) && !next_calls(c, source))) return 0;
+    int hints = hint_calls(c, source);
+    if ((source->type == SPY_INSTANCE && ((source->as.map.base && !hints) || class_lookup(source->as.map.parent, "__radd__"))) ||
+        (!machine_source(c, source) && !hints) || (called_iterator(source) && !sequence_iterator(source) && !next_calls(c, source))) return 0;
     if (machine_push(c, m, list)) { spy_release(source); return -1; }
     return extend_step(c, m, list, source, 0, 1) ? 1 : -1;
 }
@@ -33179,10 +33187,10 @@ static NO_INLINE int key_consumer(SPYContext *c, Machine *m, SPYValue *callee, s
         if (iter) { callk(c, m, iter, 0, NULL, keyed_iterated, spy_retain(argv[0])); spy_release(iter); }
         return 1;
     }
-    if (positional == 1 && machine_source(c, argv[0])) {
-        /* A sort's items the machine takes are collected first, as list()
-         * does; the keyed block then replaces the collecting one
-         * (consumer_took). */
+    if (positional == 1 && (machine_source(c, argv[0]) || (keyed == KEY_SORT && hint_calls(c, argv[0])))) {
+        /* A sort's items the machine takes, or whose length hint it asks,
+         * are collected first, as list() does; the keyed block then
+         * replaces the collecting one (consumer_took). */
         SPYValue *keywords = value_new(c, SPY_DICT);
         for (size_t i = 0; keywords && i < kwc; i++)
             if (map_append(c, keywords, kw[i].key, kw[i].value, kw[i].hash)) { spy_release(keywords); keywords = NULL; }
