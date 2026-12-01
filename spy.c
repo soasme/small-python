@@ -349,6 +349,7 @@ struct Node {
     Items *items; /* A list's or tuple's items, folded. */
     SPYValue *folded; /* A negated number's value, until its statement ends (nodes_finish). */
     TestPlan *tested; /* A not's, emitted, as its operand's test (branch_parsed). */
+    Program *apart; /* Its steps, parsed apart, while the parse holds them (apart_end). */
     int operation; /* An operator's fused operation plus one, as it completes (fused_operation). */
     uint32_t steps_at, steps_end; /* Its steps, once emitted as it was parsed (F_EMITTED). */
     uint32_t object_end; /* An attribute's or item's object's steps' end plus one, once emitted, as it completes. */
@@ -4857,9 +4858,8 @@ typedef struct Parser {
      * the statement (a module's are all conditional), the next index. */
     int collecting, conditional, annotation_index;
     /* The expressions parsed apart, each with its own program (apart_end),
-     * known by node and by where and what it is, the node being freed with
-     * its line. */
-    struct Apart { Node *value; const char *start; int kind; Program *program; } *aparts; size_t apart_len, apart_cap;
+     * and where and what its value is (Node.apart). */
+    struct Apart { const char *start; int kind; Program *program; } *aparts; size_t apart_len, apart_cap;
     int matching; /* A case's patterns parsed, its values apart (pattern_apart). */
     int awaits; /* The awaits and async for clauses parsed (comprehension). */
     int inline_suite; /* Parsing the simple statements after a header's ':' on its line. */
@@ -19890,7 +19890,7 @@ static EmitMark apart_begin(Parser *p, Program **emitting, Program *modes) {
     Program *program = allocate(c, sizeof(*program));
     if (program && grow(c, (void **)&p->aparts, &p->apart_cap, p->apart_len + 1, sizeof(*p->aparts))) { mem_free(program); program = NULL; }
     if (program) {
-        p->aparts[p->apart_len++] = (struct Apart){NULL, NULL, -1, program};
+        p->aparts[p->apart_len++] = (struct Apart){NULL, -1, program};
         program->calls = modes ? modes->calls : c->pausing ? PAUSING : BODY; program->loads = modes ? modes->loads : c->string_source != 0;
         if (modes) { program->namespace = modes->namespace; program->unbinds = modes->unbinds; }
     }
@@ -19909,7 +19909,7 @@ static int apart_end(Parser *p, Node *value, Program *emitting, EmitMark from) {
     Program *program = p->emitting;
     if (program && value && (value->flags & F_EMITTED) && !value->steps_at && value->steps_end == program->len) {
         for (size_t i = p->apart_len; i--;)
-            if (p->aparts[i].program == program) p->aparts[i] = (struct Apart){value, value->start, value->kind, program};
+            if (p->aparts[i].program == program) p->aparts[i] = (struct Apart){value->start, value->kind, program}, value->apart = program;
     } else if (program) { emit_back(p, from); apart_detach(p, program); free_program(program); }
     p->emitting = emitting;
     return c->error_type[0] ? -1 : 0;
@@ -19918,10 +19918,10 @@ static int apart_end(Parser *p, Node *value, Program *emitting, EmitMark from) {
  * after to's. Whether they were: not when an error undid them. */
 static int apart_took(Parser *p, Program *to, Node *value) {
     size_t i = p->apart_len;
-    while (i-- && (p->aparts[i].value != value || p->aparts[i].start != value->start || p->aparts[i].kind != value->kind)) {}
+    while (i-- && (p->aparts[i].program != value->apart || p->aparts[i].start != value->start || p->aparts[i].kind != value->kind)) {}
     if (i == SIZE_MAX) return 0;
     Program *from = p->aparts[i].program;
-    p->aparts[i] = p->aparts[--p->apart_len];
+    p->aparts[i] = p->aparts[--p->apart_len]; value->apart = NULL;
     int moved = !emit_take(p->ctx, from, (Mark){0, NULL}, 0, from->values_len, to);
     free_program(from);
     return moved;
