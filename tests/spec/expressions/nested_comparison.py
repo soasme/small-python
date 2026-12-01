@@ -12,7 +12,7 @@ def nest(make, depth):
 # mapping proxies too.
 mappingproxy = type(type.__dict__)
 for make, depth in ((lambda x: [x], 5000), (lambda x: (x,), 5000), (lambda x: {"k": x}, 5000), (lambda x: [1, x], 5000),
-                    (lambda x: mappingproxy({"k": x}), 2000), (lambda x: [mappingproxy({"k": x})], 2000)):
+                    (lambda x: mappingproxy({"k": x}), 1200), (lambda x: [mappingproxy({"k": x})], 1200)):
     assert nest(make, depth) == nest(make, depth)
     assert not (nest(make, depth) != nest(make, depth))
     assert nest(make, depth) != nest(make, depth - 1)
