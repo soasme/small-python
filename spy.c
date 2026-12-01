@@ -3770,7 +3770,7 @@ static SPYValue *name_missed(SPYContext *c, Machine *m, SPYValue *state, SPYValu
     }
     return name_searched(c, m, state, result);
 }
-/* The continuation that gives the result as it is (name_from, a mappingproxy's call). */
+/* The continuation that gives the result as it is (name_from, a mappingproxy's call, a pattern's or computed attribute's). */
 static SPYValue *unchanged(SPYContext *c, Machine *m, SPYValue *ctx, SPYValue *result) { (void)c; (void)m; (void)ctx; return result; }
 /* None for a call's value, which it takes; an error passes. */
 static SPYValue *none_returned(SPYContext *c, Machine *m, SPYValue *ctx, SPYValue *result) {
@@ -14797,11 +14797,6 @@ static SPYValue *wrapper_computed(SPYContext *c, Machine *m, SPYValue *v, const 
     spy_release(ctx);
     return abstract_next(c, m, state, 0);
 }
-/* A computed attribute's value (wrapper_computed), for its read. */
-static SPYValue *wrapper_value(SPYContext *c, Machine *m, SPYValue *ctx, SPYValue *value) {
-    (void)c; (void)m; (void)ctx;
-    return value;
-}
 /* The truth of callable.__isabstractmethod__, absent meaning false. */
 static SPYValue *abstract_flag(SPYContext *c, SPYValue *const *callables, size_t n) {
     for (size_t i = 0; i < n; i++) {
@@ -15072,7 +15067,6 @@ static int super_get_inherited(SPYContext *c, SPYValue *v) {
 /* super.__get__ of self, storage its super, for object, NULL for None:
  * an unbound super binds to object, a subclass's by calling its class, a
  * call step on the step's machine (property_copy). */
-static SPYValue *unchanged(SPYContext *, Machine *, SPYValue *, SPYValue *);
 /* A super's __thisclass__: None for one super.__new__ made, unbound. */
 static SPYValue *super_this(SPYContext *c, SPYValue *v) { return v->as.super.type ? v->as.super.type : c->none; }
 static SPYValue *super_get(SPYContext *c, SPYValue *self, SPYValue *storage, SPYValue *object) {
@@ -28388,14 +28382,6 @@ static NO_INLINE SPYValue *reduce_begin(SPYContext *c, Machine *m, SPYValue *sel
     spy_release(key);
     return result;
 }
-/* What a property's setter or deleter that property.__set__ or
- * __delete__ called returned in result: None for it. */
-static SPYValue *property_called(SPYContext *c, Machine *m, SPYValue *ctx, SPYValue *result) {
-    (void)m; (void)ctx;
-    if (!result) return NULL;
-    spy_release(result);
-    return spy_none(c);
-}
 static SPYValue *type_method(SPYContext *, size_t, SPYValue *const *, SPYValue *, void *);
 static SPYValue *native_entered_rest(SPYContext *, Machine *, SPYValue *, size_t, SPYValue *const *, SPYValue **);
 
@@ -30273,11 +30259,6 @@ static int match_mapping_subject(SPYContext *c, SPYValue *subject) {
 static SPYValue *unpack_counted(SPYContext *, Machine *, Frame *, size_t, size_t, size_t);
 static int checks_call_rest(SPYContext *, Machine *, int, size_t, SPYValue *const *, SPYValue **);
 static int instance_check(SPYContext *, SPYValue *, SPYValue *, int, size_t);
-/* What a pattern step's call returned, as it is. */
-static SPYValue *pattern_given(SPYContext *c, Machine *m, SPYValue *ctx, SPYValue *result) {
-    (void)c; (void)m; (void)ctx;
-    return result;
-}
 /* Whether the length a P_LENGTH step's len() returned is its count,
  * ctx twice it, or with ctx odd at least that. */
 static SPYValue *pattern_measured(SPYContext *c, Machine *m, SPYValue *ctx, SPYValue *length) {
@@ -30413,7 +30394,7 @@ static NO_INLINE SPYValue *pattern_step(SPYContext *c, Machine *m, Frame *f, Ins
         }
         SPYValue *args = tuple_of(c, 1, &v), *want = args && (ins->arg & 31) == P_LENGTH ? spy_int(c, (int64_t)ins->target << 1 | ins->other) : NULL;
         if (!args || ((ins->arg & 31) == P_LENGTH && !want)) { spy_release(args); return NULL; }
-        return step_callk(c, m, spy_retain(c->pattern_calls[0]), args, want ? pattern_measured : pattern_given, want);
+        return step_callk(c, m, spy_retain(c->pattern_calls[0]), args, want ? pattern_measured : unchanged, want);
     }
     case P_IS: {
         SPYValue *same = spy_bool(c, top[-1] == v);
@@ -30490,7 +30471,7 @@ static NO_INLINE SPYValue *pattern_step(SPYContext *c, Machine *m, Frame *f, Ins
         if (machine_push(c, m, spy_retain(c->unbound)) || machine_push(c, m, spy_retain(c->unbound))) return NULL;
         if (is_dict(subject)) return spy_retain(c->unbound);
         SPYValue *get = attribute_step(c, subject, "get");
-        return pattern_left(c, get) ? pattern_getter(c, m, subject, "get", pattern_given, NULL) : get;
+        return pattern_left(c, get) ? pattern_getter(c, m, subject, "get", unchanged, NULL) : get;
     }
     case P_LOOKUP: {
         /* subject, the size keys, missing, the keys seen, get, then the operand values found. */
@@ -35651,7 +35632,8 @@ static SPYValue *keyword_compared(SPYContext *c, Machine *m, SPYValue *state, SP
 static void method_drop(Machine *m, int argc) {
     machine_cut(m, m->len - (size_t)argc - 1);
 }
-/* The value method call method_got called, callee released. */
+/* The value a call returned, its ctx released: the callee method_got
+ * called, or type_union's operands. */
 static SPYValue *method_called(SPYContext *c, Machine *m, SPYValue *callee, SPYValue *result) {
     (void)c; (void)m;
     spy_release(callee);
@@ -41487,8 +41469,8 @@ static NO_INLINE SPYValue *getter_call(SPYContext *c, Machine *m, AttributeOpera
     }
     if (UNLIKELY(c->annotating >= 3)) {
         /* A computed attribute (wrapper_computes) or a lazily named submodule (lazy_attribute) read on m. */
-        SPYValue *result = c->annotating == 3 ? wrapper_computed(c, m, v, at->name->text, wrapper_value, NULL) :
-                           lazy_attribute(c, m, v, at->name->text, wrapper_value, NULL);
+        SPYValue *result = c->annotating == 3 ? wrapper_computed(c, m, v, at->name->text, unchanged, NULL) :
+                           lazy_attribute(c, m, v, at->name->text, unchanged, NULL);
         c->annotating = 0;
         if (result) machine_push(c, m, result);
         return NULL;
@@ -54907,8 +54889,8 @@ static NO_INLINE SPYValue *native_entered_rest(SPYContext *c, Machine *m, SPYVal
         return property_missingk(c, m, p, argv[0], op);
     if (p && (op == DESCR_SET || op == DESCR_DELETE) && argc == (size_t)(op == DESCR_SET) + 1 &&
         machine_function(c, (function = op == DESCR_SET ? p->as.property.set : p->as.property.del))) {
-        /* property.__set__ and __delete__ call their function on m, giving None (property_called). */
-        callk(c, m, function, argc, (SPYValue *[]){spy_retain(argv[0]), argc > 1 ? spy_retain(argv[1]) : NULL}, property_called, NULL);
+        /* property.__set__ and __delete__ call their function on m, giving None (none_returned). */
+        callk(c, m, function, argc, (SPYValue *[]){spy_retain(argv[0]), argc > 1 ? spy_retain(argv[1]) : NULL}, none_returned, NULL);
         return NULL;
     }
     if (op != DESCR_GET) return NULL;
@@ -55766,11 +55748,6 @@ static SPYValue *type_union(SPYContext *c, SPYValue *left, SPYValue *right, SPYV
 }
 /* type_union on m of ctx's left, right and other operand, which it
  * takes: each intrinsic m's call (callk). */
-static SPYValue *union_made(SPYContext *c, Machine *m, SPYValue *ctx, SPYValue *result) {
-    (void)c; (void)m;
-    spy_release(ctx);
-    return result;
-}
 static SPYValue *union_checked(SPYContext *c, Machine *m, SPYValue *ctx, SPYValue *result) {
     int truth = result ? truthy(result) : 0;
     spy_release(result);
@@ -55779,7 +55756,7 @@ static SPYValue *union_checked(SPYContext *c, Machine *m, SPYValue *ctx, SPYValu
         spy_release(ctx);
         return result && !c->error_type[0] ? spy_retain(c->not_implemented) : NULL;
     }
-    return callk(c, m, fn, 2, (SPYValue *[]){spy_retain(ctx->as.seq.items[0]), spy_retain(ctx->as.seq.items[1])}, union_made, ctx);
+    return callk(c, m, fn, 2, (SPYValue *[]){spy_retain(ctx->as.seq.items[0]), spy_retain(ctx->as.seq.items[1])}, method_called, ctx);
 }
 static SPYValue *union_go(SPYContext *c, Machine *m, SPYValue *ctx) {
     SPYValue *fn = intrinsic(c, "_unionable");
