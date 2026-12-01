@@ -1324,7 +1324,7 @@ static int grow_array(SPYContext *c, void **p, size_t *cap, size_t n, size_t wid
 /* whole, when set, receives the first __str__ or __repr__ result appended
  * to the empty buffer (see stringify). */
 typedef struct { SPYContext *ctx; char *data; size_t len, cap; SPYValue **whole; } Buffer;
-static int append(Buffer *b, const char *s, size_t n) {
+static NO_INLINE int append(Buffer *b, const char *s, size_t n) {
     /* Text is built by many small appends; the first takes 32 bytes. */
     if (n > SIZE_MAX - b->len - 1) return -1;
     if (b->len + n + 1 > b->cap && grow(b->ctx, (void **)&b->data, &b->cap, b->len + n + 1 > 32 ? b->len + n + 1 : 32, 1)) return -1;
@@ -4032,7 +4032,8 @@ static int integer_format(Buffer *out, SPYValue *value, unsigned base, int upper
     if (prefix) status = append(out, &prefix, 1);
     if (!status && alternate && base != 10)
         status = puts_buffer(out, base == 2 ? "0b" : base == 8 ? "0o" : uppercase ? "0X" : "0x");
-    while (count && !status) status = append(out, &text[--count], 1);
+    for (size_t i = 0; i < count / 2; i++) { char digit = text[i]; text[i] = text[count - 1 - i]; text[count - 1 - i] = digit; }
+    if (!status) status = append(out, text, count);
     mem_free(work); mem_free(text); return status;
 }
 static SPYValue *integer_parse(SPYContext *c, const char *text, size_t len, unsigned base, const char *error) {
@@ -18115,14 +18116,25 @@ static SPYValue *method_call(SPYContext *c, SPYValue *self, int method, SPYValue
         if (argc != 1) break;
         SPYValue *seq = sequence_fast(c, argv[0], "can only join an iterable");
         if (!seq) return NULL;
-        Buffer out = {.ctx = c};
-        for (size_t i = 0; !c->error_type[0] && i < seq->as.seq.len; i++) {
+        /* The items' lengths first, then one copy into a str of their total. */
+        size_t n = seq->as.seq.len, total = n ? (n - 1) * self->as.string.len : 0;
+        for (size_t i = 0; i < n; i++) {
             SPYValue *item = seq->as.seq.items[i], *text = builtin_value(c, item, SPY_STRING);
-            if (!text) errorf(c, "TypeError", "sequence item %zu: expected str instance, %s found", i, type_name(item));
-            else if ((!i || !append(&out, self->as.string.data, self->as.string.len))) append(&out, text->as.string.data, text->as.string.len);
+            if (!text) {
+                spy_release(seq);
+                return errorf(c, "TypeError", "sequence item %zu: expected str instance, %s found", i, type_name(item));
+            }
+            total += text->as.string.len;
+        }
+        SPYValue *joined = text_new(c, SPY_STRING, total);
+        char *at = joined ? joined->as.string.data : NULL;
+        for (size_t i = 0; at && i < n; i++) {
+            SPYValue *text = builtin_value(c, seq->as.seq.items[i], SPY_STRING);
+            if (i) { memcpy(at, self->as.string.data, self->as.string.len); at += self->as.string.len; }
+            memcpy(at, text->as.string.data, text->as.string.len); at += text->as.string.len;
         }
         spy_release(seq);
-        return buffer_text(&out, SPY_STRING, c->error_type[0] != 0);
+        return joined;
     }
     case M_ISPRINTABLE: case M_ISIDENTIFIER:
         if (argc) break;
