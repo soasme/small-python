@@ -29401,8 +29401,9 @@ static int print_text(SPYContext *, SPYValue *, SPYValue *);
 static int print_instances(SPYContext *, SPYValue *, size_t, SPYValue *const *, SPYValue *);
 static SPYValue *entries_file(const Entry *, size_t);
 static int print_call_step(SPYContext *, Machine *, size_t, size_t, SPYValue *, SPYValue **, SPYValue **);
+static SPYValue *repr_args(SPYValue *);
 static ALWAYS_INLINE int repr_job(SPYContext *c, SPYValue *callee, SPYValue *v) {
-    return (repr_container(v) || repr_base(c, v) || repr_wrapper(v)) && repr_items(c, callee, v);
+    return (repr_container(v) || repr_base(c, v) || repr_wrapper(v) || UNLIKELY(repr_args(v))) && repr_items(c, callee, v);
 }
 static SPYValue *repr_call(SPYContext *, Machine *, SPYValue **);
 static SPYValue *ascii_call(SPYContext *, Machine *, SPYValue **);
@@ -34371,12 +34372,14 @@ static int unicode_error_python(SPYContext *, SPYValue *, SPYValue *);
 /* The native __str__ or __repr__ of exception v's class that callee, str
  * or repr, calls, borrowed, when an argument's Python method gives its
  * text (exception_str_target, exception_shown); else NULL. */
+static SPYValue *repr_args(SPYValue *);
 static SPYValue *exception_texter(SPYContext *c, SPYValue *callee, SPYValue *v) {
     int repr = callee == c->field_calls[0];
     if (v->type != SPY_INSTANCE || (!repr && callee != c->types[SPY_STRING])) return NULL;
     SPYValue *fn = class_lookup(v->as.map.parent, repr ? "__repr__" : "__str__"), *converter, *field[2];
     int python = 0;
-    if (!fn || !is_builtin(fn, repr ? B_EXCEPTION_REPR : B_EXCEPTION_STR) || !fn->as.native.owner) return NULL;
+    /* BaseException's repr is a repr job's (repr_args). */
+    if (!fn || !is_builtin(fn, repr ? B_EXCEPTION_REPR : B_EXCEPTION_STR) || !fn->as.native.owner || (repr && repr_args(v))) return NULL;
     if (repr) exception_shown(v, fn->as.native.owner, field, &python);
     return python || (!repr && (exception_str_target(c, v, fn->as.native.owner, &converter) || unicode_error_python(c, v, fn->as.native.owner) >= 0)) ? fn : NULL;
 }
@@ -53133,6 +53136,18 @@ static NO_INLINE Machine *print_returned(SPYContext *c, Machine *m, SPYValue *te
  * whose key it is at (else None), then the items' texts. A dict's items
  * are its keys and values in turn, the value read with its key. The
  * container stays in the repr stack (repr_enter) until the job ends. */
+/* The arguments' tuple of exception v whose repr is BaseException's,
+ * borrowed; else NULL. That repr is its type's name, then a lone
+ * argument's repr in parentheses, or else the tuple's. */
+static SPYValue *repr_args(SPYValue *v) {
+    SPYValue *f = v->type == SPY_INSTANCE ? class_lookup(v->as.map.parent, "__repr__") : NULL, *args;
+    return f && is_builtin(f, B_EXCEPTION_REPR) && strcmp(name_text(f->as.native.owner, "__name__")->as.string.data, "ImportError") &&
+           (args = hidden_field(v, "args")) && args->type == SPY_TUPLE ? args : NULL;
+}
+/* Whether v's repr shows its parts' (repr_parts) as a repr job's do. */
+static int repr_framed(SPYValue *v) {
+    return repr_wrapper(v) || repr_args(v);
+}
 /* The Python __repr__ of item a repr job calls on the machine, borrowed,
  * *bound set when it takes the item, clear for a staticmethod's; else
  * NULL. */
@@ -53157,29 +53172,32 @@ static SPYValue *repr_base(SPYContext *c, SPYValue *v) {
     return base && repr_container(base) ? base : NULL;
 }
 /* What the repr stack holds while v's repr is built, as format_object
- * enters it: a list's, tuple's or dict's subclass instance's base, else v. */
+ * enters it: a list's, tuple's or dict's subclass instance's base, an
+ * exception's arguments' tuple shown whole (repr_args), else v. */
 static SPYValue *repr_key(SPYValue *v) {
-    SPYValue *base = v->type == SPY_INSTANCE ? v->as.map.base : NULL;
-    return base && (base->type == SPY_LIST || base->type == SPY_TUPLE || base->type == SPY_DICT) ? base : v;
+    SPYValue *base = v->type == SPY_INSTANCE ? v->as.map.base : NULL, *args;
+    if (base && (base->type == SPY_LIST || base->type == SPY_TUPLE || base->type == SPY_DICT)) return base;
+    return v->type == SPY_INSTANCE && (args = repr_args(v)) && args->as.seq.len != 1 ? args : v;
 }
 static int repr_reaches(SPYContext *, SPYValue *, int *);
 /* Whether item has such a method or is a container that reaches one. */
 static int repr_item_reaches(SPYContext *c, SPYValue *item, int *budget) {
     int bound;
     return repr_method(c, item, &bound) || repr_descriptor(c, item) ||
-           ((repr_container(item) || repr_base(c, item) || repr_wrapper(item)) && repr_reaches(c, item, budget));
+           ((repr_container(item) || repr_base(c, item) || repr_framed(item)) && repr_reaches(c, item, budget));
 }
-/* The parts whose reprs show in wrapper v's (repr_wrapper), a new list:
- * a view's items, a slice's or Interpolation's fields; a FrameLocalsProxy's
- * snapshot dict. NULL on an error. */
+/* The parts whose reprs show in framed v's (repr_framed), a new list:
+ * a view's items, a slice's or Interpolation's fields, an exception's
+ * arguments; a FrameLocalsProxy's snapshot dict. NULL on an error. */
 static SPYValue *repr_parts(SPYContext *c, SPYValue *v) {
     if (v->type == SPY_FRAME_LOCALS) return frame_contents(c, v->as.bound.self, FRAME_DICT);
     if (is_view(v)) return view_list(c, v);
-    SPYValue *fields[] = {v->as.slice.start, v->as.slice.stop, v->as.slice.step}, *list = spy_list(c);
+    SPYValue *fields[] = {v->as.slice.start, v->as.slice.stop, v->as.slice.step}, *list = spy_list(c), *args = repr_args(v);
     SPYValue *parts[] = {v->as.interpolation.value, v->as.interpolation.expression, v->as.interpolation.conversion, v->as.interpolation.format_spec};
-    int slice = v->type == SPY_SLICE;
-    for (size_t i = 0; list && i < (slice ? 3u : 4u); i++)
-        if (sequence_append(c, list, slice ? fields[i] : parts[i])) { spy_release(list); list = NULL; }
+    SPYValue *const *from = args ? args->as.seq.items : v->type == SPY_SLICE ? fields : parts;
+    size_t n = args ? args->as.seq.len : v->type == SPY_SLICE ? 3 : 4;
+    for (size_t i = 0; list && i < n; i++)
+        if (sequence_append(c, list, from[i])) { spy_release(list); list = NULL; }
     return list;
 }
 /* Whether container v, not in the repr stack, holds an item, a dict's
@@ -53190,7 +53208,7 @@ static int repr_reaches(SPYContext *c, SPYValue *v, int *budget) {
     if (*budget <= 0) return 0;
     --*budget;
     for (size_t i = 0; i < c->repr_len; i++) if (c->repr_stack[i] == repr_key(v)) return 0;
-    if (repr_wrapper(v)) {
+    if (repr_framed(v)) {
         SPYValue *copy = repr_parts(c, v);
         int reaches = !copy || repr_reaches(c, copy, budget);
         spy_release(copy);
@@ -53211,7 +53229,8 @@ static int repr_reaches(SPYContext *c, SPYValue *v, int *budget) {
  * (repr_reaches) among its first 64 containers. */
 static NO_INLINE int repr_items(SPYContext *c, SPYValue *callee, SPYValue *v) {
     if (callee != c->types[SPY_STRING] && callee != c->field_calls[0] && callee != c->field_calls[1]) return 0;
-    if (v->type == SPY_INSTANCE && (!repr_base(c, v) || (callee != c->field_calls[0] && !builtin_base(c, v, "__str__", "__format__")))) return 0;
+    if (v->type == SPY_INSTANCE && (callee == c->field_calls[0] ? !repr_base(c, v) && !repr_args(v) :
+                                    !repr_base(c, v) || !builtin_base(c, v, "__str__", "__format__"))) return 0;
     int budget = 64;
     return repr_reaches(c, v, &budget);
 }
@@ -53241,8 +53260,9 @@ static void repr_drop(SPYContext *c, SPYValue *v) {
  * held at its third, read there again as its parts grow. */
 static SPYValue *repr_from(SPYContext *c, Machine *m, SPYValue *state, SPYValue **function, SPYValue **env) {
     SPYValue *shown = state->as.seq.items[0], *text = NULL, *index;
-    SPYValue *v = shown->type == SPY_INSTANCE ? shown->as.map.base : repr_wrapper(shown) ? state->as.seq.items[3] : shown;
-    size_t first = 3 + repr_wrapper(shown);
+    int parted = repr_framed(shown);
+    SPYValue *v = parted ? state->as.seq.items[3] : shown->type == SPY_INSTANCE ? shown->as.map.base : shown;
+    size_t first = 3 + parted;
     int seq = v->type == SPY_LIST || v->type == SPY_TUPLE, dict = is_dict(v);
     for (size_t i = (size_t)state->as.seq.items[1]->as.integer_data.small;; i++) {
         SPYValue *item;
@@ -53299,7 +53319,7 @@ static SPYValue *repr_from(SPYContext *c, Machine *m, SPYValue *state, SPYValue 
      * container held items. */
     int named = shown != v && (frozen || v->type == SPY_SET);
     /* A view shows the list of its parts, a slice and an Interpolation their fields. */
-    int framed = repr_wrapper(shown) && shown->type != SPY_FRAME_LOCALS, bare = framed && !is_view(shown);
+    int framed = parted && shown->type != SPY_FRAME_LOCALS, bare = framed && !is_view(shown);
     int status = (framed && (puts_buffer(&b, shown->type == SPY_INTERPOLATION ? "Interpolation" : type_name(shown)) || puts_buffer(&b, "("))) ||
                  (bare ? 0 : named ? puts_buffer(&b, type_name(shown)) || puts_buffer(&b, "({") :
                   puts_buffer(&b, v->type == SPY_FROZENDICT ? "frozendict({" : v->type == SPY_FROZENSET ? "frozenset({" : !seq ? "{" : tuple ? "(" : "["));
@@ -53542,7 +53562,7 @@ static NO_INLINE SPYValue *repr_call(SPYContext *c, Machine *m, SPYValue **env) 
      * (repr_parts), which its job holds after its third. */
     int entered = repr_enter(c, repr_key(v));
     if (!entered && (!state || !zero || sequence_append(c, state, v) || sequence_append(c, state, zero) ||
-                     sequence_append(c, state, c->none) || (repr_wrapper(v) &&
+                     sequence_append(c, state, c->none) || (repr_framed(v) &&
                      (!(copy = repr_parts(c, v)) || sequence_append(c, state, copy))))) repr_drop(c, repr_key(v));
     else if (!entered && (result = repr_from(c, m, state, &function, env)) && function) {
         /* What the job pushed takes the callee's and argument's places. */
@@ -54055,9 +54075,9 @@ static int exception_text(Buffer *b, SPYValue *v, int repr, SPYValue *cls) {
     const char *name = name_text(cls, "__name__")->as.string.data;
     int status = 0;
     if (repr) {
-        status = puts_buffer(b, type_name(v)) || puts_buffer(b, "(");
-        for (size_t i = 0; i < argc && !status; i++)
-            status = (i && puts_buffer(b, ", ")) || format_value(b, args->as.seq.items[i], 1);
+        /* Its arguments' tuple shows but for its closing parenthesis. */
+        status = puts_buffer(b, type_name(v)) || (argc == 1 ? puts_buffer(b, "(") || format_value(b, args->as.seq.items[0], 1) :
+                                                 argc ? format_value(b, args, 1) || (b->len--, 0) : puts_buffer(b, "("));
         /* ImportError_repr: its name and path, as keywords. */
         int shown = argc != 0;
         for (int i = 0; i < 2 && !status && !strcmp(name, "ImportError"); i++) {
@@ -54136,13 +54156,14 @@ static size_t exception_shown(SPYValue *v, SPYValue *cls, SPYValue **field, int 
 }
 static SPYValue *exception_reprk(SPYContext *, Machine *, SPYValue *, SPYValue *);
 /* The repr of shown value i on m (comparek), after head, the text
- * before it, which it takes with shown: an ImportError's fields after
- * argc arguments named, its path alone (fields 2) or second. */
+ * before it, which it takes with shown: first a lone argument, or else
+ * the arguments' tuple, then an ImportError's fields named, its path
+ * alone (fields 2) or second. */
 static SPYValue *exception_repr_next(SPYContext *c, Machine *m, SPYValue *head, SPYValue *shown, size_t i, size_t argc, int fields) {
     SPYValue *item = shown->as.seq.items[i];
-    const char *label = i < argc ? "" : fields == 2 || i > argc ? "path=" : "name=";
+    const char *label = !i ? "" : fields == 2 || i > 1 ? "path=" : "name=";
     Buffer b = {.ctx = c};
-    SPYValue *text = (!i || !puts_buffer(&b, ", ")) && !puts_buffer(&b, label) ? spy_string(c, b.data ? b.data : "", b.len) : NULL;
+    SPYValue *text = (!i || (i == 1 && !argc) || !puts_buffer(&b, ", ")) && !puts_buffer(&b, label) ? spy_string(c, b.data ? b.data : "", b.len) : NULL;
     SPYValue *joined = text ? text_concat(c, SPY_STRING, head, text) : NULL;
     mem_free(b.data); spy_release(text); spy_release(head);
     SPYValue *state = parts_tuple(c, 5, (SPYValue *[]){joined, spy_retain(shown), int_value(c, (int64_t)i), int_value(c, (int64_t)argc), int_value(c, fields)});
@@ -54152,11 +54173,16 @@ static SPYValue *exception_repr_next(SPYContext *c, Machine *m, SPYValue *head, 
     return comparek(c, m, spy_retain(c->field_calls[0]), args, COMPARE_CALL + 1, exception_reprk, state);
 }
 /* The repr text of state's shown value, (head, shown, i, argc, fields), joined to
- * its head, then the next value's (exception_repr_next), or the closing
- * parenthesis after the last. */
+ * its head, the tuple's but for its closing parenthesis, then the next
+ * value's (exception_repr_next), or the closing parenthesis after the last. */
 static SPYValue *exception_reprk(SPYContext *c, Machine *m, SPYValue *state, SPYValue *text) {
+    size_t i = (size_t)state->as.seq.items[2]->as.integer_data.small, argc = (size_t)state->as.seq.items[3]->as.integer_data.small;
+    if (text && !i && argc != 1) {
+        SPYValue *open = spy_string(c, text->as.string.data, text->as.string.len - 1);
+        spy_release(text); text = open;
+    }
     SPYValue *head = text ? text_concat(c, SPY_STRING, state->as.seq.items[0], text) : NULL, *shown = spy_retain(state->as.seq.items[1]);
-    size_t i = (size_t)state->as.seq.items[2]->as.integer_data.small + 1, argc = (size_t)state->as.seq.items[3]->as.integer_data.small;
+    i++;
     int fields = (int)state->as.seq.items[4]->as.integer_data.small;
     spy_release(text); spy_release(state);
     if (head && i < shown->as.seq.len) return exception_repr_next(c, m, head, shown, i, argc, fields);
@@ -54228,11 +54254,13 @@ static SPYValue *exception_text_method(SPYContext *c, SPYValue *fn, size_t argc,
     }
     int python;
     size_t shown = m && repr ? exception_shown(argv[0], cls, field, &python) : 0;
-    if (m && repr && python) {
-        SPYValue *args = hidden_field(argv[0], "args"), *values = value_alloc(c, SPY_TUPLE, shown + 2), *head = spy_string(c, type_name(argv[0]), strlen(type_name(argv[0])));
-        SPYValue *open = head ? spy_string(c, "(", 1) : NULL, *start = open ? text_concat(c, SPY_STRING, head, open) : NULL;
-        int status = !values || !start;
-        for (size_t i = 0; i < shown && !status; i++) status = sequence_append(c, values, args->as.seq.items[i]);
+    SPYValue *args = hidden_field(argv[0], "args");
+    if (m && repr && python && args && args->type == SPY_TUPLE) {
+        /* Its type's name, then a lone argument's repr in parentheses, or
+         * else the arguments' tuple's. */
+        SPYValue *values = value_alloc(c, SPY_TUPLE, 3), *head = spy_string(c, type_name(argv[0]), strlen(type_name(argv[0])));
+        SPYValue *open = head ? spy_string(c, "(", shown == 1) : NULL, *start = open ? text_concat(c, SPY_STRING, head, open) : NULL;
+        int status = !values || !start || sequence_append(c, values, shown == 1 ? args->as.seq.items[0] : args);
         for (int i = 0; i < 2 && !status; i++) if (field[i]) status = sequence_append(c, values, field[i]);
         release_all(2, (SPYValue *[]){head, open});
         if (status) { spy_release(values); spy_release(start); return NULL; }
@@ -56569,8 +56597,11 @@ SPYContext *spy_context_new(void) {
         method->as.native.call = builtin;
         method->as.native.data = (void *)(intptr_t)constructors[i].id;
         method->as.native.method = constructors[i].method == 1;
-        /* Their data descriptor's Python __set__ or __delete__ is left to the call step (descriptor_setter). */
-        if (constructors[i].id == B_OBJECT_SETATTR || constructors[i].id == B_OBJECT_DELATTR) method->as.native.host = 2;
+        /* Their data descriptor's Python __set__ or __delete__ (descriptor_setter), and an
+         * exception's shown values' Python __repr__ or __str__ (exception_text_method), are
+         * left to the call step. */
+        if (constructors[i].id == B_OBJECT_SETATTR || constructors[i].id == B_OBJECT_DELATTR || constructors[i].id == B_EXCEPTION_REPR ||
+            constructors[i].id == B_EXCEPTION_STR) method->as.native.host = 2;
         if (constructors[i].method == 2) {
             SPYValue *wrapper = method_wrapper(c, method, SPY_CLASSMETHOD);
             spy_release(method); method = wrapper;

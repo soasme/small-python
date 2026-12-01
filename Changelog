@@ -12,6 +12,7 @@ Unreleased (0.10.0):
 - `|`, `-` and `^` of a dict's keys view reuse its keys' stored hashes instead of calling __hash__
 - str.partition, bytes.partition and their rpartition return the separator found as the argument object itself
 - a subclass's int.from_bytes() of a Python buffer exporter releases the buffer before the subclass is called
+- an exception whose args tuple holds itself shows as Name(Name(...), ...) instead of raising RecursionError
 - a weak reference callback whose __callback__ cannot be cleared is reported
   as unraisable instead of raising in the running code
 - type.__dict__'s __doc__, __type_params__, __text_signature__, __module__ and
