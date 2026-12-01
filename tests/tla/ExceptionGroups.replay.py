@@ -58,6 +58,9 @@ SOURCES = {
     "attributes": "g = ExceptionGroup('m', [ValueError(1)])\nresult = (g.message, type(g.exceptions).__name__, g.args[0], type(g.args[1]).__name__)",
     "readonly": "g = ExceptionGroup('m', [ValueError(1)])\ng.message = 'x'",
     "repr": "result = repr(ExceptionGroup('m', [ValueError(1), TypeError(2)]))",
+    "repr_order": "log = []\nclass M(str):\n    def __repr__(s):\n        for _ in (): pass\n        log.append('m')\n        return 'M'\n"
+                  "class P:\n    def __repr__(s):\n        for _ in (): pass\n        log.append('p')\n        return 'P'\n"
+                  "g = ExceptionGroup(M('m'), [ValueError(P())])\ng.args[1].append(TypeError())\nresult = (repr(g), log)",
     "custom_repr_saved": "log = []\nclass S:\n    def __init__(s, r): s.r = r\n    def __getitem__(s, i):\n        for _ in (): pass\n"
                          "        log.append(i)\n        if i: raise IndexError\n        return ValueError()\n"
                          "    def __repr__(s):\n        for _ in (): pass\n        log.append('repr')\n        return s.r\n"

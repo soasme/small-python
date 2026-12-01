@@ -316,10 +316,11 @@ def main():
     else:
         raise SystemExit(f"{args.jar} not found; run `make tla-tools`")
     failures = 0
-    for spec in sorted(TLA.glob("*.tla")):
+    specs = [spec for spec in sorted(TLA.glob("*.tla")) if not args.only or args.only in spec.stem]
+    if not specs:
+        raise SystemExit(f"no model matches --only {args.only!r}")
+    for spec in specs:
         name = spec.stem
-        if args.only and args.only not in name:
-            continue
         has_replay = (TLA / f"{name}.replay.py").exists()
         with tempfile.TemporaryDirectory(prefix="tla-") as directory:
             passed, output, states = model_check(name, checker, directory, has_replay)

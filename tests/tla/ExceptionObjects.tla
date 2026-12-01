@@ -6,7 +6,8 @@
 (* args (so a subclass __init__ that skips super() keeps them), refusing   *)
 (* keywords unless __init__ takes them; str() is '' without arguments,     *)
 (* str() of the one argument (repr() for KeyError), or str() of args, and  *)
-(* repr() is the class name with the arguments' reprs; args assignment     *)
+(* repr() is the class name with the one argument's repr in parentheses,   *)
+(* or else the args tuple's repr, (...) when recursive; args assignment    *)
 (* takes any iterable; with_traceback() sets __traceback__ and returns the *)
 (* exception; add_note() appends a str to __notes__, which it creates and  *)
 (* which must stay a list; __cause__ and __context__ take exceptions or    *)
@@ -63,7 +64,7 @@ Cases == {"args_set_by_new", "normalization_note_repr", "args_assign_tuple", "ar
           "context_defaults", "cause_assign_bad", "context_assign_bad", "cause_sets_suppress", "custom_str",
           "kwargs_refused", "kwargs_subclass_init", "reduce", "reduce_dict", "setstate", "setstate_bad",
           "exception_dict", "inherit_init_args", "base_new_args", "str_of_class_instance",
-          "repr_trailing_comma", "equality_identity", "hashable", "systemexit_code", "stopiteration_value",
+          "repr_trailing_comma", "repr_recursive", "equality_identity", "hashable", "systemexit_code", "stopiteration_value",
           "keyerror_str_tuple", "super_str", "base_repr_override", "own_new", "new_unsafe", "new_owner",
           "dict_getset", "own_init", "base_init_args_only", "new_args_only", "init_receiver", "oserror_use_init",
           "group_module", "argument_methods", "import_fields_none",
@@ -108,6 +109,8 @@ Case(c) ==
       [] c = "base_new_args" -> "(1, 2)"
       [] c = "str_of_class_instance" -> "'inner'"
       [] c = "repr_trailing_comma" -> "('ValueError((1,))', 'ValueError(1)')"
+      \* Two or more arguments show as the args tuple's repr, which marks itself recursive.
+      [] c = "repr_recursive" -> "('R(R(...), 1)', 'R([R([...])])')"
       [] c = "equality_identity" -> "(False, True)"
       [] c = "hashable" -> "True"
       [] c = "systemexit_code" -> "(None, 1, (1, 2))"

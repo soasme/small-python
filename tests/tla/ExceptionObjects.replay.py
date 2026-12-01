@@ -62,6 +62,7 @@ SOURCES = {
     "base_new_args": 'e = BaseException.__new__(ValueError, 1, 2)\nresult = e.args',
     "str_of_class_instance": "result = str(Exception(Exception('inner')))",
     "repr_trailing_comma": 'result = (repr(ValueError((1,))), repr(ValueError(1, )))',
+    "repr_recursive": 'class R(Exception): pass\nr = R()\nr.args = (r, 1)\nq = R()\nq.args = ([q],)\nresult = (repr(r), repr(q))',
     "equality_identity": 'a = ValueError(1)\nresult = (a == ValueError(1), a == a)',
     "hashable": 'result = isinstance(hash(ValueError()), int)',
     "systemexit_code": 'result = (SystemExit().code, SystemExit(1).code, SystemExit(1, 2).code)',
