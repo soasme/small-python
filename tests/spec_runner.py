@@ -93,6 +93,8 @@ def main():
         raise SystemExit(f"missing oracle {args.oracle}")
     engine = args.engine.resolve()
     tests = sorted(path for path in SPEC.rglob("*.py") if path.name != "harness.py" and ".fixtures" not in str(path.parent) and args.only in str(path))
+    if not tests:
+        raise SystemExit(f"no spec test matches --only {args.only!r}")
     with ThreadPoolExecutor(os.cpu_count() or 4) as pool:
         oracle = args.oracle and args.oracle.resolve()
         results = list(pool.map(lambda path: check(path, engine, oracle), tests))
