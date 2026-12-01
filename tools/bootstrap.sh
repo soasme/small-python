@@ -25,7 +25,7 @@ esac
 if [ "$(cat "$DIR/VERSION" 2>/dev/null)" = "$VERSION" ]; then exit 0; fi
 name=small-python-$VERSION-$platform
 mkdir -p "$DIR"
-curl -sSfL -o "$DIR/$name.$archive" "https://github.com/soasme/small-python/releases/download/v$VERSION/$name.$archive"
+curl -sSfL --retry 5 --retry-all-errors -o "$DIR/$name.$archive" "https://github.com/soasme/small-python/releases/download/v$VERSION/$name.$archive"
 if command -v sha256sum >/dev/null; then actual=$(sha256sum "$DIR/$name.$archive"); else actual=$(shasum -a 256 "$DIR/$name.$archive"); fi
 if [ "${actual%% *}" != "$sum" ]; then
     echo "bootstrap: $name.$archive does not match its checksum" >&2
