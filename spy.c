@@ -2480,7 +2480,7 @@ static NO_INLINE int sequence_reserve(SPYContext *c, SPYValue *v, size_t n) {
 static ALWAYS_INLINE int sequence_grow(SPYContext *c, SPYValue *v, size_t n) {
     return n <= v->as.seq.cap && v->as.seq.cap != SIZE_MAX ? 0 : sequence_reserve(c, v, n);
 }
-static int sequence_append(SPYContext *c, SPYValue *v, SPYValue *item) {
+static NO_INLINE int sequence_append(SPYContext *c, SPYValue *v, SPYValue *item) {
     if (!same_context(c, v) || !same_context(c, item)) return -1;
     if (sequence_grow(c, v, v->as.seq.len + 1)) return -1;
     v->as.seq.items[v->as.seq.len++] = spy_retain(item);
