@@ -35600,8 +35600,11 @@ static ALWAYS_INLINE SPYValue *operand_dispatch(SPYContext *c, Machine *m, Attri
     /* A dict's update of a dict (update_call). */
     if (UNLIKELY(method == M_UPDATE) && argc == 1 && merges(callee, argv[0])) return update_call(c, m, callee, argv[0], env);
     /* str(), repr() and ascii() of a container with an item's Python
-     * __repr__ are the stack call's (repr_call). */
-    if (method < 0 && argc == 1 && repr_job(c, is_builtin(callee, B_ASCII) ? c->field_calls[0] : callee, argv[0]))
+     * __repr__, print() of such or of an instance, and min() and max()
+     * are the stack call's (repr_call, print_from, fold_call). */
+    intptr_t id = method < 0 && callee->type == SPY_NATIVE && callee->as.native.call == builtin ? (intptr_t)callee->as.native.data : -1;
+    if (method < 0 && ((argc == 1 && repr_job(c, id == B_ASCII ? c->field_calls[0] : callee, argv[0])) ||
+                       id == B_MIN || id == B_MAX || (id == B_PRINT && print_instances(c, callee, argc, argv, NULL))))
         return operand_call_rest(c, m, at, callee, method, argc, argv, env);
     if (method < 0 && machine_builtin(callee)) return builtin_call(c, m, callee, argc, argv, env);
     SPYValue *result;
