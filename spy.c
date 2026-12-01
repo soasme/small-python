@@ -562,7 +562,7 @@ struct SPYContext {
     SPYValue *small_ints[262]; /* -5 through 256, shared as in CPython. */
     SPYValue *unbound; /* What a forwarded empty cell reads as. */
     SPYValue *replacing; /* On a machine's stack, marks a call's operand that a call replaces (print_from). */
-    SPYValue *field_calls[2]; /* The builtin repr and format, as an f-string field calls them while calls can pause. */
+    SPYValue *field_calls[2]; /* The builtin repr and format, as an f-string field calls them. */
     SPYValue *eval_env; /* Borrowed from the currently evaluating frame. */
     SPYValue *inherited_exception; /* Borrowed from a suspended caller. */
     /* Steps left in this outermost call: SIZE_MAX without a limit, zero
@@ -747,7 +747,7 @@ struct SPYContext {
     SPYValue *pattern_calls[2]; /* The builtin len and isinstance, as a pattern's steps call them (pattern_step). */
     Node *node_open; /* The node of the last compile-time SyntaxError, while analysis runs (analysis_defer). */
     SPYValue *next_call; /* The builtin next, as dict.fromkeys calls it on a machine (fromkeys_items). */
-    SPYValue *ascii_field; /* The builtin ascii, as an f-string's !a field calls it while calls can pause. */
+    SPYValue *ascii_field; /* The builtin ascii, as an f-string's !a field calls it. */
     int lazy_made; /* Whether a lazy import object was made, which a module's attribute may hold (attribute_step). */
     struct Events *events; /* While analysis records (analyse_statements), where its symbol steps wait to replay. */
 };
@@ -17271,20 +17271,12 @@ static SPYValue *convert_field(SPYContext *c, SPYValue *value, int conversion) {
     return conversion == 'a' ? ascii_repr(c, value) :
         conversion ? stringify(c, value, conversion == 'r') : spy_retain(value);
 }
-enum { CONVERT_CALL = 256 }; /* BC_CONVERT's arg for a field's call (convert_step). */
+enum { CONVERT_ALONE = 256 }; /* BC_CONVERT's arg when its call takes the value alone (field_plain). */
 /* format(value, spec): Format (7.5.8), whose result may be a str subclass. */
 static ALWAYS_INLINE SPYValue *format_call(SPYContext *c, SPYValue *value, SPYValue *spec) {
     SPYValue *format = spec && spec->type != SPY_NONE ? spy_retain(spec) : spy_string(c, "", 0);
     SPYValue *result = format ? format_spec(c, value, format) : NULL;
     spy_release(format); return result;
-}
-/* A replacement field of an f-string, a part of a new str. */
-static NO_INLINE SPYValue *format_field(SPYContext *c, SPYValue *value, SPYValue *spec) {
-    SPYValue *result = format_call(c, value, spec), *text;
-    if (!result || result->type == SPY_STRING) return result;
-    text = builtin_value(c, result, SPY_STRING);
-    SPYValue *copy = spy_string(c, text->as.string.data, text->as.string.len);
-    spy_release(result); return copy;
 }
 /* A BC_INTERPOLATION's field of value: name holds the expression's
  * source, op the conversion. */
@@ -18753,7 +18745,7 @@ typedef struct { int flow; SPYValue *value; } Result;
     X(BC_EXCEPT) X(BC_MATCH) X(BC_RERAISE) X(BC_FINALLY) X(BC_LEAVE) X(BC_END_FINALLY) \
     X(BC_WITH) X(BC_SET_TARGET) X(BC_LOAD_TARGET) X(BC_SAVE_TARGET) X(BC_INPLACE) \
     X(BC_FUNCTION) X(BC_DEFAULT) X(BC_COMPREHENSION) X(BC_SLICE) X(BC_UNPACK) X(BC_ASSERT) \
-    X(BC_RAISE) X(BC_DECORATE) X(BC_CONVERT) X(BC_FORMAT) X(BC_JOIN) X(BC_TEMPLATE) \
+    X(BC_RAISE) X(BC_DECORATE) X(BC_CONVERT) X(BC_JOIN) X(BC_TEMPLATE) \
     X(BC_INTERPOLATION) X(BC_AENTER) X(BC_AWITH) X(BC_END_WITH) X(BC_PATTERN) X(BC_STAR_BEGIN) \
     X(BC_STAR_MATCH) X(BC_STAR_DONE) X(BC_STAR_CAUGHT) X(BC_STAR_RERAISE) X(BC_DELETE) \
     X(BC_BUILDER) X(BC_CLASS) X(BC_GENERIC_FUNCTION) X(BC_TEST) X(BC_CALLF) X(BC_CALLN) X(BC_CALLK) X(BC_RETURN) X(BC_ANNOTATE) X(BC_INCREMENT) X(BC_DISPLAY) X(BC_ASSIGN) X(BC_STACKED) X(BC_STACKED_TEST) X(BC_STORE_AT) X(BC_IMPORT)
@@ -19104,10 +19096,10 @@ static int expanding_mask(Node *n, int below) {
     if ((n->flags & F_NAMESPACE) || (k == N_ANNASSIGN && (n->flags & (F_FUTURE | F_CONDITIONAL))) || k == N_TYPEALIAS ||
         (k == N_RAISE && n->a) || k == N_CALL || k == N_IMPORT || k == N_FROM || k == N_IF || k == N_RETURN ||
         k == N_FOR || k == N_WHILE || k == N_TRY || k == N_WITH || k == N_MATCH || k == N_UNARY || k == N_BINARY ||
-        k == N_COMPARE || k == N_INDEX || k == N_ATTR || k == N_COND || k == N_SET || k == N_DICT || k == N_SLICE) mask |= CALLING;
+        k == N_COMPARE || k == N_INDEX || k == N_ATTR || k == N_COND || k == N_SET || k == N_DICT || k == N_SLICE || k == N_FORMAT) mask |= CALLING;
     if (k == N_TYPEALIAS) mask = CALLING;
     if (k == N_NAME) mask |= LOADING;
-    if (k == N_FORMAT || k == N_DELETE || starred(n) ||
+    if (k == N_DELETE || starred(n) ||
         (k == N_ASSIGN && ((n->op >= T_ADDEQ && n->op <= T_XOREQ) || unpacks(n->a) || unpacks(n->args)))) mask |= PAUSES;
     if ((k == N_BINARY || k == N_UNARY || k == N_COMPARE || k == N_INDEX) && (operator_right(n) || arithmetic(n))) mask &= ~(1 << BODY);
     return mask;
@@ -19147,7 +19139,7 @@ static int expanding_below(Node *n, int calls, int below) {
         (calls && (n->kind == N_CALL || n->kind == N_IMPORT || n->kind == N_FROM || n->kind == N_IF || n->kind == N_RETURN ||
                    n->kind == N_FOR || n->kind == N_WHILE || n->kind == N_TRY || n->kind == N_WITH || n->kind == N_MATCH ||
                    n->kind == N_UNARY || n->kind == N_BINARY || n->kind == N_COMPARE || n->kind == N_INDEX || n->kind == N_ATTR ||
-                   n->kind == N_COND || n->kind == N_SET || n->kind == N_DICT || n->kind == N_SLICE)) || (calls == PAUSING && (n->kind == N_FORMAT || n->kind == N_DELETE || starred(n) || (n->kind == N_ASSIGN && ((n->op >= T_ADDEQ && n->op <= T_XOREQ) ||
+                   n->kind == N_COND || n->kind == N_SET || n->kind == N_DICT || n->kind == N_SLICE || n->kind == N_FORMAT)) || (calls == PAUSING && (n->kind == N_DELETE || starred(n) || (n->kind == N_ASSIGN && ((n->op >= T_ADDEQ && n->op <= T_XOREQ) ||
                                                                                                   unpacks(n->a) || unpacks(n->args)))))) return 1;
     /* A list, set or dictionary comprehension runs on the machine of the
      * code holding it, which can pause in its body; while calls can pause,
@@ -19502,17 +19494,12 @@ static void compile_node(SPYContext *c, Program *p, Node *n) {
     case N_INTERPOLATION:
         emit_absent(c, p, n->b); emit(c, p, BC_INTERPOLATION, n, n->op); break;
     case N_FORMAT:
-        if (p->calls == PAUSING) {
-            /* While calls can pause, a field's str(), repr(), ascii() and
-             * format() are calls on the machine, their callee before the
-             * value; the f-string joins a str subclass's text. */
-            if (n->op) { emit(c, p, BC_CONVERT, n, n->op | CONVERT_CALL); emit(c, p, BC_CALLN, n, 1); }
-            emit(c, p, BC_CONVERT, n, 'f' | CONVERT_CALL);
-            emit(c, p, BC_CALLN, n, 1 + !!n->b); break;
-        }
-        /* A conversion and a spec are steps only when the field has them. */
-        if (n->op) emit(c, p, BC_CONVERT, n, n->op);
-        emit(c, p, BC_FORMAT, n, n->b != NULL); break;
+        /* A field's str(), repr(), ascii() and format() are calls on the
+         * machine, their callee before the value; the f-string joins a str
+         * subclass's text. */
+        if (n->op) { emit(c, p, BC_CONVERT, n, n->op | CONVERT_ALONE); emit(c, p, BC_CALLN, n, 1); }
+        emit(c, p, BC_CONVERT, n, 'f' | (n->b ? 0 : CONVERT_ALONE));
+        emit(c, p, BC_CALLN, n, 1 + !!n->b); break;
     case N_YIELD: case N_AWAIT:
         /* A yield of a name or literal yields it in its own step (arg 1),
          * past the plain steps that run when the name is not at hand; while
@@ -20153,18 +20140,16 @@ static int augmented_target(Parser *p, Node *t) {
     return 0;
 }
 /* Field n of an f-string, its value's steps followed by its spec's up to
- * the end: its conversion, and while calls can pause the format() call's
- * callee, go between them, as compile_node lays them out. */
+ * the end: its conversion and the format() call's callee go between them,
+ * as compile_node lays them out. */
 static Node *format_parsed(Parser *p, Node *n) {
     SPYContext *c = p->ctx;
     Program *program = p->emitting;
     if (!emitted_operands(program, (Node *[3]){n->a, n->b}, NULL)) return n;
     size_t at = n->b->steps_at;
-    int pausing = program->calls == PAUSING, convert = pausing ? CONVERT_CALL : 0;
-    if (n->op && (emit_before(c, program, at++, BC_CONVERT, n, n->op | convert) == SIZE_MAX ||
-                  (pausing && emit_before(c, program, at++, BC_CALLN, n, 1) == SIZE_MAX))) return NULL;
-    if (pausing && emit_before(c, program, at, BC_CONVERT, n, 'f' | CONVERT_CALL) == SIZE_MAX) return NULL;
-    if (emit(c, program, pausing ? BC_CALLN : BC_FORMAT, n, pausing ? 2 : 1) == SIZE_MAX) return NULL;
+    if (n->op && (emit_before(c, program, at++, BC_CONVERT, n, n->op | CONVERT_ALONE) == SIZE_MAX ||
+                  emit_before(c, program, at++, BC_CALLN, n, 1) == SIZE_MAX)) return NULL;
+    if (emit_before(c, program, at, BC_CONVERT, n, 'f') == SIZE_MAX || emit(c, program, BC_CALLN, n, 2) == SIZE_MAX) return NULL;
     return parsed_steps(p, n, n->a->steps_at);
 }
 /* List or tuple display n with a starred item, its items' values emitted
@@ -20502,7 +20487,7 @@ static Node *finished_steps(Parser *p, Node *n) {
     else if (n->kind == N_YIELD || n->kind == N_AWAIT) { if (!n->a) fixed[0] = NULL; }
     else if (n->kind == N_TEMPLATE) return template_parsed(p, n);
     /* A field's conversion and format() call are steps between its value and spec. */
-    else if (n->kind == N_FORMAT && (!n->b || (!n->op && program->calls != PAUSING))) fixed[1] = n->b;
+    else if (n->kind == N_FORMAT && !n->b) fixed[1] = n->b;
     else if (n->kind == N_FORMAT) return format_parsed(p, n);
     else if ((n->kind == N_LIST || n->kind == N_TUPLE) && n->args) {
         /* Its items' steps, one after another to the end (Items). */
@@ -35613,6 +35598,10 @@ static ALWAYS_INLINE SPYValue *operand_dispatch(SPYContext *c, Machine *m, Attri
         return operand_call_rest(c, m, at, callee, method, argc, argv, env);
     /* A dict's update of a dict (update_call). */
     if (UNLIKELY(method == M_UPDATE) && argc == 1 && merges(callee, argv[0])) return update_call(c, m, callee, argv[0], env);
+    /* str(), repr() and ascii() of a container with an item's Python
+     * __repr__ are the stack call's (repr_call). */
+    if (method < 0 && argc == 1 && repr_job(c, is_builtin(callee, B_ASCII) ? c->field_calls[0] : callee, argv[0]))
+        return operand_call_rest(c, m, at, callee, method, argc, argv, env);
     if (method < 0 && machine_builtin(callee)) return builtin_call(c, m, callee, argc, argv, env);
     SPYValue *result;
     if (method == M_FORMAT && format_reached(c, callee, method, argc, argv)) {
@@ -35914,13 +35903,20 @@ static NO_INLINE void method_load(SPYContext *c, Machine *m, AttributeOperand *a
     spy_release(object);
     if (callee) machine_push(c, m, callee);
 }
-/* BC_CONVERT: field conversion arg of value; or, with CONVERT_CALL, value
- * after the callee of its conversion or format ('f'), str, repr, ascii or
- * format, for the call after it. */
+/* The text of an exact str, int, float, bool or None value its field's
+ * conversion or format() alone (conversion 'f', 's' or 'r') makes without
+ * running Python, for BC_CONVERT to skip that call; else NULL. */
+static ALWAYS_INLINE SPYValue *field_plain(SPYContext *c, SPYValue *value, int arg) {
+    if (!(arg & CONVERT_ALONE) || (arg &= 255) == 'a') return NULL;
+    if (value->type == SPY_STRING && arg != 'r') return spy_retain(value);
+    return UINT64_C(1) << value->type & (UINT64_C(1) << SPY_INT | UINT64_C(1) << SPY_FLOAT | UINT64_C(1) << SPY_BOOL | UINT64_C(1) << SPY_NONE |
+                                         UINT64_C(1) << SPY_STRING) ? stringify(c, value, arg == 'r') : NULL;
+}
+/* BC_CONVERT: value after the callee of its field's conversion arg or
+ * format ('f'), str, repr, ascii or format, for the call after it. */
 static NO_INLINE SPYValue *convert_step(SPYContext *c, Machine *m, SPYValue *value, int arg) {
-    if (arg < CONVERT_CALL) return convert_field(c, value, arg);
-    SPYValue *callee = arg == ('s' | CONVERT_CALL) ? c->types[SPY_STRING] : arg == ('a' | CONVERT_CALL) ? c->ascii_field :
-                       c->field_calls[arg == ('f' | CONVERT_CALL)];
+    arg &= 255;
+    SPYValue *callee = arg == 's' ? c->types[SPY_STRING] : arg == 'a' ? c->ascii_field : c->field_calls[arg == 'f'];
     return machine_push(c, m, spy_retain(callee)) ? NULL : spy_retain(value);
 }
 /* BC_JOIN: the str of the f-string's count parts on top of m's stack,
@@ -44287,13 +44283,14 @@ static HOT Result run_steps(SPYContext *c, Machine *m, SPYValue *sent, SPYValue 
             }
             machine_push(c, m, augmented(c, ins->arg, a, b)); break;
         CASE(BC_CONVERT)
-            a = machine_pop(m); machine_push(c, m, convert_step(c, m, a, ins->arg)); break;
+            a = machine_pop(m);
+            /* A plain value's text, its call skipped. */
+            if ((value = field_plain(c, a, ins->arg)) || c->error_type[0]) { machine_push(c, m, value); pc++; break; }
+            machine_push(c, m, convert_step(c, m, a, ins->arg)); break;
         CASE(BC_TEMPLATE)
             a = machine_pop(m); machine_push(c, m, template_from_parts(c, a->as.seq.len, a->as.seq.items)); break;
         CASE(BC_INTERPOLATION)
             b = machine_pop(m); a = machine_pop(m); machine_push(c, m, interpolation_field(c, ins->name, ins->arg, a, b)); break;
-        CASE(BC_FORMAT)
-            b = ins->arg ? machine_pop(m) : NULL; a = machine_pop(m); machine_push(c, m, format_field(c, a, b ? b : c->none)); break;
         CASE(BC_JOIN)
             machine_push(c, m, join_step(c, m, ins->arg)); break;
         CASE(BC_DECORATE)
