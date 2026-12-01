@@ -3,8 +3,8 @@
 # that is neither a set nor a view, on either side, iterate it, hashing and
 # comparing its items by their Python __hash__ and __eq__ methods in order
 # (a generator's steps between them), a dict on the left giving its keys,
-# also in place;
-# a non-iterable operand's TypeError or a raising __hash__ propagates.
+# also in place; a non-iterable operand's TypeError, a class's included,
+# and a raising __hash__ or generator propagate.
 from harness import *
 
 log = []
@@ -34,6 +34,10 @@ def ixor(v, x):
     v ^= x
     return v
 
+def failing():
+    yield H(1)
+    raise ValueError("g")
+
 def shown(f):
     del log[:]
     try: r = f()
@@ -48,7 +52,8 @@ def main():
             shown(lambda: d.keys() & gen(H(1), 4, H(2))), shown(lambda: d.keys() | gen(H(1), 3)),
             shown(lambda: {1: a}.items() - [(1, H(1))]), shown(lambda: d.keys() & [H(5, True)]),
             shown(lambda: d.keys() | 5), shown(lambda: 5 - d.keys()), shown(lambda: {3: 4} | {1: 2}.items()),
-            shown(lambda: ior(d.keys(), [H(1), 3])), shown(lambda: ixor([H(2)], d.keys())), shown(lambda: ior(d.keys(), {H(2)}))]
+            shown(lambda: ior(d.keys(), [H(1), 3])), shown(lambda: ixor([H(2)], d.keys())), shown(lambda: ior(d.keys(), {H(2)})),
+            shown(lambda: d.keys() & failing()), shown(lambda: int | d.keys())]
 
 assert_eq(main(), [(['3', 'H1', 'H2'], [('h', 1), ('e', 1)]),
                    (['H2'], [('h', 1), ('e', 1)]),
@@ -65,4 +70,6 @@ assert_eq(main(), [(['3', 'H1', 'H2'], [('h', 1), ('e', 1)]),
                    (['(1, 2)', '3'], []),
                    (['3', 'H1', 'H2'], [('h', 1), ('e', 1)]),
                    (['H1'], [('h', 2), ('h', 1), ('h', 2), ('e', 2)]),
-                   (['H1', 'H2'], [('h', 2), ('e', 2)])])
+                   (['H1', 'H2'], [('h', 2), ('e', 2)]),
+                   ('ValueError', 'g', [('h', 1), ('e', 1), ('h', 1)]),
+                   ('TypeError', "'type' object is not iterable", [])])
