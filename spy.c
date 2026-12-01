@@ -2421,7 +2421,7 @@ static SPYValue *complex_new(SPYContext *c, double complex number) {
 /* A str, bytes or bytearray (type) of n units, unset but terminated. A
  * short str or bytes keeps them in its own allocation; a bytearray, which
  * resizes, never does. */
-static SPYValue *text_new(SPYContext *c, int type, size_t n) {
+static NO_INLINE SPYValue *text_new(SPYContext *c, int type, size_t n) {
     if (n == SIZE_MAX) return spy_error(c, "MemoryError", "string is too large");
     SPYValue *v = value_make(c, type, 0);
     if (!v) return NULL;
@@ -45869,7 +45869,7 @@ static int instance_check(SPYContext *c, SPYValue *a, SPYValue *target, int sub,
 }
 /* a < b for exact small ints, floats or short strs of one type: 1 or 0, or
  * -1 when the pair is of other kinds. */
-static int plain_less(SPYValue *a, SPYValue *b) {
+static NO_INLINE int plain_less(SPYValue *a, SPYValue *b) {
     if (a->type != b->type) return -1;
     if (a->type == SPY_INT) return a->as.integer_data.big || b->as.integer_data.big ? -1 : a->as.integer_data.small < b->as.integer_data.small;
     if (a->type == SPY_FLOAT) return a->as.real < b->as.real;
