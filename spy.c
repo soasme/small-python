@@ -20124,9 +20124,8 @@ static Node *template_parsed(Parser *p, Node *n) {
     return parsed_steps(p, n, start);
 }
 /* Item or attribute t, emitted to the end, as augmented assignment's
- * target, as compile_statement lays it: its read becomes the target's
- * load, a step of its own before the read while calls can pause. -1 on
- * an error. */
+ * target, as compile_statement lays it: the target's load, a step of its
+ * own before the read, which runs on the machine. -1 on an error. */
 static int augmented_target(Parser *p, Node *t) {
     Program *program = p->emitting;
     if (!(t->flags & F_EMITTED) || t->steps_end != program->len || program->items[program->len - 1].op != (t->kind == N_INDEX ? BC_INDEX : BC_ATTR)) return 0;
@@ -20134,10 +20133,7 @@ static int augmented_target(Parser *p, Node *t) {
      * or attribute at hand begins with. */
     Instruction *first = &program->items[t->steps_at];
     if (first->op == BC_OPERATE && first->target == t->steps_end) { emit_drop(program, t->steps_at); t->steps_end--; }
-    if (program->calls == PAUSING) return emit_before(p->ctx, program, program->len - 1, BC_LOAD_TARGET, t, 1) == SIZE_MAX ? -1 : (t->steps_end = program->len, 0);
-    Instruction *x = &program->items[program->len - 1];
-    x->op = BC_LOAD_TARGET; x->step = p->ctx->steps ? p->ctx->steps[BC_LOAD_TARGET] : NULL;
-    return 0;
+    return emit_before(p->ctx, program, program->len - 1, BC_LOAD_TARGET, t, 0) == SIZE_MAX ? -1 : (t->steps_end = program->len, 0);
 }
 /* Field n of an f-string, its value's steps followed by its spec's up to
  * the end: its conversion and the format() call's callee go between them,
@@ -20700,7 +20696,7 @@ static void assignment_fused(SPYContext *c, Program *p, Node *n, size_t at) {
     Node *t = n->a;
     int item = t->kind == N_INDEX, augmented = n->op != '=';
     int shape = operator_right(n->b) ? SHAPE_FUSED : n->b->hand - 1;
-    size_t fused = c->error_type[0] ? SIZE_MAX : emit_before(c, p, at, BC_ASSIGN, n, item | augmented << 1 | shape << 2 | (augmented ? item ? 3 : 1 : 0) << 5);
+    size_t fused = c->error_type[0] ? SIZE_MAX : emit_before(c, p, at, BC_ASSIGN, n, item | augmented << 1 | shape << 2 | (augmented ? item ? 4 : 1 : 0) << 5);
     if (fused != SIZE_MAX && augmented) p->items[fused].other = (uint32_t)operators[n->op - T_ADDEQ].token;
     patch(p, fused, p->len);
 }
@@ -35926,7 +35922,7 @@ static NO_INLINE SPYValue *join_step(SPYContext *c, Machine *m, int count) {
     machine_cut(m, m->len - (size_t)count);
     return joined;
 }
-/* BC_LOAD_TARGET ins with arg 1: its object's, and a subscript's key's,
+/* BC_LOAD_TARGET ins: its object's, and a subscript's key's,
  * copies on m's stack, the last one to push, for the BC_INDEX or BC_ATTR
  * after it. */
 static NO_INLINE SPYValue *target_copies(SPYContext *c, Machine *m, Instruction *ins) {
@@ -38599,9 +38595,9 @@ static NO_INLINE Machine *hash_returned(SPYContext *c, Machine *m, Instruction *
         key->as.memory.exports--;
         hashed = hashed && !memory_hashed(c, key, &hash);
     }
-    /* A display's or BC_LOAD_TARGET's step runs again on its operands. */
-    if (ins->op == BC_MAP || ins->op == BC_LOAD_TARGET) {
-        if (!hashed) hash_failed(c, m->stack[m->len - 2 - (ins->op == BC_MAP)], key);
+    /* A display's step runs again on its operands. */
+    if (ins->op == BC_MAP) {
+        if (!hashed) hash_failed(c, m->stack[m->len - 3], key);
         if (hash_kept(c, key, hashed, hash)) m->pc--;
         return m;
     }
@@ -44252,13 +44248,7 @@ static HOT Result run_steps(SPYContext *c, Machine *m, SPYValue *sent, SPYValue 
             else if (operand_store_attribute(c, a, ins->attribute, m->stack[m->len - 1]) > 0) { machine_push(c, m, a); a = NULL; goto store_step; }
             break;
         CASE(BC_LOAD_TARGET)
-            if (!ins->attribute && !ins->arg && (m->stack[m->len - 1]->type == SPY_INSTANCE ||
-                                                     walk_reaches(c, m->stack[m->len - 1]))) {
-                a = spy_retain(m->stack[m->len - 1]); goto display_hash;
-            }
-            value = ins->arg ? target_copies(c, m, ins) : !ins->attribute ? get_index(c, m->stack[m->len - 2], m->stack[m->len - 1]) :
-                operand_attribute(c, m->stack[m->len - 1], ins->attribute, 0);
-            machine_push(c, m, value); break;
+            machine_push(c, m, target_copies(c, m, ins)); break;
         CASE(BC_SAVE_TARGET)
             if (!ins->attribute && store_calls(c, m->stack[m->len - 3], m->stack[m->len - 2], m->stack[m->len - 1])) goto store_step;
             value = machine_pop(m);
@@ -44985,14 +44975,13 @@ static HOT Result run_steps(SPYContext *c, Machine *m, SPYValue *sent, SPYValue 
         if (UNLIKELY(c->k_fn)) goto enter_k;
         continue;
     display_hash:
-        /* A set or dict display's key a, or BC_LOAD_TARGET's: a Python
-         * __hash__ is a call (hash_call) before the step runs again. */
+        /* A set or dict display's key a: a Python __hash__ is a call
+         * (hash_call) before the step runs again. */
         callee_env = NULL;
-        value = ins->op == BC_MAP || hashes_first(c, m->stack[m->len - 2], "__getitem__") ? hash_call(c, m, a, 0, NULL, &callee_env) : NULL;
+        value = hash_call(c, m, a, 0, NULL, &callee_env);
         spy_release(a);
         if (value) { special = CALL_HASH; goto enter_special; }
         if (c->error_type[0]) continue;
-        if (ins->op == BC_LOAD_TARGET) { machine_push(c, m, get_index(c, m->stack[m->len - 2], m->stack[m->len - 1])); continue; }
         m = display_store(c, m, ins, pc);
         f = m->frame; code = m->code->items; pc = m->pc;
         continue;
