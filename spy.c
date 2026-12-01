@@ -55525,7 +55525,11 @@ static SPYValue *slot_call(SPYContext *c, size_t argc, SPYValue *const *argv, SP
         if (op == '%' && (type == SPY_STRING || type == SPY_BYTES || type == SPY_BYTEARRAY))
             return text_mod_slot(c, kind == SLOT_RBINARY, type, value, self, argv[0]);
         /* A dict view's set operation takes any iterable (dictviews_sub). */
-        if (set_view(value)) return kind == SLOT_BINARY ? binary(c, op, value, argv[0]) : binary(c, op, argv[0], value);
+        if (set_view(value)) {
+            SPYValue *left = kind == SLOT_BINARY ? value : argv[0], *right = kind == SLOT_BINARY ? argv[0] : value;
+            Machine *m = step_machine(c);
+            return m ? view_binaryk(c, m, op, left, right, unchanged, NULL) : view_binary(c, op, left, right);
+        }
         if (!slot_accepts(c, type, argv[0])) return spy_retain(c->not_implemented);
         if (op == '|' && (type == SPY_DICT || type == SPY_FROZENDICT))
             return dict_union(c, kind == SLOT_BINARY ? self : argv[0], kind == SLOT_BINARY ? argv[0] : self);
@@ -55718,11 +55722,13 @@ static SPYValue *builtin_descriptor(SPYContext *c, SPYValue *cls, const char *na
         descriptor->as.native.method = 1;
         descriptor->as.native.owner = spy_retain(cls);
         descriptor->as.native.slot = (index + 1) * 2 + slot_wrapper(name_text(cls, "__name__")->as.string.data, name);
-        /* A lookup, comparison or object.__str__'s repr may leave a call to
-         * the step (comparek, view_containsk, view_comparek, map_lookupk), as
-         * __call__ does. */
+        /* A lookup, comparison, object.__str__'s repr or a dict view's set
+         * operator may leave a call to the step (comparek, view_containsk,
+         * view_comparek, map_lookupk, view_binaryk), as __call__ does. */
+        int view = (type == SPY_DICT_KEYS || type == SPY_DICT_ITEMS) && index >= 0 &&
+                   (slots[index].kind == SLOT_BINARY || slots[index].kind == SLOT_RBINARY);
         descriptor->as.native.host = index >= 0 && ((slots[index].kind == SLOT_OTHER && (slots[index].op == SLOT_CONTAINS || slots[index].op == SLOT_STR)) ||
-                                                    slots[index].kind == SLOT_COMPARE || slots[index].kind == SLOT_CALL) ? 2 : 0;
+                                                    slots[index].kind == SLOT_COMPARE || slots[index].kind == SLOT_CALL || view) ? 2 : 0;
         if (!(descriptor->as.native.name = spy_string(c, name, strlen(name)))) { spy_release(descriptor); return NULL; }
     }
     int status = name_set(c, c->slots, key, descriptor);
