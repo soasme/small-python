@@ -34885,11 +34885,14 @@ static int join_listable(SPYValue *v) {
                                      UINT64_C(1) << SPY_DICT_KEYS | UINT64_C(1) << SPY_DICT_VALUES | UINT64_C(1) << SPY_DICT_ITEMS)) ||
            (v->type == SPY_ITERATOR && v->as.iterator.kind == I_SEQUENCE);
 }
+static SPYValue *int_from_bytes(SPYContext *, size_t, SPYValue *const *, SPYValue *, void *);
 static NO_INLINE unsigned buffer_arguments_rest(SPYContext *c, SPYValue *callee, int method, size_t argc, SPYValue *const *argv) {
 
     SPYValue *function = callee->type == SPY_METHOD ? callee->as.method.function : callee;
     if (method < 0 && callee->type == SPY_BOUND_METHOD) method = callee->as.bound.method;
     if (method < 0 && function->type != SPY_NATIVE && (function->type != SPY_CLASS || !function->as.map.native)) return 0;
+    /* int.from_bytes exports its source on the step's machine itself (from_bytes_exported). */
+    if (function->type == SPY_NATIVE && function->as.native.kwcall == int_from_bytes) return 0;
     /* Only a join reads the exporters a list or tuple holds, and
      * startswith() and endswith() their choices', each in turn
      * (buffered_choice). */
@@ -36740,6 +36743,17 @@ static NO_INLINE SPYValue *decorate_step(SPYContext *c, Machine *m, SPYValue *de
  * __init__ the new instance, the call's value on the stack (CALL_INIT), as
  * in stack_call; a call of no keywords is a plain call of the arguments
  * (stack_call). */
+/* Whether a keyword call of callee, a native's, on tuple args and dict
+ * keywords reads a keyword value's buffer by a Python __buffer__ on the
+ * machine (buffer_arguments). */
+static SPYValue *buffered_keywords(SPYContext *, Machine *, SPYValue *, SPYValue *, SPYValue *);
+static int keyword_buffers(SPYContext *c, SPYValue *callee, SPYValue *args, SPYValue *keywords) {
+    SPYValue *values[INDEX_MOST];
+    size_t n = keywords->as.map.len;
+    if (n > INDEX_MOST || (callee->type != SPY_NATIVE && callee->type != SPY_BOUND_METHOD && callee->type != SPY_METHOD)) return 0;
+    for (size_t i = 0; i < n; i++) values[i] = map_items(keywords)[i].value;
+    return buffer_arguments(c, callee, -1, n, values) || (args->as.seq.len <= INDEX_MOST && buffer_arguments(c, callee, -1, args->as.seq.len, args->as.seq.items));
+}
 static NO_INLINE SPYValue *keyword_call(SPYContext *c, Machine *m, SPYValue **env) {
     SPYValue *keywords = machine_pop(m), *args = machine_pop(m), *callee = machine_pop(m), *result = NULL, *function = NULL, *self = NULL;
     /* A keyed consumer's call takes the keyed path below, as with keywords. */
@@ -36836,6 +36850,8 @@ static NO_INLINE SPYValue *keyword_call(SPYContext *c, Machine *m, SPYValue **en
         }
     } else if (class_maker(c, callee, args->as.seq.len, args->as.seq.items) && string_keys(c, keywords) && !c->error_type[0])
         result = class_make(c, m, callee, args->as.seq.len, args->as.seq.items, keywords, 0);
+    else if (keyword_buffers(c, callee, args, keywords) && string_keys(c, keywords))
+        result = buffered_keywords(c, m, callee, args, keywords);
     /* A callable instance whose __call__ is read first (call_described). */
     else if (callee->type == SPY_INSTANCE && string_keys(c, keywords) && !c->error_type[0] &&
              ((result = call_described(c, m, callee, args->as.seq.len, args->as.seq.items, keywords)) || c->k_fn)) ;
@@ -40624,6 +40640,12 @@ static int array_copies(SPYContext *c, SPYValue *object, SPYValue *key, SPYValue
 static SPYValue *byte_function(SPYContext *c, SPYValue *object, SPYValue *key, SPYValue *value) {
     return is_int(key) && builtin_value(c, object, SPY_BYTEARRAY) ? index_function(c, value) : NULL;
 }
+/* Whether a store of value at slice key of object, a memoryview or a
+ * bytearray or its subclass's instance, reads value's buffer by its
+ * Python __buffer__ on the machine (buffered_store). */
+static int store_buffers(SPYContext *c, SPYValue *object, SPYValue *key, SPYValue *value) {
+    return key->type == SPY_SLICE && (object->type == SPY_MEMORYVIEW || builtin_value(c, object, SPY_BYTEARRAY)) && machine_exporter(c, value);
+}
 static NO_INLINE int store_hooked(SPYContext *c, SPYValue *object, SPYValue *key, SPYValue *value) {
     SPYValue *map;
     const char *kind;
@@ -40634,7 +40656,7 @@ static NO_INLINE int store_hooked(SPYContext *c, SPYValue *object, SPYValue *key
                                                                         store_collides(c, map, key)))) ||
            list_index(c, object, key, "__setitem__") || memory_key_calls(c, object, key, 1) || memory_converter(c, object, key, value, &kind) ||
            array_copies(c, object, key, value) || byte_function(c, object, key, value) ||
-           (object->type == SPY_FRAME_LOCALS && frame_key_calls(c, key));
+           store_buffers(c, object, key, value) || (object->type == SPY_FRAME_LOCALS && frame_key_calls(c, key));
 }
 /* BC_STORE to a subscript of a
  * named or literal instance whose class has a Python __setitem__
@@ -40752,6 +40774,7 @@ static SPYValue *frame_stored(SPYContext *c, Machine *m, SPYValue *ctx, SPYValue
     spy_release(result);
     return failed ? NULL : store_ended(c, m, NULL);
 }
+static SPYValue *buffered_store(SPYContext *, Machine *, SPYValue *, SPYValue *, SPYValue *);
 static NO_INLINE SPYValue *store_call(SPYContext *c, Machine *m, Frame *f, Instruction *ins, SPYValue **env) {
     if (ins->op == BC_IMPORT) return import_step(c, m, f, ins->import, env);
     c->entering_kind = CALL_STORE;
@@ -40830,6 +40853,15 @@ static NO_INLINE SPYValue *store_call(SPYContext *c, Machine *m, Frame *f, Instr
         relocate(c, ins->line);
         frame_operatek(c, m, FL_SETITEM, args[0], args[1], args[2], frame_stored, NULL);
         release_all(3, args);
+        return NULL;
+    }
+    if (store_buffers(c, args[0], args[1], args[2])) {
+        /* A slice's value exported on m (buffered_store). */
+        relocate(c, ins->line);
+        SPYValue *result = buffered_store(c, m, args[0], args[1], args[2]);
+        release_all(3, args);
+        if (result && result != c->stepped && ins->op == BC_STORE && ins->arg) spy_release(machine_pop(m));
+        if (result != c->stepped) spy_release(result);
         return NULL;
     }
     if (args[0]->type == SPY_MEMORYVIEW) {
@@ -50270,19 +50302,23 @@ static NO_INLINE SPYValue *instance_exporter(SPYContext *c, SPYValue *v) {
     return function && machine_function(c, function) ? function : NULL;
 }
 static void error_unbox(SPYContext *, SPYValue *);
-enum { BUFFERED_CALL, BUFFERED_STEP, BUFFERED_CHOICE };
+enum { BUFFERED_CALL, BUFFERED_STEP, BUFFERED_CHOICE, BUFFERED_STORE };
 /* The number of values of buffered operation op (buffered_go) whose
- * exports it may hold, at most 64: a step's two operands, or a call's
- * receiver and arguments. */
+ * exports it may hold, at most 64: a step's two operands, a store's
+ * object, key and value, or a call's receiver, arguments and keywords'
+ * values. */
 static size_t buffer_values(SPYValue *op) {
     if (op->as.seq.items[0]->as.integer_data.small == BUFFERED_STEP) return 2;
-    size_t n = 1 + op->as.seq.items[4]->as.seq.len;
+    if (op->as.seq.items[0]->as.integer_data.small == BUFFERED_STORE) return 3;
+    size_t n = 1 + op->as.seq.items[4]->as.seq.len + (op->as.seq.len == 6 ? op->as.seq.items[5]->as.map.len : 0);
     return n < 64 ? n : 64;
 }
 /* Value i of those (buffer_values), borrowed, or NULL. */
 static SPYValue *buffer_value(SPYValue *op, size_t i) {
     SPYValue **o = op->as.seq.items;
     if (o[0]->as.integer_data.small == BUFFERED_STEP) return o[2 + i];
+    if (o[0]->as.integer_data.small == BUFFERED_STORE) return o[1 + i];
+    if (i > o[4]->as.seq.len) return map_items(o[5])[i - 1 - o[4]->as.seq.len].value;
     if (i) return o[4]->as.seq.items[i - 1];
     return o[2]->as.integer_data.small >= 0 ? o[1] : o[1]->type == SPY_BOUND_METHOD ? o[1]->as.bound.self :
            o[1]->type == SPY_METHOD ? o[1]->as.method.self : NULL;
@@ -50451,7 +50487,9 @@ static void error_unbox(SPYContext *c, SPYValue *box) {
     restore_error(c, &error);
 }
 /* A buffered operation, op, is a tuple of its kind and, for a call
- * (buffered_call), its callee, method number, name and argument tuple, or
+ * (buffered_call), its callee, method number, name and argument tuple,
+ * and with keywords its keyword dict, for a subscript store
+ * (buffered_store) its object, key and value, or
  * for an operator step (buffered_step) its instruction's index and
  * operands; it runs on machine m, its exporters' views held in views. */
 static SPYValue *buffered_run(SPYContext *c, Machine *m, SPYValue *op) {
@@ -50465,7 +50503,9 @@ static SPYValue *buffered_run(SPYContext *c, Machine *m, SPYValue *op) {
         return found < 0 ? NULL : spy_bool(c, (in == O_IN) == found);
     }
     if (o[0]->as.integer_data.small == BUFFERED_STEP) return operation(c, &m->code->items[o[1]->as.integer_data.small], o[2], o[3]);
+    if (o[0]->as.integer_data.small == BUFFERED_STORE) return set_index(c, o[1], o[2], o[3]) ? NULL : spy_none(c);
     int method = (int)o[2]->as.integer_data.small;
+    if (op->as.seq.len == 6) return call_keywords(c, o[1], o[4]->as.seq.len, o[4]->as.seq.items, o[5]);
     return method >= 0 ? call_native_method(c, o[1], method, o[3], o[4]->as.seq.len, o[4]->as.seq.items) :
            call(c, o[1], o[4]->as.seq.len, o[4]->as.seq.items);
 }
@@ -50481,6 +50521,11 @@ static SPYValue *buffered_end(SPYContext *c, Machine *m, SPYValue *op, SPYValue 
         if (next == o[5]->as.seq.items[at]->as.seq.len) return value;
         spy_release(value);
         return buffered_choice(c, m, o[1], (int)o[2]->as.integer_data.small, o[3], o[5], at, next);
+    }
+    if (stepped && o[0]->as.integer_data.small == BUFFERED_STORE) {
+        /* A store ends its step (store_ended). */
+        spy_release(value);
+        return value ? store_ended(c, m, NULL) : NULL;
     }
     if (!stepped || o[0]->as.integer_data.small != BUFFERED_STEP) return value;
     if (op->as.seq.len == 5 && o[3]->type == SPY_BYTEARRAY) o[3]->as.string.exports--;
@@ -50599,6 +50644,20 @@ static SPYValue *buffered_choice(SPYContext *c, Machine *m, SPYValue *callee, in
     SPYValue *kind = int_value(c, BUFFERED_CHOICE), *number = int_value(c, method), *index = int_value(c, (int64_t)i), *place = int_value(c, (int64_t)at);
     SPYValue *op = call && kind && number && index && place ? spy_tuple(c, 8, (SPYValue *[]){kind, callee, number, name, call, args, index, place}) : NULL;
     release_all(6, (SPYValue *[]){needle, call, kind, number, index, place});
+    return buffered_start(c, m, op);
+}
+/* The call of callee on tuple args and keyword dict keywords, one of whose
+ * values' Python __buffer__ is a machine function (keyword_buffers), on m. */
+static SPYValue *buffered_keywords(SPYContext *c, Machine *m, SPYValue *callee, SPYValue *args, SPYValue *keywords) {
+    SPYValue *kind = int_value(c, BUFFERED_CALL), *number = int_value(c, -1);
+    SPYValue *op = kind && number ? spy_tuple(c, 6, (SPYValue *[]){kind, callee, number, c->none, args, keywords}) : NULL;
+    spy_release(kind); spy_release(number);
+    return buffered_start(c, m, op);
+}
+/* The store of value at key of object (store_buffers) on m. */
+static SPYValue *buffered_store(SPYContext *c, Machine *m, SPYValue *object, SPYValue *key, SPYValue *value) {
+    SPYValue *kind = int_value(c, BUFFERED_STORE), *op = kind ? spy_tuple(c, 4, (SPYValue *[]){kind, object, key, value}) : NULL;
+    spy_release(kind);
     return buffered_start(c, m, op);
 }
 static SPYValue *buffered_call(SPYContext *c, Machine *m, SPYValue *callee, int method, SPYValue *name, SPYValue *args) {

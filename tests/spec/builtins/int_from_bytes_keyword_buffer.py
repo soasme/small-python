@@ -1,5 +1,5 @@
 # spec: PLS-315 22.1.5, 24.4.1, 24.4.2
-# description: int.from_bytes given its bytes by keyword reads a Python
+# description: int.from_bytes given its bytes by keyword or position reads a Python
 # __buffer__ exporter's buffer: without a __release_buffer__, with one,
 # which runs after the copy and before a subclass's call, and with one
 # that raises, which is unraisable; byteorder and signed apply to the
@@ -40,12 +40,16 @@ def cases():
     return [logged(lambda: int.from_bytes(bytes=Plain())),
             logged(lambda: int.from_bytes(bytes=Released(), byteorder="little")),
             logged(lambda: int.from_bytes(bytes=Failing(), signed=True)),
-            logged(lambda: Mine.from_bytes(bytes=Released()))]
+            logged(lambda: Mine.from_bytes(bytes=Released())),
+            logged(lambda: Mine.from_bytes(Released())),
+            logged(lambda: Mine.from_bytes(Released(), "little"))]
 
 expected = [(511, "int", ["get"]),
             (65281, "int", ["get", ("release", b"\x01\xff")]),
             (511, "int", ["get", "fail"]),
-            (511, "Mine", ["get", ("release", b"\x01\xff"), ("new", 511)])]
+            (511, "Mine", ["get", ("release", b"\x01\xff"), ("new", 511)]),
+            (511, "Mine", ["get", ("release", b"\x01\xff"), ("new", 511)]),
+            (65281, "Mine", ["get", ("release", b"\x01\xff"), ("new", 65281)])]
 
 def main():
     return cases()
