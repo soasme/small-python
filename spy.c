@@ -225,6 +225,7 @@ typedef struct { SPYValue *key, *value; int64_t hash; } Entry;
  * or function with annotations; it evaluates them lazily (PEP 649). */
 enum { F_ANNOTATE = 1, F_SIMPLE = 2, F_CONDITIONAL = 4, F_PARENTHESIZED = 8, F_STAR = 16, F_TYPEPARAMS = 32, F_CONSTRAINTS = 64,
        F_LAZY = 128, F_FUTURE = 256, F_SETUP_ANNOTATIONS = 512, F_LAZY_COMPAT = 1024, F_ANNOTATED = 2048 /* A class body with an annotated assignment. */,
+       F_COMPLETE = 4096 /* Its parse completed (parse_children). */,
        F_EMITTED = 8192 /* A statement compiled in place as it was parsed (at_body). */,
        F_AITER = 16384 /* A comprehension whose first iterable is asynchronous. */,
        F_HEADER = 32768 /* A class whose header's steps were emitted as it was parsed (class_header). */,
@@ -4906,7 +4907,6 @@ typedef struct Parser {
      * PEP 563 makes a string; its lambdas and comprehensions get no
      * program (F_UNEVALUATED). */
     int unevaluated;
-    Node *completed; /* The node completed last, its links still its own (release_links). */
     Node *module, *annotate; /* The module's statements, and its annotate function. */
 } Parser;
 static Node *emit_parsed(Parser *, Node *, size_t);
@@ -6339,7 +6339,7 @@ static Node *field_expression(Parser *p, const char *start, const char *end, int
     }
     Parser inner = {.ctx = p->ctx, .unit = p->unit, .definition = p->definition, .private_name = p->private_name,
                     .functions = p->functions, .loops = p->loops, .async_function = p->async_function, .depth = p->depth + 1,
-                    .future_annotations = p->future_annotations, .unevaluated = p->unevaluated, .completed = p->completed};
+                    .future_annotations = p->future_annotations, .unevaluated = p->unevaluated};
     /* A field parsed for its value emits into its statement's program. */
     if (!failed) { inner.emitting = p->emitting; inner.emitted = p->emitted; inner.emitted_len = p->emitted_len; inner.emitted_cap = p->emitted_cap; }
     /* Its analysis is the statement's. */
@@ -6393,7 +6393,7 @@ static Node *field_expression(Parser *p, const char *start, const char *end, int
         p->error_trim_line = inner.error_trim_line; p->error_end_zero = inner.error_end_zero;
     }
     if (!failed) { p->emitted = inner.emitted; p->emitted_len = inner.emitted_len; p->emitted_cap = inner.emitted_cap; }
-    p->events = inner.events; p->spare = inner.spare; p->spare_cap = inner.spare_cap; p->completed = inner.completed;
+    p->events = inner.events; p->spare = inner.spare; p->spare_cap = inner.spare_cap;
     p->finishing = inner.finishing; p->finishing_len = inner.finishing_len; p->finishing_cap = inner.finishing_cap;
     mem_free(inner.tokens); mem_free(inner.literal_error); mem_free(text.data);
     return result;
@@ -8815,7 +8815,7 @@ static Node *statement(Parser *p) {
         if (p->ctx->error_type[0]) return NULL;
     }
     /* A statement compiled reads its parts no more (release_links). */
-    if (n && (n->flags & F_EMITTED) && n == p->completed && !(n->flags & F_STRING)) { p->completed = NULL; release_links(p, n, NULL); }
+    if (n && (n->flags & F_EMITTED) && !(n->flags & F_STRING)) release_links(p, n, NULL);
     if (n) p->body.begun = 1;
     if (n && (n->kind == N_IF || n->kind == N_WHILE || n->kind == N_FOR || n->kind == N_DEF || n->kind == N_CLASS ||
               n->kind == N_TRY || n->kind == N_WITH || n->kind == N_MATCH) && first->line >= p->last_stmt_line) {
@@ -9803,14 +9803,15 @@ static int list_parts(Parser *, Node *);
 static int definition_head(SPYContext *, Node *);
 static int operation_of(Node *);
 /* Whether completed node n goes with its owner's links: not when the
- * parse reads it later (F_KEEP, a body's head, a root scope's node, the
- * node completed last) or its statement's end finishes it (nodes_finish). */
+ * parse reads it later (F_KEEP, a body's head, a root scope's node) or its
+ * statement's end finishes it (nodes_finish). */
 static int node_retires(Parser *p, Node *n) {
-    return !(n->flags & F_KEEP) && n != p->body.head && n != p->completed && !node_root(p->unit, n->scope) && !n->folded &&
+    return !(n->flags & F_KEEP) && n != p->body.head && !node_root(p->unit, n->scope) && !n->folded &&
            n->kind != N_DEF && n->kind != N_LAMBDA && n->kind != N_CLASS && n->kind != N_COMPREHENSION;
 }
-/* A completed node's links, which nothing reads once another node
- * completes: its parts go, but completing and those the parse reads later. */
+/* A completed node's links, which nothing reads once its owner completes
+ * or it is compiled: its parts go, but completing and those the parse
+ * reads later. */
 static void release_links(Parser *p, Node *n, Node *completing) {
     Node *parts[3] = {n->a, n->b, n->c};
     for (Node *a = n->args, *next; a; a = next) {
@@ -9819,6 +9820,10 @@ static void release_links(Parser *p, Node *n, Node *completing) {
     }
     n->a = n->b = n->c = n->args = NULL;
     for (int i = 0; i < 3; i++) if (parts[i] && parts[i] != completing && node_retires(p, parts[i])) free_parsed(p, parts[i]);
+}
+/* Part of n, which completes: its own parts go, once it completed. */
+static void release_completed(Parser *p, Node *part, Node *n) {
+    if ((part->flags & F_COMPLETE) && (part->a || part->b || part->c || part->args) && node_retires(p, part)) release_links(p, part, n);
 }
 static int parse_children_of(Parser *p, Node *n);
 static int target_item(SPYContext *, Node *, Items *, Node *);
@@ -9942,21 +9947,23 @@ static int items_end(Parser *p, Node *n) {
     n->parts = d->parts; d->parts = NULL;
     return 0;
 }
-/* Complete n: its analysis and summaries from its parts, whose own
- * links go now (release_links); its shapes and summaries in every mode. */
+/* Complete n: its analysis and summaries from its parts, whose own links
+ * then go (release_completed); its shapes and summaries in every mode. A
+ * definition's parts keep theirs, which its finish reads (nodes_finish). */
 static void summarize(Node *);
 static void operand_shapes(SPYContext *, Node *);
 static int parse_children(Parser *p, Node *n) {
-    Node *completed = p->completed;
-    p->completed = NULL;
-    if (completed && completed != n) release_links(p, completed, n);
     if (parse_children_of(p, n)) return -1;
     /* A comparison's operand stands for its value (stand_parsed). */
     if (n->kind != N_BINARY || n->b) {
         if (expression_kind(n->kind)) operand_shapes(p->ctx, n);
         summarize(n);
     } else if (stand_parsed(p, n)) return -1;
-    p->completed = n;
+    if (n->kind != N_DEF && n->kind != N_LAMBDA && n->kind != N_CLASS && n->kind != N_COMPREHENSION) {
+        for (Node **q = (Node *[]){n->a, n->b, n->c}, **end = q + 3; q < end; q++) if (*q) release_completed(p, *q, n);
+        for (Node *part = n->args; part; part = part->next) release_completed(p, part, n);
+    }
+    n->flags |= F_COMPLETE;
     return 0;
 }
 static int parse_children_of(Parser *p, Node *n) {
@@ -10711,7 +10718,6 @@ static void free_node(Node *n) {
  * source its node covers. */
 static void free_lines(Parser *p, size_t start) {
     SPYValue *unit = p->unit;
-    if (p->completed) { Node *completed = p->completed; p->completed = NULL; release_links(p, completed, NULL); }
     Node *n = unit->as.unit.nodes;
     while (n && n->serial > start) n = n->allocated;
     for (Node *next; n && p->line_mark && n->serial >= p->line_mark; n = next) {
@@ -10746,7 +10752,6 @@ static void free_parsed(Parser *p, Node *n) {
         p->deferred_node = NULL;
     }
     if (n == p->symbols.open) p->symbols.open = NULL;
-    if (n == p->completed) p->completed = NULL;
     if (n->emitted_at && n->emitted_at <= p->emitted_len && p->emitted[n->emitted_at - 1] == n) p->emitted[n->emitted_at - 1] = NULL;
     if (n->newer) n->newer->allocated = n->allocated;
     else p->unit->as.unit.nodes = n->allocated;
@@ -10763,9 +10768,8 @@ static void free_line(Parser *p, size_t start) {
     p->body.done = p->body.head;
 }
 /* The nodes parsed since start, compiled: all go but those the parse
- * reads later, the node completed last's parts too. */
+ * reads later. */
 static void free_since(Parser *p, size_t start) {
-    if (p->completed) { Node *completed = p->completed; p->completed = NULL; release_links(p, completed, NULL); }
     for (Node *n = p->unit->as.unit.nodes, *next; n && n->serial > start; n = next) {
         next = n->allocated;
         if (!(n->flags & F_KEEP) && n != p->body.head && !node_root(p->unit, n->scope)) free_parsed(p, n);
@@ -20477,7 +20481,7 @@ static Node *finished_steps(Parser *, Node *);
 static Node *finished(Parser *p, Node *n) {
     Node *done = finished_steps(p, n);
     /* Its links go once it is: no reader follows (release_links). */
-    if (done && done == p->completed) { p->completed = NULL; release_links(p, done, NULL); }
+    if (done && (done->flags & F_COMPLETE)) release_links(p, done, NULL);
     return done;
 }
 static Node *finished_steps(Parser *p, Node *n) {
