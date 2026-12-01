@@ -13802,11 +13802,22 @@ static int items_walk(SPYValue *v) {
     }
     return 0;
 }
-/* Whether a | b, a - b or a ^ b, op, of a dict view and a set or view
- * (view_operands) may call a Python method (items_walk), which they then
- * do on the machine (view_binaryk). */
+/* Whether a op b, op &, |, - or ^, is a dict view's (dictviews_or and the
+ * rest): one is a dict's keys or items view, the other too, a set or
+ * frozenset, or another iterable it then iterates, a builtin value whose
+ * type has no such operator with a view: not an instance, class or
+ * mapping (a dict's |= updates it). */
+static int view_set_operation(int op, SPYValue *a, SPYValue *b) {
+    if (op != '&' && op != '|' && op != '-' && op != '^') return 0;
+    SPYValue *other = set_view(a) ? b : set_view(b) ? a : NULL;
+    return view_operands(a, b) || (other && other->type != SPY_INSTANCE && other->type != SPY_CLASS && !metaclassed(other) &&
+                                   !is_dict(other) && other->type != SPY_FROZENDICT);
+}
+/* Whether a op b, a dict view's (view_set_operation), may call a Python
+ * method, a set's or view's items' (items_walk), or another iterable's,
+ * which it then does on the machine (view_binaryk). */
 static NO_INLINE int view_walks(int op, SPYValue *a, SPYValue *b) {
-    return (op == '&' || op == '|' || op == '-' || op == '^') && view_operands(a, b) && (items_walk(a) || items_walk(b));
+    return view_set_operation(op, a, b) && (!view_operands(a, b) || items_walk(a) || items_walk(b));
 }
 static int rich_kind(int);
 static NO_INLINE SPYValue *binary_operand(SPYContext *c, int op, SPYValue **left, SPYValue *b) {
@@ -39885,13 +39896,19 @@ static SPYValue *map_compared(SPYContext *, Machine *, SPYValue *, SPYValue *);
  * (rich_function), *cursor left before it: 1. Else 0, the entry found in
  * *found, or -1, or an error; a comparison that changes map starts the
  * search again. */
+/* Whether key is a tuple or frozen mapping, whose items' __eq__ a comparison may call (eq_reaches). */
+static ALWAYS_INLINE int holds_eq(SPYValue *key) { return key->type == SPY_TUPLE || key->type == SPY_FROZENDICT; }
 static int map_scan(SPYContext *c, SPYValue *map, SPYValue *key, int64_t hash, MapCursor *cursor, ptrdiff_t *found) {
     SPYValue *storage = namespace_map(map);
     *found = -1;
     for (MapCursor before = *cursor; (*found = map_next(storage, hash, cursor)) >= 0; before = *cursor) {
         SPYValue *candidate = storage->as.map.items[*found].key;
         if (candidate == key) return 0;
-        if (rich_function(c, candidate, key, R_EQ) || rich_reflection(c, key, candidate, R_EQ)) { *cursor = before; *found = -1; return 1; }
+        if (rich_function(c, candidate, key, R_EQ) || rich_reflection(c, key, candidate, R_EQ) ||
+            (UNLIKELY(holds_eq(candidate)) && eq_reaches(candidate)) || (UNLIKELY(holds_eq(key)) && eq_reaches(key))) {
+            *cursor = before; *found = -1;
+            return 1;
+        }
         spy_retain(candidate);
         int matches = equal(candidate, key), unchanged = entry_unchanged(storage, *found, candidate, *cursor);
         spy_release(candidate);
@@ -39915,7 +39932,10 @@ static SPYValue *map_findk(SPYContext *c, Machine *m, SPYValue *map, SPYValue *k
     SPYValue *state = k_state(c, 7, (SPYValue *[]){spy_retain(map), spy_retain(key), int_value(c, hash),
         int_value(c, (int64_t)(cursor.at * 2 + (size_t)cursor.indexed)), int_value(c, (int64_t)cursor.changes),
         int_value(c, i), spy_retain(candidate), NULL, NULL}, k, ctx);
-    return state ? equalk(c, m, candidate, key, map_compared, state) : NULL;
+    if (!state) return NULL;
+    /* A tuple or frozen mapping holding a Python __eq__ compares as == does (eq_reaches). */
+    if (rich_function(c, candidate, key, R_EQ) || rich_reflection(c, key, candidate, R_EQ)) return equalk(c, m, candidate, key, map_compared, state);
+    return comparek(c, m, spy_retain(candidate), spy_retain(key), R_EQ, map_compared, state);
 }
 /* map_findk's comparison of entry i's key returned result: the entry
  * found if it still holds that key, else the search goes on. */
@@ -40105,7 +40125,7 @@ static NO_INLINE SPYValue *view_step(SPYContext *c, Machine *m, Instruction *ins
     int frame = x->type == SPY_FRAME_LOCALS ? kind == OPERATE_INDEX && frame_key_calls(c, y) :
                 in && y->type == SPY_FRAME_LOCALS && frame_key_calls(c, x);
     int contains = in && set_view(y), token = kind == OPERATE_BINARY ? op : kind == OPERATE_INPLACE ? operators[op - T_ADDEQ].token : 0;
-    int set = (token == '&' || token == '|' || token == '-' || token == '^') && view_operands(x, y);
+    int set = view_set_operation(token, x, y);
     if (!frame && !contains && !set && (rich < 0 || !view_operands(x, y))) return c->unbound;
     size_t at = (size_t)(ins - m->code->items);
     SPYValue *index = int_value(c, (int64_t)at), *state = index ? spy_tuple(c, 2, (SPYValue *[]){index, y}) : NULL;
@@ -44294,7 +44314,8 @@ static HOT Result run_steps(SPYContext *c, Machine *m, SPYValue *sent, SPYValue 
             }
             if ((python_kinds(a, b) && (a->type == SPY_INSTANCE || b->type == SPY_INSTANCE || metaclassed(a) || metaclassed(b) || is_set(a))) ||
                 (UNLIKELY(ins->arg == T_MODEQ) && percent_converts(c, a, b)) ||
-                (UNLIKELY(ins->arg == T_OREQ) && (merges(a, b) || class_union('|', a, b)))) {
+                (UNLIKELY(ins->arg == T_OREQ) && (merges(a, b) || class_union('|', a, b))) ||
+                (UNLIKELY(set_view(a) || set_view(b)) && view_walks(operators[ins->arg - T_ADDEQ].token, a, b))) {
                 x = a; y = b; goto operator_step;
             }
             machine_push(c, m, augmented(c, ins->arg, a, b)); break;
@@ -49815,11 +49836,11 @@ static SPYValue *view_made(SPYContext *c, Machine *m, SPYValue *state, SPYValue 
     if (!next) { spy_release(args); if (!args) { spy_release(set); spy_release(state); } return NULL; }
     return comparek(c, m, spy_retain(method), args, COMPARE_CALL + 2, view_updated, next);
 }
-static SPYValue *view_and(SPYContext *, Machine *, SPYValue *);
+static SPYValue *view_and(SPYContext *, Machine *, SPYValue *, SPYValue *);
 /* The add view_and left to m of state's item returned result. */
 static SPYValue *view_added(SPYContext *c, Machine *m, SPYValue *state, SPYValue *result) {
     spy_release(result);
-    return c->error_type[0] ? k_resume(c, m, state, NULL) : view_and(c, m, state);
+    return c->error_type[0] ? k_resume(c, m, state, NULL) : view_and(c, m, state, NULL);
 }
 /* The add to state's set of its item found in its view, on m. */
 static SPYValue *view_add(SPYContext *c, Machine *m, SPYValue *state) {
@@ -49831,21 +49852,31 @@ static SPYValue *view_add(SPYContext *c, Machine *m, SPYValue *state) {
 static SPYValue *view_anded(SPYContext *c, Machine *m, SPYValue *state, SPYValue *result) {
     int found = result == c->booleans[1], failed = !result;
     spy_release(result);
-    return failed ? k_resume(c, m, state, NULL) : found ? view_add(c, m, state) : view_and(c, m, state);
+    return failed ? k_resume(c, m, state, NULL) : found ? view_add(c, m, state) : view_and(c, m, state, NULL);
 }
-/* The rest of view_andk's walk of state's iterator: each item, held at
- * state's fourth, tested in state's view, then added to its set, a test
- * or add calling Python on m (comparek, view_anded, view_added), or else
- * here; the set at its end. */
-static SPYValue *view_and(SPYContext *c, Machine *m, SPYValue *state) {
-    SPYValue **s = state->as.seq.items, *item;
-    for (size_t i = 1; (item = iterator_next(c, s[0])); i++) {
+/* What next() gave view_and, result, or c->unbound at the end. */
+static SPYValue *view_nexted(SPYContext *c, Machine *m, SPYValue *state, SPYValue *result) {
+    if (result != c->unbound) return result ? view_and(c, m, state, result) : k_resume(c, m, state, NULL);
+    spy_release(result);
+    return k_resume(c, m, state, spy_retain(state->as.seq.items[2]));
+}
+/* The rest of view_andk's walk of state's iterator from item, if given:
+ * each item, held at state's fourth, tested in state's view, then added
+ * to its set, a test or add calling Python on m (comparek, view_anded,
+ * view_added), or else here; the set at its end. An iterator that may run
+ * Python gives its items by next() on m (view_nexted). */
+static SPYValue *view_and(SPYContext *c, Machine *m, SPYValue *state, SPYValue *item) {
+    SPYValue **s = state->as.seq.items;
+    int native = s[0]->type == SPY_ITERATOR && !called_iterator(s[0]);
+    for (size_t i = 1; item || (native && (item = iterator_next(c, s[0]))); i++, item = NULL) {
         spy_release(s[3]); s[3] = item;
         int hashed = hash_entered(c, item) != NULL;
         if (hashed || (item->type == SPY_TUPLE && pair_reaches(item, 0)) || view_python(c, item, s[1])) return comparek(c, m, spy_retain(item), spy_retain(s[1]), COMPARE_IN, view_anded, state);
         int found = contains(c, s[1], item);
         if (found < 0 || (found && set_add(c, s[2], item)) || (!(i & 15) && spend(c, 1))) break;
     }
+    SPYValue *args = native || c->error_type[0] ? NULL : tuple_of(c, 2, (SPYValue *[]){s[0], c->unbound});
+    if (args) return comparek(c, m, spy_retain(c->next_call), args, COMPARE_CALL + 2, view_nexted, state);
     if (c->error_type[0]) return k_resume(c, m, state, NULL);
     SPYValue *set = spy_retain(s[2]);
     return k_resume(c, m, state, set);
@@ -49866,7 +49897,7 @@ static NO_INLINE SPYValue *view_andk(SPYContext *c, Machine *m, SPYValue *a, SPY
     SPYValue *iterator = get_iterator(c, other), *set = iterator ? value_new(c, SPY_SET) : NULL;
     SPYValue *state = set ? k_state(c, 4, (SPYValue *[6]){iterator, spy_retain(self), set, spy_none(c)}, k, ctx) : NULL;
     if (!state) { if (!set) { spy_release(iterator); spy_release(ctx); } return NULL; }
-    return view_and(c, m, state);
+    return view_and(c, m, state, NULL);
 }
 /* a & b, a | b, a - b or a ^ b of a dict view, op, on machine m, its
  * hashes and comparisons there: & by view_andk; else (dictviews_or, _sub,
