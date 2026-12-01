@@ -541,10 +541,7 @@ calls above.
 A call that native code makes runs in an activation of its own: a host
 function's `spy_call` and the host's other entry points, such as
 `spy_repr` or `spy_get_attr`, that reach Python methods (a host
-function's `spy_callk` call runs on the machine and pauses). So do, as
-gaps the machine does not yet take, the Python `__hash__` and `__eq__`
-that a dict view's `&`, `|`, `-` and `^` call with a mapping, instance or
-class operand. The engine counts
+function's `spy_callk` call runs on the machine and pauses). The engine counts
 the activations and pauses only in the outermost one, so a pause due
 inside native code waits until that code returns.
 

@@ -13808,22 +13808,30 @@ static int items_walk(SPYValue *v) {
     }
     return 0;
 }
-/* Whether a op b, op &, |, - or ^, is a dict view's (dictviews_or and the
- * rest): one is a dict's keys or items view, the other too, a set or
- * frozenset, or another iterable it then iterates, a builtin value whose
- * type has no such operator with a view: not an instance, class or
- * mapping (a dict's |= updates it). */
-static int view_set_operation(int op, SPYValue *a, SPYValue *b) {
+/* Whether a op b, op &, |, - or ^, in place if inplace, is a dict view's
+ * (dictviews_or and the rest), which takes any operand and never declines:
+ * one is a dict's keys or items view, on the left, or on the right of a
+ * value whose class or metaclass has no Python method of op (a native one
+ * declines a view), and which is no dict that |= updates. */
+static int view_set_operation(int op, SPYValue *a, SPYValue *b, int inplace) {
     if (op != '&' && op != '|' && op != '-' && op != '^') return 0;
-    SPYValue *other = set_view(a) ? b : set_view(b) ? a : NULL;
-    return view_operands(a, b) || (other && other->type != SPY_INSTANCE && other->type != SPY_CLASS && !metaclassed(other) &&
-                                   !is_dict(other) && other->type != SPY_FROZENDICT);
+    if (set_view(a)) return 1;
+    if (!set_view(b)) return 0;
+    SPYValue *base = a->type == SPY_INSTANCE ? a->as.map.base : a;
+    if (inplace && base && base->type == SPY_DICT) return 0;
+    SPYValue *cls = a->type == SPY_INSTANCE ? a->as.map.parent : a->type == SPY_CLASS ? a->as.map.meta : NULL;
+    const Operator *o = operator_of(op);
+    for (int i = 0; cls && i < 1 + inplace; i++) {
+        SPYValue *f = class_lookup(cls, i ? o->inplace : o->direct);
+        if (f && f->type != SPY_NATIVE) return 0;
+    }
+    return 1;
 }
 /* Whether a op b, a dict view's (view_set_operation), may call a Python
  * method, a set's or view's items' (items_walk), or another iterable's,
  * which it then does on the machine (view_binaryk). */
-static NO_INLINE int view_walks(int op, SPYValue *a, SPYValue *b) {
-    return view_set_operation(op, a, b) && (!view_operands(a, b) || items_walk(a) || items_walk(b));
+static NO_INLINE int view_walks(int op, SPYValue *a, SPYValue *b, int inplace) {
+    return view_set_operation(op, a, b, inplace) && (!view_operands(a, b) || items_walk(a) || items_walk(b));
 }
 static int rich_kind(int);
 static NO_INLINE SPYValue *binary_operand(SPYContext *c, int op, SPYValue **left, SPYValue *b) {
@@ -13844,7 +13852,7 @@ static NO_INLINE SPYValue *binary_operand(SPYContext *c, int op, SPYValue **left
     uint64_t views = UINT64_C(1) << SPY_DICT_KEYS | UINT64_C(1) << SPY_DICT_ITEMS;
     return ((python_kinds(a, b) || ((UINT64_C(1) << a->type | UINT64_C(1) << b->type) & views)) &&
             (a->type == SPY_INSTANCE || b->type == SPY_INSTANCE || metaclassed(a) || metaclassed(b) ||
-             (is_set(a) && set_walks(op, a, b)) || class_union(op, a, b) || view_walks(op, a, b))) ||
+             (is_set(a) && set_walks(op, a, b)) || class_union(op, a, b) || view_walks(op, a, b, 0))) ||
            (op == '|' && merges(a, b)) || (op == '%' && percent_converts(c, a, b)) ? NULL : binary(c, op, a, b);
 }
 static SPYValue *binary(SPYContext *c, int op, SPYValue *a, SPYValue *b) {
@@ -13859,6 +13867,8 @@ static SPYValue *binary(SPYContext *c, int op, SPYValue *a, SPYValue *b) {
     int formats = op == '%' && (a->type == SPY_STRING || a->type == SPY_BYTES || a->type == SPY_BYTEARRAY) &&
         !(b->type == SPY_INSTANCE && subclass(b->as.map.parent, c->types[a->type]));
     if ((special_dispatch(a) || special_dispatch(b)) && !formats) {
+        /* A dict view's set operator takes any operand (view_set_operation). */
+        if (UNLIKELY(set_view(a) || set_view(b)) && view_set_operation(op, a, b, 0)) return view_binary(c, op, a, b);
         SPYValue *result = binary_special(c, operator_of(op), a, b, NULL);
         return result || c->error_type[0] ? result : binary_declined(c, op, a, b);
     }
@@ -31864,11 +31874,14 @@ static int indexed_items(SPYContext *c, SPYValue *v) {
 }
 /* Whether a set takes v's items on the machine, a list or tuple, or a
  * forward iterator's next items of one, holding a hashed_item, or a dict
- * view whose keys, values or items are. */
+ * view whose keys, values or items are; also a dict's subclass, or a
+ * dict's iterator, whose keys are (only an exact dict keeps its hashes). */
 static int hashed_items(SPYContext *c, SPYValue *v) {
     size_t i = 0;
-    if (is_view(v)) {
-        SPYValue *map = view_map(v);
+    SPYValue *source = v->type == SPY_ITERATOR && v->as.iterator.kind == I_SEQUENCE ? v->as.iterator.source : NULL;
+    SPYValue *keyed = v->type == SPY_INSTANCE && v->as.map.base && is_dict(v->as.map.base) ? v->as.map.base : source && is_dict(source) ? source : NULL;
+    if (is_view(v) || keyed) {
+        SPYValue *map = keyed ? keyed : view_map(v);
         for (i = 0; i < map->as.map.len; i++) {
             Entry *e = &map_items(map)[i];
             if (!e->key) continue;
@@ -40223,7 +40236,7 @@ static NO_INLINE SPYValue *view_step(SPYContext *c, Machine *m, Instruction *ins
     int frame = x->type == SPY_FRAME_LOCALS ? kind == OPERATE_INDEX && frame_key_calls(c, y) :
                 in && y->type == SPY_FRAME_LOCALS && frame_key_calls(c, x);
     int contains = in && set_view(y), token = kind == OPERATE_BINARY ? op : kind == OPERATE_INPLACE ? operators[op - T_ADDEQ].token : 0;
-    int set = view_set_operation(token, x, y);
+    int set = view_set_operation(token, x, y, kind == OPERATE_INPLACE);
     if (!frame && !contains && !set && (rich < 0 || !view_operands(x, y))) return c->unbound;
     size_t at = (size_t)(ins - m->code->items);
     SPYValue *index = int_value(c, (int64_t)at), *state = index ? spy_tuple(c, 2, (SPYValue *[]){index, y}) : NULL;
@@ -40597,6 +40610,18 @@ static NO_INLINE Machine *operator_returned(SPYContext *c, Machine *m, Instructi
                 return &call->m;
             }
             machine_cut(m, depth);
+            result = NULL;
+        } else if (o && phase == OPERATOR_FIRST && !called && !(m->len && m->stack[m->len - 1] == c->augmenting) && set_view(y) && !set_view(x) &&
+                   (o->token == '|' || o->token == '&' || o->token == '-' || o->token == '^')) {
+            /* y's own reflected method takes any operand: a dict view's
+             * set operator, on m (view_binaryk), ending the step (view_stepped). */
+            SPYValue *index = int_value(c, (int64_t)(ins - m->code->items)), *state = index ? spy_tuple(c, 2, (SPYValue *[]){index, y}) : NULL;
+            spy_release(index);
+            if (state && (view_binaryk(c, m, o->token, x, y, view_stepped, state) == c->stepped || c->k_fn)) {
+                c->consuming = c->k_fn != NULL;
+                spy_release(x); spy_release(y);
+                return m;
+            }
             result = NULL;
         } else {
             int negated = 0;
@@ -44417,7 +44442,7 @@ static HOT Result run_steps(SPYContext *c, Machine *m, SPYValue *sent, SPYValue 
             if ((python_kinds(a, b) && (a->type == SPY_INSTANCE || b->type == SPY_INSTANCE || metaclassed(a) || metaclassed(b) || is_set(a))) ||
                 (UNLIKELY(ins->arg == T_MODEQ) && percent_converts(c, a, b)) ||
                 (UNLIKELY(ins->arg == T_OREQ) && (merges(a, b) || class_union('|', a, b))) ||
-                (UNLIKELY(set_view(a) || set_view(b)) && view_walks(operators[ins->arg - T_ADDEQ].token, a, b))) {
+                (UNLIKELY(set_view(a) || set_view(b)) && view_walks(operators[ins->arg - T_ADDEQ].token, a, b, 1))) {
                 x = a; y = b; goto operator_step;
             }
             machine_push(c, m, augmented(c, ins->arg, a, b)); break;
@@ -49908,15 +49933,16 @@ static SPYValue *view_binary(SPYContext *c, int op, SPYValue *a, SPYValue *b) {
         return result;
     }
     /* A keys view of an exact dict or frozendict is its dict's keys, their
-     * hashes kept (dictviews_to_set). */
+     * hashes kept (dictviews_to_set), then the set's update with b
+     * (view_binaryk). */
     if (extend_display(c, result, a->type == SPY_DICT_KEYS && is_dict(a->as.bound.self) ? a->as.bound.self : a)) {
         spy_release(result);
         return NULL;
     }
-    SPYValue *other = set_operand(c, b, 1);
-    int which = op == '|' ? SET_UNION : op == '-' ? SET_DIFFERENCE : SET_SYMMETRIC;
-    if (!other || set_combine(c, result, which, other)) { spy_release(other); spy_release(result); return NULL; }
-    spy_release(other);
+    const char *name = op == '|' ? "update" : op == '-' ? "difference_update" : "symmetric_difference_update";
+    SPYValue *done = call(c, class_lookup(c->types[SPY_SET], name), 2, (SPYValue *[]){result, b});
+    spy_release(done);
+    if (!done) { spy_release(result); return NULL; }
     return result;
 }
 /* The method view_made called of set, held with its continuation's state
@@ -49983,6 +50009,18 @@ static SPYValue *view_and(SPYContext *c, Machine *m, SPYValue *state, SPYValue *
     SPYValue *set = spy_retain(s[2]);
     return k_resume(c, m, state, set);
 }
+/* What the __iter__ of view_andk's state's first value returned, result:
+ * its iterator there, then the search (view_and); a descriptor's
+ * AttributeError, c->missing, leaves __getitem__ (iter_missing). */
+static SPYValue *view_iterated(SPYContext *c, Machine *m, SPYValue *state, SPYValue *result) {
+    SPYValue **s = state->as.seq.items, *other = s[0];
+    if (result == c->missing) { spy_release(result); result = iter_missing(c, other); }
+    else if (result) result = iterator_returned(c, other, result, "__iter__");
+    if (!result) return k_resume(c, m, state, NULL);
+    s[0] = result;
+    spy_release(other);
+    return view_and(c, m, state, NULL);
+}
 /* a & b of a dict view and a set or view on machine m, its hashes and
  * comparisons there (_PyDictView_Intersect): an exact set's intersection
  * with a view no larger; else a new set of the smaller operand's items
@@ -49996,9 +50034,14 @@ static NO_INLINE SPYValue *view_andk(SPYContext *c, Machine *m, SPYValue *a, SPY
         return comparek(c, m, spy_retain(class_lookup(c->types[SPY_SET], "intersection")), args, COMPARE_CALL + 2, k, ctx);
     }
     if (set_view(other) && sized_length(other) > sized_length(self)) { SPYValue *swap = self; self = other; other = swap; }
-    SPYValue *iterator = get_iterator(c, other), *set = iterator ? value_new(c, SPY_SET) : NULL;
+    /* A Python __iter__ of other, or a descriptor's or __slots__ member's, is m's call first (view_iterated). */
+    SPYValue *function = iter_function(c, other), *described = function ? NULL : iter_described(c, other);
+    if (function && !machine_function(c, function)) function = NULL;
+    SPYValue *iterator = function || described ? spy_retain(other) : get_iterator(c, other), *set = iterator ? value_new(c, SPY_SET) : NULL;
     SPYValue *state = set ? k_state(c, 4, (SPYValue *[6]){iterator, spy_retain(self), set, spy_none(c)}, k, ctx) : NULL;
     if (!state) { if (!set) { spy_release(iterator); spy_release(ctx); } return NULL; }
+    if (function) return callk(c, m, function, 1, (SPYValue *[]){spy_retain(other)}, view_iterated, state);
+    if (described) return special_callk(c, m, described, other, 0, NULL, spy_retain(c->missing), view_iterated, state);
     return view_and(c, m, state, NULL);
 }
 /* a & b, a | b, a - b or a ^ b of a dict view, op, on machine m, its
