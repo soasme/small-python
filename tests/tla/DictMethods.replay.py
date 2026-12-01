@@ -169,6 +169,7 @@ SOURCES = {
     "view_contains": "d = {'a': 1}\nresult = ('a' in d.keys(), 1 in d.values(), ('a', 1) in d.items(), ('a', 2) in d.items())",
     "view_set_ops_iterable": "d = {'a': 1, 'b': 2}\nresult = (sorted(d.keys() & ['a', 'x']), sorted(d.keys() | 'xy'), sorted(d.keys() - {'a'}), sorted(['b', 'z'] & d.keys()))",
     "view_set_ops_return_set": 'result = type({1: 1}.keys() & {1}).__name__',
+    "view_set_ops_calls": "log = []\nclass H:\n    def __init__(self, v): self.v = v\n    def __hash__(self):\n        log.append('h%d' % self.v)\n        return self.v\n    def __eq__(self, o):\n        log.append('e%d' % self.v)\n        return self.v == o.v\nd = {H(1): 0, H(2): 0}\ns = {H(2)}\ndel log[:]\nr = (len(d.keys() - s), len(s ^ d.keys()), len(d.items() | set()), len(d.keys() & s))\nresult = (r, log)",
     "values_no_set_ops": 'result = {1: 1}.values() & {1}',
     "values_equality": 'd = {1: 1}\nresult = (d.values() == d.values(), d.keys() == {1}, d.items() == {(1, 1)})',
     "items_unhashable_value": 'd = {1: []}\nresult = (1, []) in d.items()',

@@ -29,7 +29,10 @@
 (* items in order, depth first, and keeping its hash unless an item        *)
 (* fails; and keys(), values(), and items() are live views, keys and       *)
 (* items set-like (their operators accept any iterable and return          *)
-(* sets) with a mapping attribute, values not.                             *)
+(* sets; |, - and ^ make a set of the left operand, then update it, so     *)
+(* an exact dict's keys call no __hash__, and & tests each item of the     *)
+(* smaller operand in the view, then adds it) with a mapping attribute,    *)
+(* values not.                                                             *)
 (*                                                                         *)
 (* A program builds dicts d1 and d2 from two maps of at most two entries   *)
 (* over keys 1, 2, 3 and values 10, 20 and applies one of OPS: d1 | d2,    *)
@@ -82,7 +85,7 @@ Cases == {"ctor_forms", "ctor_keys_attribute", "ctor_function_keys", "ctor_own_k
           "pop_default", "pop_missing", "hashed_key_methods", "equal_key_methods", "subclass_key_methods", "subclass_equal_key_methods", "subclass_missing_equal_keys", "getitem_key_calls", "subclass_hashed", "stored_key_methods", "tuple_key_hashed", "tuple_key_hash_fails", "tuple_key_equal", "popitem_lifo", "popitem_empty", "setdefault", "update_forms",
           "update_bad", "update_too_many", "or_non_dict", "ior_iterable", "ior_mapping", "merge_dict_iter", "copy_shallow", "merge_empty", "merge_equal_keys", "merge_mutated", "clear",
           "len_iter_reversed", "order_reinsert", "equality_ignores_order", "no_ordering", "unhashable_dict",
-          "view_live", "view_mapping", "view_contains", "view_set_ops_iterable", "view_set_ops_return_set",
+          "view_live", "view_mapping", "view_contains", "view_set_ops_iterable", "view_set_ops_return_set", "view_set_ops_calls",
           "values_no_set_ops", "values_equality", "items_unhashable_value", "items_set_op_unhashable",
           "view_changed_size", "view_reversed_type", "view_repr", "view_hash", "view_comparisons",
           "view_isdisjoint", "repr_recursive", "iter_type_names", "dict_subclass_or",
@@ -214,6 +217,7 @@ Case(c) ==
       [] c = "view_contains" -> "(True, True, True, False)"
       [] c = "view_set_ops_iterable" -> "(['a'], ['a', 'b', 'x', 'y'], ['b'], ['b'])"
       [] c = "view_set_ops_return_set" -> "'set'"
+      [] c = "view_set_ops_calls" -> "((1, 1, 2, 1), ['e2', 'h1', 'h2', 'e2', 'h1', 'h2', 'h2', 'e2', 'h2'])"
       [] c = "values_no_set_ops" -> "TypeError: unsupported operand type(s) for &: 'dict_values' and 'set'"
       [] c = "values_equality" -> "(False, True, True)"
       [] c = "items_unhashable_value" -> "True"

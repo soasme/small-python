@@ -4420,6 +4420,27 @@ static int format_small(Buffer *b, int64_t n) {
     return append(b, p, (size_t)(text + sizeof text - p));
 }
 static int format_object(Buffer *, SPYValue *, int);
+/* The text of v by the __str__ or __repr__ its type finds (special_method),
+ * str falling back to __repr__, a __repr__ lookup's AttributeError giving
+ * the bare repr: 0, or -1 on an error, the lookup's own (a pending one
+ * aside); 1 when there is no such method. */
+static NO_INLINE int special_text(Buffer *b, SPYValue *v, int repr) {
+    SPYContext *c = b->ctx;
+    const char *name = repr ? "__repr__" : "__str__";
+    int pending = c->error_type[0] != 0;
+    SPYValue *method = special_method(c, v, name);
+    if (!method && !repr && !c->error_type[0]) method = special_method(c, v, name = "__repr__");
+    if (!method && !strcmp(name, "__repr__") && error_is(c, "AttributeError")) {
+        spy_clear_error(c);
+        return bare_repr(b, v);
+    }
+    if (!method) return !pending && c->error_type[0] ? -1 : 1;
+    SPYValue *text = spy_call(c, method, 0, NULL);
+    spy_release(method);
+    int status = append_conversion(b, v, text, repr ? "__repr__" : "__str__");
+    spy_release(text);
+    return status;
+}
 /* As PyObject_Repr and PyObject_Str, bound by the native stack. */
 static int generator_names(SPYContext *, SPYValue *);
 static SPYValue *frame_attribute(SPYContext *, SPYValue *, const char *);
@@ -4601,21 +4622,8 @@ static int format_object(Buffer *b, SPYValue *v, int repr) {
     }
     case SPY_CLASS: {
         if (v->as.map.meta) {
-            const char *name = repr ? "__repr__" : "__str__";
-            int pending = b->ctx->error_type[0] != 0;
-            SPYValue *method = special_method(b->ctx, v, name);
-            if (!method && !repr && !b->ctx->error_type[0]) method = special_method(b->ctx, v, name = "__repr__");
-            if (!method && !strcmp(name, "__repr__") && error_is(b->ctx, "AttributeError")) {
-                spy_clear_error(b->ctx); return bare_repr(b, v);
-            }
-            if (!method && !pending && b->ctx->error_type[0]) return -1;
-            if (method) {
-                SPYValue *text = spy_call(b->ctx, method, 0, NULL);
-                spy_release(method);
-                int status = append_conversion(b, v, text, repr ? "__repr__" : "__str__");
-                spy_release(text); return status;
-            }
-            if (b->ctx->error_type[0]) return -1;
+            int status = special_text(b, v, repr);
+            if (status <= 0 || b->ctx->error_type[0]) return status <= 0 ? status : -1;
         }
         /* type_repr: a str module, a subclass's included, other than builtins. */
         SPYValue *name = name_text(v, "__qualname__"), *module = name_local(v, "__module__");
@@ -4649,21 +4657,8 @@ static int format_object(Buffer *b, SPYValue *v, int repr) {
         }
         if (base) return format_value(b, base, repr);
         if (deeper(b->ctx, repr ? " while getting the repr of an object" : " while getting the str of an object")) return -1;
-        const char *name = repr ? "__repr__" : "__str__";
-        int pending = b->ctx->error_type[0] != 0;
-        SPYValue *method = special_method(b->ctx, v, name);
-        if (!method && !repr && !b->ctx->error_type[0]) method = special_method(b->ctx, v, name = "__repr__");
-        if (!method && !strcmp(name, "__repr__") && error_is(b->ctx, "AttributeError")) {
-            spy_clear_error(b->ctx); b->ctx->depth--; return bare_repr(b, v);
-        }
-        /* A lookup's own error (a pending one aside) fails the text. */
-        if (!method && !pending && b->ctx->error_type[0]) { b->ctx->depth--; return -1; }
-        if (method) {
-            SPYValue *text = spy_call(b->ctx, method, 0, NULL);
-            spy_release(method);
-            int status = append_conversion(b, v, text, repr ? "__repr__" : "__str__");
-            spy_release(text); b->ctx->depth--; return status;
-        }
+        int shown = special_text(b, v, repr);
+        if (shown <= 0) { b->ctx->depth--; return shown; }
         /* object.__repr__: the class's module (unless builtins) and qualified name. */
         SPYValue *module = name_local(v->as.map.parent, "__module__"), *qualname = name_text(v->as.map.parent, "__qualname__");
         if (module) module = builtin_value(b->ctx, module, SPY_STRING);
@@ -10191,6 +10186,17 @@ static size_t target_at(Node *t, size_t otherwise) {
     }
     return (t->flags & F_EVENTS) ? t->events_at : otherwise;
 }
+/* Node n's events, recorded from end on, with EV_NODES after them, moved
+ * down to at, replacing those of its parts: 0, or -1 on an error. */
+static int events_close(Parser *p, Node *n, size_t at, size_t end, Scope *scope) {
+    Events *e = &p->events;
+    if (event_into(p->ctx, e, EV_NODES, 1, scope)) return -1;
+    size_t count = e->len - end;
+    memmove(e->items + at, e->items + end, count * sizeof(Event));
+    e->len = at + count;
+    n->events_at = (uint32_t)at; n->events_end = (uint32_t)e->len; n->flags |= F_EVENTS;
+    return 0;
+}
 /* Record a with, except or del statement's (header's) analysis
  *: a with item's expression, then its target bound; an
  * except clause's types, then its name bound at the clause; a del's
@@ -10216,12 +10222,7 @@ static int header_recorded(Parser *p, Node *n) {
         if (b && (b->kind == N_NAME && n->kind == N_EXCEPT ? name_event(p->ctx, e, EV_BIND, S_LOCAL, scope, b, n) : target_events(p, scope, b, !del)))
             return -1;
     }
-    if (event_into(p->ctx, e, EV_NODES, 1, scope)) return -1;
-    size_t count = e->len - end;
-    memmove(e->items + at, e->items + end, count * sizeof(Event));
-    e->len = at + count;
-    n->events_at = (uint32_t)at; n->events_end = (uint32_t)e->len; n->flags |= F_EVENTS;
-    return 0;
+    return events_close(p, n, at, end, scope);
 }
 /* What type parameter param's bound is within (enter_within). */
 static int bound_within(Node *param) { return param->flags & F_CONSTRAINTS ? 4 : 3; }
@@ -10318,12 +10319,8 @@ static int definition_recorded(Parser *p, Node *n) {
     }
     mem_free(parts);
     if (status) return -1;
-    if (event_into(p->ctx, e, EV_LATER, 0, scope) || event_into(p->ctx, e, EV_NODES, 1, scope)) return -1;
-    count = e->len - end;
-    memmove(e->items + at, e->items + end, count * sizeof(Event));
-    e->len = at + count;
-    n->events_at = (uint32_t)at; n->events_end = (uint32_t)e->len; n->flags |= F_EVENTS;
-    return 0;
+    if (event_into(p->ctx, e, EV_LATER, 0, scope)) return -1;
+    return events_close(p, n, at, end, scope);
 }
 /* Record type alias n's analysis: its name bound; its
  * type parameters' scope (generic_events) holding its value's function
@@ -10351,12 +10348,8 @@ static int alias_recorded(Parser *p, Node *n) {
                           events_again(p, parts[i]) || event_into(p->ctx, e, EV_LEAVE, 0, NULL);
     mem_free(parts);
     if (generic && !status) status = event_into(p->ctx, e, EV_LEAVE, 0, NULL);
-    if (status || event_into(p->ctx, e, EV_NODES, 1, scope)) return -1;
-    count = e->len - end;
-    memmove(e->items + at, e->items + end, count * sizeof(Event));
-    e->len = at + count;
-    n->events_at = (uint32_t)at; n->events_end = (uint32_t)e->len; n->flags |= F_EVENTS;
-    return 0;
+    if (status) return -1;
+    return events_close(p, n, at, end, scope);
 }
 /* Record lambda n's analysis: its defaults; its scope made
  * and entered, its parameters bound and its body there. Its parts'
@@ -10380,13 +10373,8 @@ static int lambda_recorded(Parser *p, Node *n) {
     if (enter_event(p, 0, NULL, n)) return -1;
     for (Node *param = n->args; param; param = param->next)
         if (name_event(p->ctx, e, EV_BIND, S_PARAM, NULL, param, param)) return -1;
-    if (events_again(p, body) || event_into(p->ctx, e, EV_LEAVE, 0, NULL) ||
-        event_into(p->ctx, e, EV_NODES, 1, NULL)) return -1;
-    size_t count = e->len - end;
-    memmove(e->items + at, e->items + end, count * sizeof(Event));
-    e->len = at + count;
-    n->events_at = (uint32_t)at; n->events_end = (uint32_t)e->len; n->flags |= F_EVENTS;
-    return 0;
+    if (events_again(p, body) || event_into(p->ctx, e, EV_LEAVE, 0, NULL)) return -1;
+    return events_close(p, n, at, end, NULL);
 }
 /* Record comprehension n's analysis: its first iterable;
  * its scope made and entered, each clause checked if asynchronous, its
@@ -10448,13 +10436,8 @@ static int comprehension_recorded(Parser *p, Node *n) {
         if (loop && event_into(p->ctx, e, EV_ITERABLE, 0, NULL)) return -1;
     }
     if (event_into(p->ctx, e, EV_CLAUSE, 0, NULL)) return -1;
-    if ((element && events_again(p, element)) || (key && events_again(p, key)) || event_into(p->ctx, e, EV_LEAVE, 0, NULL) ||
-        event_into(p->ctx, e, EV_NODES, 1, NULL)) return -1;
-    size_t count = e->len - end;
-    memmove(e->items + at, e->items + end, count * sizeof(Event));
-    e->len = at + count;
-    n->events_at = (uint32_t)at; n->events_end = (uint32_t)e->len; n->flags |= F_EVENTS;
-    return 0;
+    if ((element && events_again(p, element)) || (key && events_again(p, key)) || event_into(p->ctx, e, EV_LEAVE, 0, NULL)) return -1;
+    return events_close(p, n, at, end, NULL);
 }
 /* Whether pattern or expression o's analysis can be built from recorded
  * events (pattern_events). */
@@ -10520,12 +10503,8 @@ static int case_recorded(Parser *p, Node *n, size_t at) {
     Scope *scope = parse_scope(p);
     if (!scope) return -1;
     size_t end = e->len;
-    if (pattern_events(p, scope, n->a) || (n->b && events_again(p, n->b)) || event_into(p->ctx, e, EV_NODES, 1, scope)) return -1;
-    size_t count = e->len - end;
-    memmove(e->items + at, e->items + end, count * sizeof(Event));
-    e->len = at + count;
-    n->events_at = (uint32_t)at; n->events_end = (uint32_t)e->len; n->flags |= F_EVENTS;
-    return 0;
+    if (pattern_events(p, scope, n->a) || (n->b && events_again(p, n->b))) return -1;
+    return events_close(p, n, at, end, scope);
 }
 /* Record annotated assignment n's analysis: its target,
  * a name checked and bound as replayed; its annotation, where it is or in the
@@ -10558,12 +10537,8 @@ static int annotated_recorded(Parser *p, Node *n) {
         event_into(p->ctx, e, here ? EV_WITHIN : EV_ANNOTATE, here ? 0 : (unsigned)n->line, scope) ||
         events_again(p, b) || event_into(p->ctx, e, here ? EV_UNWITHIN : EV_LEAVE, 0, scope) ||
         (v && events_again(p, v)) || event_into(p->ctx, e, EV_LATER, 0, scope) ||
-        (!part && (facts & 1) && annotated_event(p, scope, EV_ANNOTATION, facts, n)) || event_into(p->ctx, e, EV_NODES, 1, scope)) return -1;
-    size_t count = e->len - end;
-    memmove(e->items + at, e->items + end, count * sizeof(Event));
-    e->len = at + count;
-    n->events_at = (uint32_t)at; n->events_end = (uint32_t)e->len; n->flags |= F_EVENTS;
-    return 0;
+        (!part && (facts & 1) && annotated_event(p, scope, EV_ANNOTATION, facts, n))) return -1;
+    return events_close(p, n, at, end, scope);
 }
 /* Record n's analysis, an assignment's or a for statement's header's
  *: target and the targets after it, rest, bound, then
@@ -10581,12 +10556,8 @@ static int bound_recorded(Parser *p, Node *n, Node *target, Node *rest, Node *va
     if (event_into(p->ctx, e, EV_MARK, 0, scope) || target_events(p, scope, target, store)) return -1;
     for (Node *t = rest; t; t = t->next) if (target_events(p, scope, t, 1)) return -1;
     if (event_into(p->ctx, e, EV_MARK, 0, scope) || events_again(p, value) ||
-        event_into(p->ctx, e, EV_LATER, 0, scope) || event_into(p->ctx, e, EV_NODES, 1, scope)) return -1;
-    size_t count = e->len - end;
-    memmove(e->items + at, e->items + end, count * sizeof(Event));
-    e->len = at + count;
-    n->events_at = (uint32_t)at; n->events_end = (uint32_t)e->len; n->flags |= F_EVENTS;
-    return 0;
+        event_into(p->ctx, e, EV_LATER, 0, scope)) return -1;
+    return events_close(p, n, at, end, scope);
 }
 /* Replay the symbol steps that analysis recorded, as far as the first
  * error. */
@@ -12091,6 +12062,13 @@ static NO_INLINE SPYValue *adapted_item(SPYContext *c, SPYValue *v, SPYValue *it
     else { spy_release(result); result = NULL; }
     return result;
 }
+/* Callable iterator v, its sentinel reached, ended: it holds neither its
+ * callable nor its sentinel. */
+static NO_INLINE void sentinel_end(SPYContext *c, SPYValue *v) {
+    v->as.iterator.done = 1;
+    spy_release(v->as.iterator.source); v->as.iterator.source = spy_none(c);
+    spy_release(v->as.iterator.counter); v->as.iterator.counter = NULL;
+}
 static SPYValue *iterator_next(SPYContext *c, SPYValue *v) {
     SPYValue *item;
     if (iterator_fast(c, v, &item)) return item;
@@ -12124,11 +12102,7 @@ static SPYValue *iterator_next(SPYContext *c, SPYValue *v) {
         spy_release(sentinel);
         if (c->error_type[0] || stop) {
             spy_release(result); result = NULL;
-            if (stop && !c->error_type[0]) {
-                v->as.iterator.done = 1;
-                spy_release(v->as.iterator.source); v->as.iterator.source = spy_none(c);
-                spy_release(v->as.iterator.counter); v->as.iterator.counter = NULL;
-            }
+            if (stop && !c->error_type[0]) sentinel_end(c, v);
         }
         break;
     }
@@ -13684,6 +13658,7 @@ static NO_INLINE int values_python(SPYContext *c, SPYValue *x, SPYValue *y) {
 static SPYValue *proxy_compared(SPYContext *, SPYValue *, SPYValue *);
 static int view_python(SPYContext *, SPYValue *, SPYValue *);
 static int view_operands(SPYValue *, SPYValue *);
+static SPYValue *view_binaryk(SPYContext *, Machine *, int, SPYValue *, SPYValue *, Continuation, SPYValue *);
 static SPYValue *items_pair(SPYValue *);
 /* Whether x's == and != decline a mappingproxy, whose reflected one then
  * compares its mapping with x: x is no instance, class by its metaclass,
@@ -13813,6 +13788,24 @@ static SPYValue *instance_exporter(SPYContext *, SPYValue *);
 static ALWAYS_INLINE SPYValue *machine_exporter(SPYContext *c, SPYValue *v) {
     return v->type == SPY_INSTANCE ? instance_exporter(c, v) : NULL;
 }
+/* Whether a set operation of v, a set or a dict view, may call a Python
+ * __hash__ or __eq__: its or its mapping's keys may (eq_keyed), or an
+ * items view's values may be hashed by one. */
+static int items_walk(SPYValue *v) {
+    SPYValue *map = set_view(v) ? view_map(v) : v;
+    if (eq_keyed(map)) return 1;
+    for (size_t i = 0; v->type == SPY_DICT_ITEMS && i < map_used(map); i++) {
+        SPYValue *value = map_items(map)[i].key ? map_items(map)[i].value : NULL;
+        if (value && (instance_like(value) || value->type == SPY_TUPLE || value->type == SPY_FROZENDICT)) return 1;
+    }
+    return 0;
+}
+/* Whether a | b, a - b or a ^ b, op, of a dict view and a set or view
+ * (view_operands) may call a Python method (items_walk), which they then
+ * do on the machine (view_binaryk). */
+static NO_INLINE int view_walks(int op, SPYValue *a, SPYValue *b) {
+    return (op == '&' || op == '|' || op == '-' || op == '^') && view_operands(a, b) && (items_walk(a) || items_walk(b));
+}
 static int rich_kind(int);
 static NO_INLINE SPYValue *binary_operand(SPYContext *c, int op, SPYValue **left, SPYValue *b) {
     SPYValue *a = *left;
@@ -13829,8 +13822,10 @@ static NO_INLINE SPYValue *binary_operand(SPYContext *c, int op, SPYValue **left
                b->type == SPY_LIST || b->type == SPY_TUPLE ? sequence_operand(c, op, a, b) : comparison(c, op, a, b);
     /* A rich comparison: a match pattern's ==, or a comparison's (compare_enter). */
     if (rich_kind(op) >= 0) return compare_operand(c, op, left, b);
-    return (python_kinds(a, b) && (a->type == SPY_INSTANCE || b->type == SPY_INSTANCE || metaclassed(a) || metaclassed(b) ||
-                                    (is_set(a) && set_walks(op, a, b)) || class_union(op, a, b))) ||
+    uint64_t views = UINT64_C(1) << SPY_DICT_KEYS | UINT64_C(1) << SPY_DICT_ITEMS;
+    return ((python_kinds(a, b) || ((UINT64_C(1) << a->type | UINT64_C(1) << b->type) & views)) &&
+            (a->type == SPY_INSTANCE || b->type == SPY_INSTANCE || metaclassed(a) || metaclassed(b) ||
+             (is_set(a) && set_walks(op, a, b)) || class_union(op, a, b) || view_walks(op, a, b))) ||
            (op == '|' && merges(a, b)) || (op == '%' && percent_converts(c, a, b)) ? NULL : binary(c, op, a, b);
 }
 static SPYValue *binary(SPYContext *c, int op, SPYValue *a, SPYValue *b) {
@@ -15550,12 +15545,18 @@ static SPYValue *class_annotations(SPYContext *c, SPYValue *cls, const char *nam
     if (value && name_set(c, cls, "__annotations_cache__", value)) { spy_release(value); return NULL; }
     return value;
 }
+/* Whether __annotate__ cannot be value: deleted (NULL), or neither callable
+ * nor None; TypeError if so. */
+static NO_INLINE int annotate_refused(SPYContext *c, SPYValue *value) {
+    if (value && (value->type == SPY_NONE || callable_value(c, value))) return 0;
+    spy_error(c, "TypeError", value ? "__annotate__ must be callable or None" : "cannot delete __annotate__ attribute");
+    return 1;
+}
 /* Setting or deleting (value NULL) a class's __annotations__ or
  * __annotate__; each replaces the other. */
 static int class_set_annotations(SPYContext *c, SPYValue *cls, const char *name, SPYValue *value) {
     if (!strcmp(name, "__annotate__")) {
-        if (!value) { spy_error(c, "TypeError", "cannot delete __annotate__ attribute"); return -1; }
-        if (value->type != SPY_NONE && !callable_value(c, value)) { spy_error(c, "TypeError", "__annotate__ must be callable or None"); return -1; }
+        if (annotate_refused(c, value)) return -1;
         if (value->type != SPY_NONE) delete_name(cls, "__annotations_cache__");
         return name_set(c, cls, "__annotate__", value);
     }
@@ -18555,8 +18556,7 @@ static int immutable_type(SPYContext *c, SPYValue *cls, const char *name) {
  * assignment drops the other, as 16.6.2 says; __annotate__ is not deletable. */
 static int module_set_annotations(SPYContext *c, SPYValue *module, const char *name, SPYValue *value) {
     if (!strcmp(name, "__annotate__")) {
-        if (!value) { spy_error(c, "TypeError", "cannot delete __annotate__ attribute"); return -1; }
-        if (value->type != SPY_NONE && !callable_value(c, value)) { spy_error(c, "TypeError", "__annotate__ must be callable or None"); return -1; }
+        if (annotate_refused(c, value)) return -1;
         if (name_set(c, module, name, value)) return -1;
         if (value->type != SPY_NONE && name_local(module, "__annotations__")) delete_name(module, "__annotations__");
         return 0;
@@ -32770,6 +32770,12 @@ static void finalize_close(SPYContext *c, Machine *m) {
     if (m->block_len > depth) { m->blocks[depth].consumer->finalizing = c->finalize_calls_len + 1; c->weak_running = 1; }
     spy_release(g);
 }
+/* The RuntimeError message of generator, coroutine or async generator g
+ * that yielded when closed. */
+static const char *exit_ignored(SPYValue *g) {
+    return g->type == SPY_ASYNC_GENERATOR ? "async generator ignored GeneratorExit" : g->type == SPY_COROUTINE ? "coroutine ignored GeneratorExit" :
+           "generator ignored GeneratorExit";
+}
 /* The close a generator's __del__ began on the machine (consumer_id)
  * ended at the consumer top, given what its generator yielded (item),
  * which it takes, or its error: either is unraisable, as
@@ -32778,8 +32784,7 @@ static NO_INLINE void deleted_closed(SPYContext *c, Block *top, SPYValue *item) 
     SPYValue *g = top->value;
     if (item) {
         spy_release(item);
-        spy_error(c, "RuntimeError", g->type == SPY_ASYNC_GENERATOR ? "async generator ignored GeneratorExit" :
-                                     g->type == SPY_COROUTINE ? "coroutine ignored GeneratorExit" : "generator ignored GeneratorExit");
+        spy_error(c, "RuntimeError", exit_ignored(g));
     }
     if (c->error_type[0]) report_unraisable(c, "Exception ignored while closing generator ", g, NULL);
     if (c->error_type[0]) spy_clear_error(c);
@@ -32792,13 +32797,7 @@ static NO_INLINE int finalize_closed(SPYContext *c, Machine *m, Frame *f, SPYVal
     Continuation closed = top->consumer->closed;
     size_t waiting = top->consumer->finalizing - 1;
     top->consumer->closed_ctx = NULL;
-    if (item) {
-        spy_release(item);
-        spy_error(c, "RuntimeError", g->type == SPY_ASYNC_GENERATOR ? "async generator ignored GeneratorExit" :
-                                     g->type == SPY_COROUTINE ? "coroutine ignored GeneratorExit" : "generator ignored GeneratorExit");
-    }
-    if (c->error_type[0]) report_unraisable(c, "Exception ignored while closing generator ", g, NULL);
-    if (c->error_type[0]) spy_clear_error(c);
+    deleted_closed(c, top, item);
     pop_block(c, m, f);
     spy_release(g);
     c->weak_running = 0;
@@ -40083,8 +40082,9 @@ static NO_INLINE SPYValue *view_step(SPYContext *c, Machine *m, Instruction *ins
     int op = 0, kind = step_operation(ins, &op), rich = kind == OPERATE_INPLACE ? -1 : rich_kind(op), in = op == O_IN || op == O_NOTIN;
     int frame = x->type == SPY_FRAME_LOCALS ? kind == OPERATE_INDEX && frame_key_calls(c, y) :
                 in && y->type == SPY_FRAME_LOCALS && frame_key_calls(c, x);
-    int contains = in && set_view(y);
-    if (!frame && !contains && (rich < 0 || !view_operands(x, y))) return c->unbound;
+    int contains = in && set_view(y), token = kind == OPERATE_BINARY ? op : kind == OPERATE_INPLACE ? operators[op - T_ADDEQ].token : 0;
+    int set = (token == '&' || token == '|' || token == '-' || token == '^') && view_operands(x, y);
+    if (!frame && !contains && !set && (rich < 0 || !view_operands(x, y))) return c->unbound;
     size_t at = (size_t)(ins - m->code->items);
     SPYValue *index = int_value(c, (int64_t)at), *state = index ? spy_tuple(c, 2, (SPYValue *[]){index, y}) : NULL;
     spy_release(index);
@@ -40092,6 +40092,7 @@ static NO_INLINE SPYValue *view_step(SPYContext *c, Machine *m, Instruction *ins
     m->pc = at + 1;
     SPYValue *result = frame ? frame_operatek(c, m, in ? FL_CONTAINS : FL_GETITEM, in ? y : x, in ? x : y, NULL, view_stepped, state) :
                        contains ? view_containsk(c, m, x, y, view_stepped, state) :
+                       set ? view_binaryk(c, m, token, x, y, view_stepped, state) :
                        set_view(x) ? view_comparek(c, m, op, x, y, view_stepped, state) :
                        view_comparek(c, m, compare_tokens[rich_reflected[rich]], y, x, view_stepped, state);
     return result;
@@ -43042,11 +43043,7 @@ static SPYValue *sentinel_tested(SPYContext *c, SPYValue *v, SPYValue *result, i
     if (c->error_type[0] || stop) {
         spy_release(result);
         if (stop && !c->error_type[0]) {
-            if (!v->as.iterator.done) {
-                v->as.iterator.done = 1;
-                spy_release(v->as.iterator.source); v->as.iterator.source = spy_none(c);
-                spy_release(v->as.iterator.counter); v->as.iterator.counter = NULL;
-            }
+            if (!v->as.iterator.done) sentinel_end(c, v);
             spy_error(c, "StopIteration", "");
         }
         return NULL;
@@ -45221,6 +45218,7 @@ static NO_INLINE void delegate_closed(SPYContext *c, Machine *m, Result flow) {
     c->inherited_exception = inherited;
     spy_release(d);
 }
+static void anext_stopped(SPYContext *, SPYValue *);
 /* The asend or athrow awaitable m awaits, whose close threw GeneratorExit
  * into its generator g at an await (delegate_closed), g leaving with flow,
  * ends as its close() does (awaitable_method): an await yielded raises a
@@ -45239,11 +45237,7 @@ static void operation_closed(SPYContext *c, Machine *m, SPYValue *g, Result flow
         else {
             generator_end(c, g, flow);
             if (error_is(c, "StopIteration") || error_is(c, "GeneratorExit")) spy_clear_error(c);
-            else if (error_is(c, "StopAsyncIteration")) {
-                spy_clear_error(c);
-                SPYValue *exception = exception_create(c, c->exceptions[X_STOP_ITERATION], 1, &op->as.iterator.counter);
-                if (exception) { raise_value(c, exception); spy_release(exception); }
-            }
+            else anext_stopped(c, op);
         }
         if (c->error_type[0]) materialize_error(c);
         spy_release(op);
@@ -45471,8 +45465,7 @@ static SPYValue *generator_method(SPYContext *c, SPYValue *g, int method, size_t
         spy_release(exception);
         if (result) {
             spy_release(result);
-            return spy_error(c, "RuntimeError", g->type == SPY_COROUTINE ? "coroutine ignored GeneratorExit" :
-                             g->type == SPY_ASYNC_GENERATOR ? "async generator ignored GeneratorExit" : "generator ignored GeneratorExit");
+            return spy_error(c, "RuntimeError", exit_ignored(g));
         }
         if (error_is(c, "StopIteration")) return stop_value(c);
         if (error_is(c, "GeneratorExit")) { spy_clear_error(c); return spy_none(c); }
@@ -46301,6 +46294,19 @@ static int local_cell(Scope *scope, SPYValue *cells, const char *name) {
     for (size_t i = 0; i < cells->as.seq.len; i++) if (!strcmp(cells->as.seq.items[i]->as.string.data, name)) return 1;
     return 0;
 }
+/* The environment of the function enclosing env's scope that binds free
+ * variable name, skipping class scopes; NULL past a module's or a global
+ * declaration. */
+static SPYValue *free_owner(SPYValue *env, const char *name) {
+    for (SPYValue *outer = env->as.map.parent; outer && outer->as.map.scope; outer = outer->as.map.parent) {
+        if (outer->as.map.scope->kind == S_MODULE) break;
+        if (outer->as.map.scope->kind == S_CLASS) continue;
+        Symbol *binding = scope_symbol(outer->as.map.scope, name);
+        if (binding && (binding->flags & S_GLOBAL)) break;
+        if (binding && !(binding->flags & S_NONLOCAL) && (binding->flags & (S_LOCAL | S_PARAM))) return outer;
+    }
+    return NULL;
+}
 /* The bound locals of env in co_varnames order, then its other cells in
  * co_cellvars order, then the free names of a function in co_freevars order. */
 static SPYValue *local_snapshot(SPYContext *c, SPYValue *env) {
@@ -46321,16 +46327,8 @@ static SPYValue *local_snapshot(SPYContext *c, SPYValue *env) {
     }
     for (size_t i = 0; i < frees->as.seq.len && !c->error_type[0]; i++) {
         const char *name = frees->as.seq.items[i]->as.string.data;
-        for (SPYValue *outer = env->as.map.parent; outer && outer->as.map.scope; outer = outer->as.map.parent) {
-            if (outer->as.map.scope->kind == S_MODULE) break;
-            if (outer->as.map.scope->kind == S_CLASS) continue;
-            Symbol *binding = scope_symbol(outer->as.map.scope, name);
-            if (binding && (binding->flags & S_GLOBAL)) break;
-            if (!binding || (binding->flags & S_NONLOCAL) || !(binding->flags & (S_LOCAL | S_PARAM))) continue;
-            SPYValue *value = name_local(outer, name);
-            if (value && value->type != V_UNBOUND) name_set(c, result, name, value);
-            break;
-        }
+        SPYValue *outer = free_owner(env, name), *value = outer ? name_local(outer, name) : NULL;
+        if (value && value->type != V_UNBOUND) name_set(c, result, name, value);
     }
     spy_release(cells); spy_release(frees);
     if (c->error_type[0]) { spy_release(result); return NULL; }
@@ -46383,15 +46381,7 @@ static SPYValue *frame_local_env(SPYContext *c, SPYValue *frame, SPYValue *key) 
     if (frame->as.frame.cleared) return NULL;
     Symbol *symbol = scope_symbol(env->as.map.scope, name);
     if (!symbol || (symbol->flags & S_GLOBAL) || ((symbol->flags & (S_LOCAL | S_PARAM)) && !(symbol->flags & S_NONLOCAL))) return NULL;
-    for (SPYValue *outer = env->as.map.parent; outer && outer->as.map.scope; outer = outer->as.map.parent) {
-        if (outer->as.map.scope->kind == S_MODULE) break;
-        if (outer->as.map.scope->kind == S_CLASS) continue;
-        Symbol *binding = scope_symbol(outer->as.map.scope, name);
-        if (binding && (binding->flags & S_GLOBAL)) break;
-        if (!binding || (binding->flags & S_NONLOCAL) || !(binding->flags & (S_LOCAL | S_PARAM))) continue;
-        return outer;
-    }
-    return NULL;
+    return free_owner(env, name);
 }
 /* The bound local variables of a function frame, in order, then its extra
  * locals: a list of keys, values, or (key, value) pairs; or a dict. */
@@ -49783,6 +49773,93 @@ static SPYValue *view_binary(SPYContext *c, int op, SPYValue *a, SPYValue *b) {
     if (!other || set_combine(c, result, which, other)) { spy_release(other); spy_release(result); return NULL; }
     spy_release(other);
     return result;
+}
+/* The method view_made called of set, held with its continuation's state
+ * in next, which it takes, returned result: the set, its continuation's. */
+static SPYValue *view_updated(SPYContext *c, Machine *m, SPYValue *next, SPYValue *result) {
+    SPYValue *set = spy_retain(next->as.seq.items[0]), *state = spy_retain(next->as.seq.items[1]);
+    spy_release(next); spy_release(result);
+    if (c->error_type[0]) { spy_release(set); set = NULL; }
+    return k_resume(c, m, state, set);
+}
+/* The set made of view_binaryk's left operand, given state (its method's
+ * name, the right operand, then its continuation), which it takes: then
+ * that method of it with the right operand (view_updated). */
+static SPYValue *view_made(SPYContext *c, Machine *m, SPYValue *state, SPYValue *set) {
+    if (!set) return k_resume(c, m, state, NULL);
+    SPYValue *method = class_lookup(c->types[SPY_SET], state->as.seq.items[0]->as.string.data);
+    SPYValue *args = tuple_of(c, 2, (SPYValue *[]){set, state->as.seq.items[1]});
+    SPYValue *next = args ? parts_tuple(c, 2, (SPYValue *[]){set, state}) : NULL;
+    if (!next) { spy_release(args); if (!args) { spy_release(set); spy_release(state); } return NULL; }
+    return comparek(c, m, spy_retain(method), args, COMPARE_CALL + 2, view_updated, next);
+}
+static SPYValue *view_and(SPYContext *, Machine *, SPYValue *);
+/* The add view_and left to m of state's item returned result. */
+static SPYValue *view_added(SPYContext *c, Machine *m, SPYValue *state, SPYValue *result) {
+    spy_release(result);
+    return c->error_type[0] ? k_resume(c, m, state, NULL) : view_and(c, m, state);
+}
+/* The add to state's set of its item found in its view, on m. */
+static SPYValue *view_add(SPYContext *c, Machine *m, SPYValue *state) {
+    SPYValue *args = tuple_of(c, 2, state->as.seq.items + 2);
+    if (!args) return k_resume(c, m, state, NULL);
+    return comparek(c, m, spy_retain(class_lookup(c->types[SPY_SET], "add")), args, COMPARE_CALL + 2, view_added, state);
+}
+/* The test view_and left to m of state's item in its view returned result. */
+static SPYValue *view_anded(SPYContext *c, Machine *m, SPYValue *state, SPYValue *result) {
+    int found = result == c->booleans[1], failed = !result;
+    spy_release(result);
+    return failed ? k_resume(c, m, state, NULL) : found ? view_add(c, m, state) : view_and(c, m, state);
+}
+/* The rest of view_andk's walk of state's iterator: each item, held at
+ * state's fourth, tested in state's view, then added to its set, a test
+ * or add calling Python on m (comparek, view_anded, view_added), or else
+ * here; the set at its end. */
+static SPYValue *view_and(SPYContext *c, Machine *m, SPYValue *state) {
+    SPYValue **s = state->as.seq.items, *item;
+    for (size_t i = 1; (item = iterator_next(c, s[0])); i++) {
+        spy_release(s[3]); s[3] = item;
+        int hashed = hash_entered(c, item) != NULL;
+        if (hashed || (item->type == SPY_TUPLE && pair_reaches(item, 0)) || view_python(c, item, s[1])) return comparek(c, m, spy_retain(item), spy_retain(s[1]), COMPARE_IN, view_anded, state);
+        int found = contains(c, s[1], item);
+        if (found < 0 || (found && set_add(c, s[2], item)) || (!(i & 15) && spend(c, 1))) break;
+    }
+    if (c->error_type[0]) return k_resume(c, m, state, NULL);
+    SPYValue *set = spy_retain(s[2]);
+    return k_resume(c, m, state, set);
+}
+/* a & b of a dict view and a set or view on machine m, its hashes and
+ * comparisons there (_PyDictView_Intersect): an exact set's intersection
+ * with a view no larger; else a new set of the smaller operand's items
+ * found in the view (view_and), the set going to continuation k with ctx,
+ * which it takes. */
+static NO_INLINE SPYValue *view_andk(SPYContext *c, Machine *m, SPYValue *a, SPYValue *b, Continuation k, SPYValue *ctx) {
+    SPYValue *self = set_view(a) ? a : b, *other = self == a ? b : a;
+    if (other->type == SPY_SET && sized_length(self) <= other->as.map.len) {
+        SPYValue *args = tuple_of(c, 2, (SPYValue *[]){other, self});
+        if (!args) { spy_release(ctx); return NULL; }
+        return comparek(c, m, spy_retain(class_lookup(c->types[SPY_SET], "intersection")), args, COMPARE_CALL + 2, k, ctx);
+    }
+    if (set_view(other) && sized_length(other) > sized_length(self)) { SPYValue *swap = self; self = other; other = swap; }
+    SPYValue *iterator = get_iterator(c, other), *set = iterator ? value_new(c, SPY_SET) : NULL;
+    SPYValue *state = set ? k_state(c, 4, (SPYValue *[6]){iterator, spy_retain(self), set, spy_none(c)}, k, ctx) : NULL;
+    if (!state) { if (!set) { spy_release(iterator); spy_release(ctx); } return NULL; }
+    return view_and(c, m, state);
+}
+/* a & b, a | b, a - b or a ^ b of a dict view, op, on machine m, its
+ * hashes and comparisons there: & by view_andk; else (dictviews_or, _sub,
+ * _xor) set(a), an exact dict's keys view as its dict, its hashes kept
+ * (dictviews_to_set), then its update, difference_update or
+ * symmetric_difference_update with b (view_made), the set going to
+ * continuation k with ctx, which it takes. */
+static NO_INLINE SPYValue *view_binaryk(SPYContext *c, Machine *m, int op, SPYValue *a, SPYValue *b, Continuation k, SPYValue *ctx) {
+    if (op == '&') return view_andk(c, m, a, b, k, ctx);
+    SPYValue *source = a->type == SPY_DICT_KEYS && is_dict(a->as.bound.self) ? a->as.bound.self : a;
+    const char *name = op == '|' ? "update" : op == '-' ? "difference_update" : "symmetric_difference_update";
+    SPYValue *state = k_state(c, 2, (SPYValue *[4]){spy_string(c, name, strlen(name)), spy_retain(b)}, k, ctx);
+    SPYValue *args = state ? tuple_of(c, 1, &source) : NULL;
+    if (!args) { spy_release(state); return NULL; }
+    return comparek(c, m, spy_retain(c->types[SPY_SET]), args, COMPARE_CALL + 1, view_made, state);
 }
 /* 1 when every item of a is in b. */
 /* set_intersection with an iterable: each item is hashed as is, so an
