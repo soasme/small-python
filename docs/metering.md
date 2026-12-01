@@ -544,9 +544,10 @@ function's `spy_call` and the host's other entry points, such as
 function's `spy_callk` call runs on the machine and pauses). So do, as
 gaps the machine does not yet take, the Python `__hash__` and `__eq__`
 that a dict view's `&`, `|`, `-` and `^` call with a mapping, instance or
-class operand, and a special method a `__slots__` member holds when iteration,
-a call, `with`, `in`, a sequence's search, `format()` or a builtin's
-index conversion calls it. The engine counts
+class operand, a special method a `__slots__` member holds when a list's or
+tuple's search compares with it, and an `__iter__` that a `__slots__`
+member holds or a descriptor gives when `list()`, `tuple()` or a
+comprehension iterates the instance. The engine counts
 the activations and pauses only in the outermost one, so a pause due
 inside native code waits until that code returns.
 

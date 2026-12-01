@@ -11882,12 +11882,13 @@ static SPYValue *iterated(SPYContext *c, Machine *m, SPYValue *source, SPYValue 
 static SPYValue *special_callk(SPYContext *, Machine *, SPYValue *, SPYValue *, size_t, SPYValue **, SPYValue *, Continuation, SPYValue *);
 static int machine_function(SPYContext *, SPYValue *);
 static SPYValue *descriptor_getter(SPYContext *, SPYValue *);
+static SPYValue *member_function(SPYContext *, SPYValue *, SPYValue *);
 static SPYValue *descriptor_readk(SPYContext *, Machine *, SPYValue *, SPYValue *, Continuation, SPYValue *);
 /* iter() of source on machine m, whose Python __iter__, or a descriptor
  * __iter__'s Python read (special_callk), is m's call (callk). */
 static SPYValue *iter_builtin(SPYContext *c, Machine *m, SPYValue *source) {
     SPYValue *described = special_dispatch(source) && !builtin_base(c, source, "__iter__", NULL) ? class_lookup(value_class(c, source), "__iter__") : NULL;
-    if (described && !machine_function(c, described) && descriptor_getter(c, described))
+    if (described && !machine_function(c, described) && (descriptor_getter(c, described) || member_function(c, described, source)))
         return special_callk(c, m, described, source, 0, NULL, spy_retain(c->missing), iterated, spy_retain(source));
     SPYValue *method = NULL, *iterator = iterator_of(c, source, &method);
     if (!method) return iterator;
@@ -28425,7 +28426,7 @@ static SPYValue *special_callk_keywords(SPYContext *, Machine *, SPYValue *, SPY
  * (special_callk_keywords); else NULL with no call. */
 static NO_INLINE SPYValue *call_described(SPYContext *c, Machine *m, SPYValue *v, size_t argc, SPYValue *const *argv, SPYValue *keywords) {
     SPYValue *function = class_lookup(v->as.map.parent, "__call__"), *args[8];
-    if (!function || argc > 8 || machine_function(c, function) || !descriptor_getter(c, function)) return NULL;
+    if (!function || argc > 8 || machine_function(c, function) || !(descriptor_getter(c, function) || member_function(c, function, v))) return NULL;
     for (size_t i = 0; i < argc; i++) args[i] = spy_retain(argv[i]);
     return special_callk_keywords(c, m, function, v, argc, args, keywords, NULL, unchanged, NULL);
 }
@@ -34158,7 +34159,8 @@ static NO_INLINE SPYValue *conversion_method(SPYContext *c, SPYValue *callee, si
          * returns, named by the builtin. */
         const char *builtin = id == B_HEX ? "hex" : id == B_OCT ? "oct" : id == B_BIN ? "bin" : "chr";
         *spec = NULL;
-        if (!(function = index_special(c, argv[0])) || !special_function(c, function) || !(*name = spy_string(c, builtin, 3))) return NULL;
+        if (!(function = index_special(c, argv[0])) || !(special_function(c, function) || member_function(c, function, argv[0])) ||
+            !(*name = spy_string(c, builtin, 3))) return NULL;
         c->entering_kind = CALL_CHECKED;
         return function;
     }
@@ -34173,7 +34175,7 @@ static NO_INLINE SPYValue *conversion_method(SPYContext *c, SPYValue *callee, si
             goto converted;
         }
         function = class_lookup(cls, "__format__");
-        if (function && special_function(c, function)) {
+        if (function && (special_function(c, function) || member_function(c, function, argv[0]))) {
             if (!(*spec = text ? spy_retain(text) : spy_string(c, "", 0)) || !(*name = spy_string(c, "__format__", 10))) { spy_release(*spec); *spec = NULL; return NULL; }
             c->entering_kind = CALL_CHECKED;
             return function;
@@ -36966,7 +36968,8 @@ static SPYValue *with_next(SPYContext *c, Machine *m, SPYValue *state) {
     SPYValue *manager = state->as.seq.items[0];
     const char *name = state->as.seq.len == 1 ? "__exit__" : "__enter__";
     SPYValue *descriptor = class_lookup(value_class(c, manager), name);
-    if (!descriptor || !descriptor_getter(c, descriptor)) return with_read(c, m, state, special_method(c, manager, name));
+    if (!descriptor || !(descriptor_getter(c, descriptor) || member_function(c, descriptor, manager)))
+        return with_read(c, m, state, special_method(c, manager, name));
     return descriptor_readk(c, m, descriptor, manager, with_read, state);
 }
 /* What with_next's read returned in value, kept in state after the
@@ -37017,7 +37020,8 @@ static int with_truth(SPYContext *c, Machine *m, SPYValue *value) {
 static int with_reads(SPYContext *c, SPYValue *manager) {
     SPYValue *cls = manager->type == SPY_INSTANCE ? manager->as.map.parent : NULL, *exit = cls ? class_lookup(cls, "__exit__") : NULL;
     SPYValue *enter = cls ? class_lookup(cls, "__enter__") : NULL;
-    return (exit && descriptor_getter(c, exit)) || (enter && descriptor_getter(c, enter));
+    return (exit && (descriptor_getter(c, exit) || member_function(c, exit, manager))) ||
+           (enter && (descriptor_getter(c, enter) || member_function(c, enter, manager)));
 }
 static NO_INLINE SPYValue *with_enter(SPYContext *c, Machine *m, Instruction *ins, SPYValue **env) {
     SPYValue *manager = machine_pop(m), *state;
@@ -39530,7 +39534,8 @@ static NO_INLINE SPYValue *operator_call(SPYContext *c, Machine *m, Instruction 
          * descriptor's read first, absent on its AttributeError (contains_absent). */
         if ((function = item_function(c, y, "__contains__")) && (function = last_call(c, m, function, x, y, y, x, env))) return function;
         SPYValue *described = !function && y->type == SPY_INSTANCE && !contained_base(c, y) ? class_lookup(y->as.map.parent, "__contains__") : NULL;
-        if (described && !machine_function(c, described) && descriptor_getter(c, described) && !operator_push(c, m, x, y, OPERATOR_LAST)) {
+        if (described && !machine_function(c, described) && (descriptor_getter(c, described) || member_function(c, described, y)) &&
+            !operator_push(c, m, x, y, OPERATOR_LAST)) {
             if ((function = special_env(c, m, described, y, x, c->missing, env))) return function;
             machine_cut(m, m->len - (size_t)3);
             return NULL;
