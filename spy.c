@@ -25763,8 +25763,8 @@ static NO_INLINE int store_operands(SPYContext *c, Machine *m, Frame *f, Instruc
         /* A Python setter, or a class's __bases__, is BC_SET_TARGET's (setter_called). */
         else if (!(setter_object(object) && setter_function(c, object, at->name->text, &(SPYValue *){NULL}, 0)) &&
                  !(object->type == SPY_CLASS && !strcmp(at->name->text, "__bases__"))) status = set_attribute(c, object, at->name->text, value);
-    } else if (!((object->type == SPY_INSTANCE || key->type == SPY_INSTANCE || key->type == SPY_TUPLE || (object->type == SPY_DICT && eq_keyed(object)) ||
-                 (object->type == SPY_MEMORYVIEW && value->type == SPY_INSTANCE)) && store_hooked(c, object, key, value)))
+    } else if (!((object->type == SPY_INSTANCE || object->type == SPY_CLASS || key->type == SPY_INSTANCE || key->type == SPY_TUPLE ||
+                  value->type == SPY_INSTANCE || (object->type == SPY_DICT && eq_keyed(object))) && store_hooked(c, object, key, value)))
         status = set_index(c, object, key, value);
     spy_release(object); spy_release(key);
     if (status) return 0;
@@ -35546,8 +35546,9 @@ static ALWAYS_INLINE SPYValue *operand_dispatch(SPYContext *c, Machine *m, Attri
                                                                  argv[0]->listed && !argv[0]->as.seq.plain))) ||
                                 /* a dict whose stored key may compare by Python (keyed_lookup) */
                                 UNLIKELY(keyed_lookup(callee, method)))) ||
-                      /* a slice's parts (slice_part) */
-                      method == M_INDICES) ||
+                      /* a slice's parts (slice_part), a list's or tuple's search (search_call) */
+                      method == M_INDICES ||
+                      ((method == M_INDEX || method == M_COUNT || method == M_REMOVE) && (callee->type == SPY_LIST || callee->type == SPY_TUPLE))) ||
         (argc && (argv[0]->type == SPY_GENERATOR || argv[0]->type == SPY_ITERATOR || argv[0]->type == SPY_COROUTINE_ITERATOR ||
                   argv[0]->type == SPY_ASYNC_GENERATOR_ASEND || argv[0]->type == SPY_ASYNC_GENERATOR_ATHROW || argv[0]->type == SPY_ANEXT_AWAITABLE)) ||
         /* type.__call__ of a class (unbound_called) */
