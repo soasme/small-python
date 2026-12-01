@@ -18741,7 +18741,6 @@ typedef struct {
     };
     uint32_t line; /* Its source line, or 0 when it runs on the line before it. */
 } Instruction;
-/* calls: BODY for a function body whose calls run on the machine (expands). */
 /* display: a "single" unit's, whose expression statements display their values (BC_DISPLAY). */
 /* namespace: a class body's, whose loops store their names by BC_STORE,
  * which may call its namespace's __setitem__. */
@@ -18761,7 +18760,7 @@ typedef struct {
  * comprehension's its scope; its text follows. */
 enum { USE_NONE, USE_NAME, USE_ALWAYS, USE_INLINE };
 struct Operand { struct Operand *next; int use; NameOperand name; union { AttributeOperand attribute; Scope *inlined; } as[]; };
-struct Program { Instruction *items; size_t len, cap, tested, entry; int calls, display, namespace, unbinds, loads; size_t split; /* where an operator's own steps began after its left operand's */ ImportRecord *imports; Operand *operands, *last; SPYValue **values; size_t values_len, values_cap; };
+struct Program { Instruction *items; size_t len, cap, tested, entry; int display, namespace, unbinds, loads; size_t split; /* where an operator's own steps began after its left operand's */ ImportRecord *imports; Operand *operands, *last; SPYValue **values; size_t values_len, values_cap; };
 /* The values a program owns (emit_value). */
 static void program_edges(Program *code, Visit visit, void *data) {
     for (size_t i = 0; code && i < code->values_len; i++) visit(code->values[i], data);
@@ -18993,7 +18992,7 @@ static Machine *machine_new(SPYContext *c, Program *code, SPYValue *env, SPYValu
 enum { BODY = 1, LOADS = 2 /* expands' mode bit: Program.loads */ };
 static int expands(Node *n, int calls);
 /* The mode a program's nodes expand in (expands). */
-static int modes(Program *p) { return p->calls | (p->loads ? LOADS : 0); }
+static int modes(Program *p) { return BODY | (p->loads ? LOADS : 0); }
 static int list_expands(Node *n, int calls) {
     for (; n; n = n->next) if (expands(n, calls)) return 1;
     return 0;
@@ -19677,15 +19676,15 @@ static Program *comprehension_begin(Parser *p, Node *n, EmitMark element) {
     Program *outer = p->emitting;
     Node *item = n->args, *fixed[3] = {item->kind == N_STAR || item->kind == N_MAPPING || n->op == N_DICT ? item->a : item};
     if (n->op == N_DICT && item->kind != N_MAPPING) fixed[1] = item->b;
-    int calls = BODY, loads = c->string_source != 0;
+    int loads = c->string_source != 0;
     /* A dictionary's or set's new value, emitted at its first item (emit_display), goes. */
     size_t at = element.steps.mark.at, display = n->op == N_DICT || n->op == N_SET;
-    if (!outer || outer->calls != calls || outer->loads != loads || !emitted_operands(outer, fixed, NULL) ||
+    if (!outer || outer->loads != loads || !emitted_operands(outer, fixed, NULL) ||
         fixed[0]->steps_at != at + display || (display && outer->items[at].op != BC_NEW) || !body_scope(c, n)) return NULL;
     if (display) emit_drop(outer, at);
     Program *program = allocate(c, sizeof(*program));
     if (!program) return NULL;
-    program->calls = calls; program->loads = loads;
+    program->loads = loads;
     return n->scope->code = program;
 }
 /* Whether the display whose first item the parser is at has a
@@ -19707,11 +19706,11 @@ static int comprehension_ahead(Parser *p) {
 static Program *comprehension_apart(Parser *p, Node *n) {
     SPYContext *c = p->ctx;
     Program *outer = p->emitting;
-    int calls = BODY, loads = c->string_source != 0;
-    if (!outer || (outer->calls == calls && outer->loads == loads) || n->scope || !comprehension_ahead(p)) return NULL;
+    int loads = c->string_source != 0;
+    if (!outer || outer->loads == loads || n->scope || !comprehension_ahead(p)) return NULL;
     Program *program = allocate(c, sizeof(*program));
     if (!program || !(n->scope = scope_new(c, NULL, S_COMPREHENSION))) { mem_free(program); return NULL; }
-    program->calls = calls; program->loads = loads;
+    program->loads = loads;
     n->scope->code = program;
     p->emitting = program;
     return outer;
@@ -19814,7 +19813,7 @@ static int comprehension_close(Parser *p, Node *n, Program *body, EmitMark eleme
 static Program *guard_program(Parser *p) {
     Program *body = p->body.program, *program = allocate(p->ctx, sizeof(*program));
     if (!program) return NULL;
-    program->calls = body->calls; program->loads = body->loads; program->namespace = body->namespace; program->unbinds = body->unbinds;
+    program->loads = body->loads; program->namespace = body->namespace; program->unbinds = body->unbinds;
     return program;
 }
 /* An expression parsed apart: emitted as it is parsed into a program of
@@ -19828,7 +19827,7 @@ static EmitMark apart_begin(Parser *p, Program **emitting, Program *modes) {
     if (program && grow(c, (void **)&p->aparts, &p->apart_cap, p->apart_len + 1, sizeof(*p->aparts))) { mem_free(program); program = NULL; }
     if (program) {
         p->aparts[p->apart_len++] = (struct Apart){NULL, -1, program};
-        program->calls = modes ? modes->calls : BODY; program->loads = modes ? modes->loads : c->string_source != 0;
+        program->loads = modes ? modes->loads : c->string_source != 0;
         if (modes) { program->namespace = modes->namespace; program->unbinds = modes->unbinds; }
     }
     p->emitting = program;
@@ -19868,7 +19867,7 @@ static int apart_took(Parser *p, Program *to, Node *value) {
 static Program *annotate_begin(SPYContext *c, Scope *scope, size_t line, int lazy) {
     Program *program = scope->flat = allocate(c, sizeof(*program));
     if (!program) return NULL;
-    program->calls = BODY; program->loads = c->string_source != 0;
+    program->loads = c->string_source != 0;
     size_t pc = emit_line(c, program, BC_CLASS, NULL, line, 12);
     if (pc != SIZE_MAX) program->items[pc].target = lazy;
     return program;
@@ -20027,7 +20026,7 @@ static EmitMark lambda_body(Parser *p, Node *n) {
     Program *program = p->emitting && body_scope(c, n) ? allocate(c, sizeof(*program)) : NULL;
     p->emitting = program;
     if (!program) return (EmitMark){0};
-    program->calls = BODY; program->loads = c->string_source != 0;
+    program->loads = c->string_source != 0;
     n->scope->flat = program;
     return emit_mark(p);
 }
@@ -21154,7 +21153,7 @@ static void compile_statement(SPYContext *c, Program *p, Node *n) {
             emit(c, p, BC_CLASS, n, 1); emit(c, p, BC_CLASS, n, 20);
             Scope *generic = body_scope(c, n->params);
             if (generic && !generic->flat && !n->args && (generic->flat = allocate(c, sizeof(*generic->flat)))) {
-                generic->flat->calls = p->calls; generic->flat->loads = p->loads;
+                generic->flat->loads = p->loads;
                 emit(c, generic->flat, BC_CLASS, n, 18);
             }
             if (!generic || !generic->flat) break;
@@ -21201,7 +21200,6 @@ static Body body_begin(Parser *p, Node *n, size_t depth) {
     size_t first_line = n && n->kind == N_DEF ? n->decorators ? n->decorators->line : n->line : 0;
     p->body = (Body){program, NULL, NULL, NULL, depth, !n, 1, 0, 0, 0, first_line, 0};
     if (!program) return enclosing;
-    program->calls = BODY;
     program->namespace = n && n->kind == N_CLASS;
     program->unbinds = !n || program->namespace;
     program->loads = program->namespace || c->string_source;
