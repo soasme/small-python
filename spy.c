@@ -29217,8 +29217,14 @@ static SPYValue *group_repr(SPYContext *c, SPYValue *self, SPYValue *message, SP
     int list = !saved && args && args->type == SPY_TUPLE && args->as.seq.len == 2 && builtin_value(c, args->as.seq.items[1], SPY_LIST);
     int status = !name || (!saved && (!(shown = list ? spy_list(c) : spy_retain(items)) || (list && extend_display(c, shown, items))));
     int budget = 64;
-    Machine *m = status || saved ? NULL : step_machine(c);
-    if (m && (repr_item_reaches(c, shown, &budget) || repr_item_reaches(c, message, &budget))) {
+    Machine *m = status ? NULL : step_machine(c);
+    if (m && saved && repr_item_reaches(c, message, &budget)) {
+        /* The saved repr, then its message's (group_excsk). */
+        if ((state = parts_tuple(c, 2, (SPYValue *[]){name, spy_retain(message)}))) return group_excsk(c, m, state, shown);
+        spy_release(shown);
+        return NULL;
+    }
+    if (m && !saved && (repr_item_reaches(c, shown, &budget) || repr_item_reaches(c, message, &budget))) {
         state = parts_tuple(c, 2, (SPYValue *[]){name, spy_retain(message)});
         argv = state ? tuple_of(c, 1, &shown) : NULL;
         spy_release(shown);
@@ -29463,6 +29469,9 @@ static SPYValue *repr_args(SPYValue *);
 static ALWAYS_INLINE int repr_job(SPYContext *c, SPYValue *callee, SPYValue *v) {
     return (repr_container(v) || repr_base(c, v) || repr_wrapper(v) || UNLIKELY(repr_args(v))) && repr_items(c, callee, v);
 }
+/* Whether a repr job left its call in c->k_fn, a builtin's (repr_native),
+ * returning no text and no error. */
+static int repr_left(SPYContext *c) { return c->k_fn && !c->error_type[0]; }
 static SPYValue *repr_call(SPYContext *, Machine *, SPYValue **);
 static SPYValue *ascii_call(SPYContext *, Machine *, SPYValue **);
 static void repr_drop(SPYContext *, SPYValue *);
@@ -53236,7 +53245,7 @@ static int print_unit(SPYContext *c, Machine *m, SPYValue *state, size_t at, SPY
         if (machine_push(c, m, writer ? writer : spy_none(c)) || machine_push(c, m, spy_retain(state)) ||
             machine_push(c, m, int_value(c, (int64_t)at + 1)) || machine_push(c, m, spy_retain(c->replacing)) ||
             machine_push(c, m, spy_retain(c->types[SPY_STRING])) || machine_push(c, m, spy_retain(value)) || !(text = repr_call(c, m, &call_env)))
-            return -1;
+            return repr_left(c) ? 2 : -1;
         spy_release(text); *function = c->entering_init; *env = call_env; return 1;
     }
     text = stringify(c, value, 0);
@@ -53381,11 +53390,30 @@ static SPYValue *repr_key(SPYValue *v) {
     return v->type == SPY_INSTANCE && (args = repr_args(v)) && args->as.seq.len != 1 ? args : v;
 }
 static int repr_reaches(SPYContext *, SPYValue *, int *);
+static int repr_item_reaches(SPYContext *, SPYValue *, int *);
+static SPYValue *group_method(SPYContext *, size_t, SPYValue *const *, SPYValue *, void *);
+/* Whether item's repr is an exception group's or an ImportError's builtin
+ * one whose message and exceptions, or arguments and name and path
+ * fields, reach a Python __repr__, which then runs as repr()'s call step
+ * (group_repr, exception_repr_next). */
+static int repr_native(SPYContext *c, SPYValue *item, int *budget) {
+    SPYValue *f = item->type == SPY_INSTANCE && !c->settings[SET_TRACE] && !c->settings[SET_PROFILE] ? class_lookup(item->as.map.parent, "__repr__") : NULL;
+    if (!f || f->type != SPY_NATIVE) return 0;
+    SPYValue *parts[3] = {NULL};
+    if (f->as.native.kwcall == group_method && f->as.native.data == (void *)5) {
+        parts[0] = hidden_field(item, "message");
+        parts[1] = hidden_field(item, "excs_str") ? NULL : group_exceptions(item);
+    } else if (is_builtin(f, B_EXCEPTION_REPR) && !repr_args(item)) {
+        parts[0] = hidden_field(item, "args"); parts[1] = hidden_field(item, "name"); parts[2] = hidden_field(item, "path");
+    }
+    for (int i = 0; i < 3; i++) if (parts[i] && repr_item_reaches(c, parts[i], budget)) return 1;
+    return 0;
+}
 /* Whether item has such a method or is a container that reaches one. */
 static int repr_item_reaches(SPYContext *c, SPYValue *item, int *budget) {
     int bound;
     return repr_method(c, item, &bound) || repr_descriptor(c, item) ||
-           ((repr_container(item) || repr_base(c, item) || repr_framed(item)) && repr_reaches(c, item, budget));
+           ((repr_container(item) || repr_base(c, item) || repr_framed(item)) && repr_reaches(c, item, budget)) || repr_native(c, item, budget);
 }
 /* The parts whose reprs show in framed v's (repr_framed), a new list:
  * a view's items, a slice's or Interpolation's fields, an exception's
@@ -53477,8 +53505,9 @@ static SPYValue *repr_from(SPYContext *c, Machine *m, SPYValue *state, SPYValue 
         }
         int bound;
         SPYValue *described = (*function = repr_method(c, item, &bound)) ? NULL : repr_descriptor(c, item);
-        int nested = !*function && !described && repr_job(c, c->field_calls[0], item);
-        if (*function || nested || described) {
+        int nested = !*function && !described && repr_job(c, c->field_calls[0], item), budget = 64;
+        int native = !*function && !described && !nested && repr_native(c, item, &budget);
+        if (*function || nested || described || native) {
             if (!(index = int_value(c, (int64_t)i + 1))) break;
             spy_release(state->as.seq.items[1]); state->as.seq.items[1] = index;
             if (machine_push(c, m, spy_retain(state)) || machine_push(c, m, spy_retain(c->replacing))) break;
@@ -53486,11 +53515,23 @@ static SPYValue *repr_from(SPYContext *c, Machine *m, SPYValue *state, SPYValue 
                 *env = NULL;
                 /* It reaches a Python __repr__, so it stops at that call. */
                 if (machine_push(c, m, spy_retain(c->field_calls[0])) || machine_push(c, m, spy_retain(item)) ||
-                    !(text = repr_call(c, m, env))) break;
+                    !(text = repr_call(c, m, env))) {
+                    if (repr_left(c)) { *function = NULL; return NULL; }
+                    break;
+                }
                 *function = c->entering_init;
                 return text;
             }
             if (machine_push(c, m, spy_string(c, "__repr__", 8)) || machine_push(c, m, spy_retain(item))) break;
+            if (native) {
+                /* repr() of it is the job's call, its builtin's on m (repr_native). */
+                SPYValue *args = tuple_of(c, 1, &item);
+                if (!args) break;
+                c->k_fn = spy_retain(c->field_calls[0]); c->k_env = args; c->k_unit = 2 + COMPARE_CALL + 1;
+                c->k = NULL; c->k_ctx = NULL; c->k_kind = 0;
+                *function = NULL;
+                return NULL;
+            }
             if (described) {
                 /* Its read comes first, then the call of what it gives
                  * (descripted); its AttributeError gives the bare repr. */
@@ -53765,7 +53806,7 @@ static NO_INLINE SPYValue *repr_call(SPYContext *c, Machine *m, SPYValue **env) 
     if (!entered && (!state || !zero || sequence_append(c, state, v) || sequence_append(c, state, zero) ||
                      sequence_append(c, state, c->none) || (repr_framed(v) &&
                      (!(copy = repr_parts(c, v)) || sequence_append(c, state, copy))))) repr_drop(c, repr_key(v));
-    else if (!entered && (result = repr_from(c, m, state, &function, env)) && function) {
+    else if (!entered && (((result = repr_from(c, m, state, &function, env)) && function) || repr_left(c))) {
         /* What the job pushed takes the callee's and argument's places. */
         spy_release(m->stack[len - 2]); spy_release(m->stack[len - 1]);
         memmove(&m->stack[len - 2], &m->stack[len], (m->len - len) * sizeof(*m->stack));
@@ -53785,7 +53826,7 @@ static NO_INLINE SPYValue *ascii_call(SPYContext *c, Machine *m, SPYValue **env)
     SPYValue *v = machine_pop(m), *text = NULL;
     *env = NULL;
     if (machine_push_all(c, m, 3, (SPYValue *[]){spy_retain(c->replacing), spy_retain(c->field_calls[0]), v})) return NULL;
-    if ((text = repr_call(c, m, env)) && *env) return text;
+    if (((text = repr_call(c, m, env)) && *env) || repr_left(c)) return text;
     spy_release(machine_pop(m)); spy_release(machine_pop(m));
     return text ? ascii_text(c, text, text) : NULL;
 }
