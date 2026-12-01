@@ -11865,17 +11865,22 @@ static ALWAYS_INLINE SPYValue *iterator_of(SPYContext *c, SPYValue *source, SPYV
     return v;
 }
 static SPYValue *get_iterator(SPYContext *c, SPYValue *source) { return iterator_of(c, source, NULL); }
+/* The iterator of source whose __iter__ descriptor's read raised
+ * AttributeError (c->missing): by the sequence protocol of a class with
+ * __getitem__; else the TypeError. */
+static SPYValue *iter_missing(SPYContext *c, SPYValue *source) {
+    if (!class_lookup(value_class(c, source), "__getitem__")) return errorf(c, "TypeError", "'%s' object is not iterable", type_name(source));
+    SPYValue *result = value_new(c, SPY_ITERATOR);
+    if (result) { result->as.iterator.source = spy_retain(source); result->as.iterator.kind = I_GETITEM; }
+    return result;
+}
 /* What source's Python __iter__ returned for iter() (callk); c->missing
  * when a descriptor __iter__'s read raised AttributeError, which leaves
  * the sequence protocol of a class with __getitem__. */
 static SPYValue *iterated(SPYContext *c, Machine *m, SPYValue *source, SPYValue *result) {
     (void)m;
-    if (result == c->missing) {
-        spy_release(result);
-        result = !class_lookup(value_class(c, source), "__getitem__") ? errorf(c, "TypeError", "'%s' object is not iterable", type_name(source)) :
-                 value_new(c, SPY_ITERATOR);
-        if (result) { result->as.iterator.source = spy_retain(source); result->as.iterator.kind = I_GETITEM; }
-    } else if (result) result = iterator_returned(c, source, result, "__iter__");
+    if (result == c->missing) { spy_release(result); result = iter_missing(c, source); }
+    else if (result) result = iterator_returned(c, source, result, "__iter__");
     spy_release(source);
     return result;
 }
@@ -31526,6 +31531,13 @@ static SPYValue *iter_function(SPYContext *c, SPYValue *v) {
     SPYValue *function = cls ? class_lookup(cls, "__iter__") : NULL;
     return function && (machine_function(c, function) || generator_function(c, function)) ? function : NULL;
 }
+static SPYValue *iter_absence(SPYContext *, SPYValue *, const char *);
+/* The __iter__ of plain instance v's class, a descriptor with a Python
+ * read or a __slots__ member holding a function, borrowed; else NULL. */
+static SPYValue *iter_described(SPYContext *c, SPYValue *v) {
+    SPYValue *function = v->type == SPY_INSTANCE && !v->as.map.base ? class_lookup(v->as.map.parent, "__iter__") : NULL;
+    return function && !machine_function(c, function) && (descriptor_getter(c, function) || member_function(c, function, v)) ? function : NULL;
+}
 static SPYValue *adapter_iterated(SPYContext *, Machine *, SPYValue *, SPYValue *);
 /* The zip, map, enumerate or filter class that calling class cls makes:
  * itself, or the one its subclass of type's metaclass derives from alone
@@ -31552,7 +31564,10 @@ static SPYValue *adapter_step(SPYContext *c, Machine *m, SPYValue *state) {
     int id = adapter_class(c, callee)->as.map.native - 1;
     size_t last = id == B_ENUMERATE ? 1 : id == B_FILTER ? 2 : args->as.seq.len;
     while (state->as.seq.len - 3 < last) {
-        SPYValue *method = NULL, *iterator = iterator_of(c, args->as.seq.items[state->as.seq.len - 3], &method);
+        SPYValue *item = args->as.seq.items[state->as.seq.len - 3], *described = iter_described(c, item);
+        /* A descriptor's read first, or a __slots__ member's value, then its call (special_callk). */
+        if (described) return special_callk(c, m, described, item, 0, NULL, spy_retain(c->missing), adapter_iterated, state);
+        SPYValue *method = NULL, *iterator = iterator_of(c, item, &method);
         if (method) {
             result = callk(c, m, method, 0, NULL, adapter_iterated, state);
             spy_release(method);
@@ -31582,9 +31597,10 @@ static SPYValue *adapter_step(SPYContext *c, Machine *m, SPYValue *state) {
 }
 /* What an iterable's Python __iter__ returned for adapter_step (callk). */
 static SPYValue *adapter_iterated(SPYContext *c, Machine *m, SPYValue *state, SPYValue *result) {
-    SPYValue *args = state->as.seq.items[1];
-    int status = result && (result = iterator_returned(c, args->as.seq.items[state->as.seq.len - 3], result, "__iter__")) ?
-                 sequence_append(c, state, result) : -1;
+    SPYValue *source = state->as.seq.items[1]->as.seq.items[state->as.seq.len - 3];
+    if (result == c->missing) { spy_release(result); result = iter_missing(c, source); }
+    else if (result) result = iterator_returned(c, source, result, "__iter__");
+    int status = result ? sequence_append(c, state, result) : -1;
     spy_release(result);
     if (status) { spy_release(state); return NULL; }
     return adapter_step(c, m, state);
@@ -31605,7 +31621,7 @@ static NO_INLINE int adapter_iterates(SPYContext *c, SPYValue *callee, size_t ar
     }
     for (; i < last; i++) {
         SPYValue *function = iter_function(c, argv[i]);
-        if (function && machine_function(c, function)) return 1;
+        if ((function && machine_function(c, function)) || iter_described(c, argv[i])) return 1;
     }
     return 0;
 }
@@ -31936,7 +31952,8 @@ static SPYValue *iterator_base(SPYContext *c, SPYValue *v) {
 }
 static int machine_source(SPYContext *c, SPYValue *v) {
     SPYValue *base;
-    return resumable(v) || called_iterator(v) || zip_of_generator(v) || adapted_generator(v) || iter_function(c, v) || getitem_iterated(c, v) ||
+    return resumable(v) || called_iterator(v) || zip_of_generator(v) || adapted_generator(v) || iter_function(c, v) || iter_described(c, v) ||
+           getitem_iterated(c, v) ||
            iterator_subclass(c, v) || ((base = iterator_base(c, v)) && machine_source(c, base)) ||
            (proxies_instance(v) && machine_source(c, v->as.bound.self));
 }
@@ -32303,7 +32320,7 @@ static int consumer_source(SPYContext *c, SPYValue **v) {
         return 0;
     }
     iter = iter_function(c, *v);
-    if (iter && machine_function(c, iter)) return KEY_ITER;
+    if ((iter && machine_function(c, iter)) || iter_described(c, *v)) return KEY_ITER;
     SPYValue *iterator = get_iterator(c, *v);
     spy_release(*v);
     *v = iterator;
@@ -33455,6 +33472,13 @@ static NO_INLINE SPYValue *key_call(SPYContext *c, Machine *m, Frame *f, SPYValu
     if (s->keyed == KEY_ITER || s->keyed == KEY_KEYS) {
         int bound = 1;
         SPYValue *function = s->keyed == KEY_ITER ? iter_function(c, items) : keys_function(c, items, &bound);
+        if (!function) {
+            /* A descriptor's read first, or a __slots__ member's value, then its call (special_env). */
+            SPYValue *described = iter_described(c, items), *absent = iter_absence(c, items, "__iter__");
+            SPYValue *entered = absent ? special_env(c, m, described, items, NULL, absent, env) : NULL;
+            spy_release(absent);
+            return entered;
+        }
         if (!machine_function(c, function)) {
             /* A generator function's keys() makes its generator at once. */
             if ((result = call(c, function, (size_t)bound, &items))) key_took(c, m, result);
@@ -40639,10 +40663,12 @@ static NO_INLINE int iter_returned(SPYContext *c, Machine *m, Instruction *ins, 
 }
 /* What a step's read of v's __iter__, __aiter__ or __anext__, or
  * __await__, as name, gives when its AttributeError makes the method
- * absent (special_env): the TypeError's message, or the AttributeError
+ * absent (special_env): an __iter__'s, v's iterator by __getitem__
+ * (iter_missing); else the TypeError's message, or the AttributeError
  * an async method's raises (async_absence), in a tuple. */
 static SPYValue *iter_absence(SPYContext *c, SPYValue *v, const char *name) {
     if (strcmp(name, "__iter__")) return async_absence(c, v, name);
+    if (class_lookup(value_class(c, v), "__getitem__")) return iter_missing(c, v);
     char text[160];
     snprintf(text, sizeof text, "'%.50s' object is not iterable", type_name(v));
     return parts_tuple(c, 1, (SPYValue *[]){spy_string(c, text, strlen(text))});
@@ -40660,7 +40686,7 @@ static NO_INLINE SPYValue *iter_call(SPYContext *c, Machine *m, Instruction *ins
     SPYValue *function = builtin_base(c, v, name, NULL) ? NULL : class_lookup(value_class(c, v), name);
     if (!function) return NULL;
     if (!machine_function(c, function) && !generator_function(c, function)) {
-        if (!descriptor_getter(c, function)) return NULL;
+        if (!descriptor_getter(c, function) && !member_function(c, function, v)) return NULL;
         SPYValue *absent = iter_absence(c, v, name), *entered = absent ? special_env(c, m, function, v, NULL, absent, env) : NULL;
         spy_release(absent);
         return entered;
