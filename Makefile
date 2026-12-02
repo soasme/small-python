@@ -26,7 +26,7 @@ ifeq ($(shell uname -s),Linux)
 LDLIBS += -ldl
 endif
 
-.PHONY: all test sanitize test-gc-stress bench clean upstream test-cython cython-report cython-dynamic-report install docs oracle test-binding test-javascript wasm test-spec test-spec-oracle test-build test-build-oracle tla-tools test-tla test-tla-oracle tla-coverage libfuzzer fuzz fuzz-replay coverage test-rust rust-vendor test-go go-vendor test-java java-native
+.PHONY: all test sanitize test-gc-stress bench clean upstream test-cython cython-report cython-dynamic-report install docs oracle test-binding test-javascript wasm test-spec test-spec-oracle test-build test-build-oracle tla-tools test-tla test-tla-oracle tla-coverage libfuzzer fuzz fuzz-replay coverage test-rust rust-vendor test-go go-vendor test-java java-native test-dotnet dotnet-native
 all: bin/spy bin/spyc spy-worker libspy.a libspy-std.a
 
 bin/spy: $(OBJDIR)/cli.o $(OBJDIR)/spy-std.o $(OBJDIR)/spy.o
@@ -345,6 +345,31 @@ java-native: java/small-python/$(JAVA_NATIVE)/$(JNI_LIBRARY) java/small-python-w
 test-java: java-native examples/fib.so
 	cd java && mvn -B -q verify
 
+# The NuGet packages (dotnet/, docs/packaging/dotnet.md). Each carries its
+# native files under runtimes/<rid>/native/: the engine as a shared library
+# for SmallPython, and the worker for SmallPython.Worker. dotnet-native
+# builds them for this platform.
+DOTNET_RID = $(subst macos,osx,$(subst windows,win,$(JAVA_OS)))-$(subst x86_64,x64,$(JAVA_ARCH))
+DOTNET_NATIVE = runtimes/$(DOTNET_RID)/native
+DOTNET_LIBRARY = $(if $(filter macos,$(JAVA_OS)),libsmallpython.dylib,$(if $(filter windows,$(JAVA_OS)),smallpython.dll,libsmallpython.so))
+DOTNET_LDFLAGS ?=
+dotnet/SmallPython/$(DOTNET_NATIVE)/$(DOTNET_LIBRARY): spy.c spy.h spy-std.c spy-std.h spy-std-modules.h spy-module.h spy-unicode.h spy-intrinsics.h
+	mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -fPIC -shared -I. $(filter %.c,$^) $(DOTNET_LDFLAGS) $(LDLIBS) -o $@
+dotnet/SmallPython.Worker/$(DOTNET_NATIVE)/spy-worker$(JAVA_EXE): spy-worker
+	mkdir -p $(dir $@)
+	cp spy-worker$(JAVA_EXE) $@
+dotnet/licenses/%: docs/licenses/%
+	mkdir -p dotnet/licenses
+	cp $< $@
+dotnet/licenses/LICENSE: LICENSE
+	mkdir -p dotnet/licenses
+	cp $< $@
+dotnet-native: dotnet/SmallPython/$(DOTNET_NATIVE)/$(DOTNET_LIBRARY) dotnet/SmallPython.Worker/$(DOTNET_NATIVE)/spy-worker$(JAVA_EXE) dotnet/licenses/LICENSE dotnet/licenses/python.txt dotnet/licenses/unicode.txt
+
+test-dotnet: dotnet-native examples/fib.so
+	cd dotnet && dotnet test tests/SmallPython.Tests && dotnet test tests/SmallPython.Worker.Tests
+
 # libFuzzer targets, as QuickJS's fuzz/: run them as described in fuzz/README.
 # Apple clang lacks libFuzzer; on macOS use FUZZ_CC=$$(brew --prefix llvm)/bin/clang.
 FUZZ_CC ?= clang
@@ -477,4 +502,4 @@ coverage:
 
 clean:
 	rm -f bin/spy bin/spyc spy-worker run-cython *.o *.a tests/*.o tests/api tests/oom tests/threads tests/metering tests/run-spec bench/*.o bench/lifecycle bench/compiler examples/fib.so $(FUZZERS)
-	rm -rf $(OBJDIR) examples/fib.so.dSYM java/licenses java/*/native java/*/target
+	rm -rf $(OBJDIR) examples/fib.so.dSYM java/licenses java/*/native java/*/target dotnet/licenses dotnet/*/runtimes dotnet/*/bin dotnet/*/obj dotnet/tests/*/bin dotnet/tests/*/obj dotnet/packages bench/dotnet/bin bench/dotnet/obj

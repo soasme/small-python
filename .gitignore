@@ -38,3 +38,5 @@ slow-unit-*
 /examples/flappy/flappy.json
 /examples/flappy/assets/
 .DS_Store
+/bench/dotnet/bin/
+/bench/dotnet/obj/

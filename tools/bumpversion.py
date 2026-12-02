@@ -2,7 +2,7 @@
 """Preview a release in a temporary clone; use -y to commit, tag, and push it.
 
 Every package shares the engine's version: VERSION, spy.h, the manual, the
-Python and npm packages, the Rust crates, and the Java artifacts, with the version fixtures of
+Python and npm packages, the Rust crates, the Java artifacts, and the NuGet packages, with the version fixtures of
 their tests. "current" releases the version the tree already carries, which
 an incompatible API change sets ahead of the last release (docs/manual.md,
 3.4.8 Stability).
@@ -31,8 +31,10 @@ QUOTED = {
 }
 # Each Maven POM spells it as <version>X.Y.Z</version> once: its own or its parent's.
 POMS = ("java/pom.xml", "java/small-python/pom.xml", "java/small-python-worker/pom.xml")
+# The NuGet packages share it as <Version>X.Y.Z</Version>.
+PROPS = "dotnet/Directory.Build.props"
 LOCKS = ("python/uv.lock", "rust/Cargo.lock")
-RELEASE_FILES = ("VERSION", "docs/manual.md", *QUOTED, *POMS, *LOCKS)
+RELEASE_FILES = ("VERSION", "docs/manual.md", *QUOTED, *POMS, PROPS, *LOCKS)
 
 
 def run(*args: str, cwd: Path) -> str:
@@ -91,6 +93,7 @@ def main() -> None:
                 replace(clone / name, f'"{old}"', f'"{version}"', count)
             for name in POMS:
                 replace(clone / name, f"<version>{old}</version>", f"<version>{version}</version>", 1)
+            replace(clone / PROPS, f"<Version>{old}</Version>", f"<Version>{version}</Version>", 1)
             run_checked("uv", "lock", cwd=clone / "python")
             run_checked("cargo", "update", "--workspace", cwd=clone / "rust")
 

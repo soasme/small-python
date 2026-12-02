@@ -1,9 +1,9 @@
 name: Publish
 
-# Builds the small-python packages in python/, javascript/, rust/, go/, and
-# java/ and publishes them to PyPI, npm, crates.io, the Go module proxy (a
-# go/v* tag), and Maven Central when a version tag matching their versions is
-# pushed. A tag also gets a
+# Builds the small-python packages in python/, javascript/, rust/, go/, java/,
+# and dotnet/ and publishes them to PyPI, npm, crates.io, the Go module proxy
+# (a go/v* tag), Maven Central, and nuget.org when a version tag matching
+# their versions is pushed. A tag also gets a
 # GitHub release carrying spy, spyc, and spy-worker for each platform.
 # Files already published are skipped, so running it by hand on a branch adds
 # what a release lacks, such as the wheel of a newly supported platform.
@@ -368,6 +368,116 @@ jobs:
           else
             mvn -B -P release -DskipTests deploy
           fi
+
+  # The native files of the NuGet packages (docs/packaging/dotnet.md 6),
+  # built and tested on each platform as java-native builds the jars': Linux
+  # builds the engine library in a manylinux_2_28 container, so it needs only
+  # glibc 2.28, and the worker statically on the runner; macOS targets 11.0.
+  dotnet-native:
+    strategy:
+      matrix:
+        include:
+          - { os: ubuntu-latest, rid: linux-x64, manylinux: quay.io/pypa/manylinux_2_28_x86_64, make: CC=gcc LDFLAGS=-static }
+          - { os: ubuntu-24.04-arm, rid: linux-arm64, manylinux: quay.io/pypa/manylinux_2_28_aarch64, make: CC=gcc LDFLAGS=-static }
+          - { os: macos-latest, rid: osx-arm64 }
+          - { os: macos-15-intel, rid: osx-x64 }
+          - { os: windows-latest, rid: win-x64, make: CC=gcc LDFLAGS=-static DOTNET_LDFLAGS=-static }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Build the engine library for glibc 2.28
+        if: matrix.manylinux
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src ${{ matrix.manylinux }} \
+            make dotnet/SmallPython/runtimes/${{ matrix.rid }}/native/libsmallpython.so
+          sudo chown -R "$(id -u):$(id -g)" dotnet
+
+      - name: Build and test
+        run: make ${{ matrix.make }} test-dotnet
+
+      - name: Upload the native files
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: dotnet-native-${{ matrix.rid }}
+          path: dotnet/*/runtimes/
+          if-no-files-found: error
+
+  # The packages, with every platform's native files, to nuget.org by
+  # trusted publishing: the nuget environment's policy on nuget.org (owner
+  # soasme) trusts this workflow, and NuGet/login trades the job's OIDC
+  # token for a short-lived API key.
+  nuget:
+    needs: dotnet-native
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: nuget
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Check tag matches package version
+        run: |
+          version="$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' dotnet/Directory.Build.props)"
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "${GITHUB_REF_NAME#v}" != "$version" ]; then
+            echo "Tag $GITHUB_REF_NAME does not match package version $version" >&2
+            exit 1
+          fi
+
+      - name: Download the native files
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: dotnet-native-*
+          merge-multiple: true
+          path: dotnet/
+
+      - name: Check every platform is there
+        run: |
+          make dotnet/licenses/LICENSE dotnet/licenses/python.txt dotnet/licenses/unicode.txt
+          for rid in linux-x64 linux-arm64 osx-arm64 osx-x64 win-x64; do
+            case "$rid" in
+              linux-*) library=libsmallpython.so worker=spy-worker ;;
+              osx-*) library=libsmallpython.dylib worker=spy-worker ;;
+              win-*) library=smallpython.dll worker=spy-worker.exe ;;
+            esac
+            ls "dotnet/SmallPython/runtimes/$rid/native/$library" "dotnet/SmallPython.Worker/runtimes/$rid/native/$worker"
+          done
+
+      - name: Pack
+        working-directory: dotnet
+        run: |
+          dotnet pack SmallPython -c Release -o dist
+          dotnet pack SmallPython.Worker -c Release -o dist
+
+      - name: Log in to nuget.org
+        uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1.2.0
+        id: login
+        with:
+          user: soasme
+
+      - name: Publish to nuget.org
+        working-directory: dotnet
+        run: dotnet nuget push "dist/*.nupkg" --api-key "${{ steps.login.outputs.NUGET_API_KEY }}" --source https://api.nuget.org/v3/index.json --skip-duplicate
 
   # spy, spyc, and spy-worker for each platform, packed with the licenses.
   # Linux and Windows link statically, so the executables need no shared

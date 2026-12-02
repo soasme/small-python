@@ -1,0 +1,22 @@
+<Project>
+  <!-- Shared by both packages and their tests (docs/packaging/dotnet.md). The
+       version is the engine's; tools/bumpversion.py moves it. -->
+  <PropertyGroup>
+    <Version>0.10.0</Version>
+    <TargetFramework>net8.0</TargetFramework>
+    <LangVersion>12</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <Authors>Ju Lin</Authors>
+    <Copyright>Copyright (c) Ju Lin</Copyright>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageProjectUrl>https://github.com/soasme/small-python</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/soasme/small-python</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageTags>python;interpreter;embedding;sandbox;scripting</PackageTags>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <Deterministic>true</Deterministic>
+  </PropertyGroup>
+</Project>

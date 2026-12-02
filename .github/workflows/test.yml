@@ -91,6 +91,11 @@ jobs:
           distribution: temurin
           java-version: '17'
       - run: make test-java
+      # .NET 8, the NuGet packages' baseline (docs/packaging/dotnet.md).
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - run: make test-dotnet
 
   # Each release platform builds the release archive and runs every tool
   # from it, as publish.yml does at a tag (tools/archive.sh).
@@ -135,6 +140,11 @@ jobs:
           distribution: temurin
           java-version: '17'
       - run: make CC=gcc LDFLAGS=-static JNI_LDFLAGS=-static test-java
+        shell: bash
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - run: make CC=gcc LDFLAGS=-static DOTNET_LDFLAGS=-static test-dotnet
         shell: bash
 
   upstream-baseline:

@@ -23,6 +23,7 @@ Version 0.10.0
   - [3.6 Rust crates](#36-rust-crates)
   - [3.7 Go module](#37-go-module)
   - [3.8 Java artifacts](#38-java-artifacts)
+  - [3.9 NuGet packages](#39-nuget-packages)
 - [4 Internals](#4-internals)
   - [4.1 Source representation](#41-source-representation)
   - [4.2 Executable generation](#42-executable-generation)
@@ -1521,15 +1522,15 @@ Programs built with `spyc` do not load shared libraries: they are
 self-contained, and native code is compiled into them instead
 ([Building programs 5.4](build.md#54-native-modules)).
 
-The in-process Go, Rust and Java bindings call `spy_std_load_native` as
-`LoadNative`, `load_native` and `loadNative`
+The in-process Go, Rust, Java and .NET bindings call `spy_std_load_native` as
+`LoadNative`, `load_native`, `loadNative` and `LoadNative`
 ([packaging/go.md](packaging/go.md), [rust.md](packaging/rust.md),
-[java.md](packaging/java.md)). A library links to the engine copy that
+[java.md](packaging/java.md), [dotnet.md](packaging/dotnet.md)). A library links to the engine copy that
 loads it first, so it loads into every runtime of that binding in the
 process, and another copy of the engine refuses it. The worker protocol's
 `NATIVE` request loads one in the worker before it seals itself
 ([packaging/protocol.md](packaging/protocol.md) 7.1); the worker packages
-send it from `load_native` (Python, Rust), `LoadNative` (Go) and
+send it from `load_native` (Python, Rust), `LoadNative` (Go, .NET) and
 `loadNative` (Java).
 
 ### 3.5 Python binding
@@ -1659,6 +1660,22 @@ of both is `Interpreter`, as the Java convention reserves `Runtime` for
 
 ```sh
 make test-java
+```
+
+### 3.9 NuGet packages
+
+The .NET projects in `dotnet/` are specified in
+[packaging/dotnet.md](packaging/dotnet.md). `SmallPython` compiles `spy.c`
+and `spy-std.c` into a library its package carries for each platform and
+calls `spy.h` through P/Invoke, with no C glue; it converts records, lists,
+and dictionaries by reflection and releases values the garbage collector
+drops on the interpreter's next operation. `SmallPython.Worker` carries
+`spy-worker` for each platform and speaks
+[packaging/protocol.md](packaging/protocol.md) to it, with the Python
+package's limits, timeout, and loss rules. Both need .NET 8 or later.
+
+```sh
+make test-dotnet
 ```
 
 ## 4 Internals

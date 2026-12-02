@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- What the NuGet packages cost a user (docs/benchmark.md).
+       Run: make dotnet-native && dotnet run with Release and the project bench/dotnet -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <RollForward>Major</RollForward>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../dotnet/SmallPython/SmallPython.csproj" />
+  </ItemGroup>
+</Project>

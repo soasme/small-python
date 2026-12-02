@@ -1,3 +1,8 @@
+Unreleased (0.10.1):
+
+- added the NuGet packages SmallPython (in process) and SmallPython.Worker
+  (sandboxed worker) for .NET 8 and later
+
 2026-12-03 0.10.0:
 
 - incompatible changes:

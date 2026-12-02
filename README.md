@@ -102,12 +102,12 @@ that runs natively and in the browser.
 
 ## Packages
 
-Small Python is also packaged for five host languages. Every package can run
+Small Python is also packaged for six host languages. Every package can run
 each runtime in a sandboxed *worker* of its own, which sees only the
 functions, modules, and directories you give it: an engine crash, or code
 exploiting one, fails the operation instead of taking your program down.
-Rust, Go, and Java can also run the engine in your process, for trusted code and
-the lowest overhead.
+Rust, Go, Java, and .NET can also run the engine in your process, for trusted
+code and the lowest overhead.
 
 | Language | Install | In-process | Sandboxed worker | Documentation |
 |---|---|---|---|---|
@@ -116,10 +116,11 @@ the lowest overhead.
 | Rust | `cargo add small-python` | `small-python` | `small-python-worker` | [crates](rust/small-python/README.md), [spec](docs/packaging/rust.md) |
 | Go 1.24+ | `go get github.com/soasme/small-python/go` | `spy` | `worker` | [go](go/README.md), [spec](docs/packaging/go.md) |
 | Java 17+ | `io.github.soasme:small-python-worker` on Maven Central | `small-python` | `small-python-worker` | [java](java/README.md), [spec](docs/packaging/java.md) |
+| .NET 8+ | `dotnet add package SmallPython.Worker` | `SmallPython` | `SmallPython.Worker` | [dotnet](dotnet/SmallPython/README.md), [spec](docs/packaging/dotnet.md) |
 
 The workers share one [protocol](docs/packaging/protocol.md) and one C
 file, `spy-worker.c`: a process sealed by the OS sandbox for Python, Rust,
-Go, and Java, and a WebAssembly instance in a Worker thread for JavaScript. All of
+Go, Java, and .NET, and a WebAssembly instance in a Worker thread for JavaScript. All of
 them bound steps, memory, and time.
 
 ### Python
@@ -191,6 +192,7 @@ make test-javascript  # the JavaScript package (wasi-sdk rebuilds its worker)
 make test-rust        # the Rust crates and the todo example
 make test-go          # the Go module
 make test-java        # the Java artifacts
+make test-dotnet      # the NuGet packages
 ```
 
 ## Documentation

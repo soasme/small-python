@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The engine in this process (docs/packaging/dotnet.md 3). The package
+       carries runtimes/<rid>/native/ for every platform; `make dotnet-native`
+       fills this platform's. -->
+  <PropertyGroup>
+    <PackageId>SmallPython</PackageId>
+    <RootNamespace>SmallPython</RootNamespace>
+    <Description>A small Python 3.15 engine written in C11, in your .NET process: each Interpreter is an independent engine with its own globals, limits, and policy.</Description>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Include="README.md" Pack="true" PackagePath="/" />
+    <None Include="../licenses/*" Pack="true" PackagePath="licenses/" />
+    <None Include="runtimes/**/native/*" Pack="true" PackagePath="runtimes/" CopyToOutputDirectory="PreserveNewest" LinkBase="runtimes/" />
+  </ItemGroup>
+</Project>

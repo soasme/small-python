@@ -1,0 +1,6 @@
+# Filled by `make dotnet-native`, and by the publish workflow for every platform.
+/licenses/
+*/runtimes/
+bin/
+obj/
+/packages/
