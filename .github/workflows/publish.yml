@@ -402,7 +402,7 @@ jobs:
         if: matrix.manylinux
         run: |
           docker run --rm -v "$PWD:/src" -w /src ${{ matrix.manylinux }} \
-            make dotnet/SmallPython/runtimes/${{ matrix.rid }}/native/libsmallpython.so
+            make dotnet/SmallPython/runtimes/${{ matrix.rid }}/native/libspy.so
           sudo chown -R "$(id -u):$(id -g)" dotnet
 
       - name: Build and test
@@ -456,9 +456,9 @@ jobs:
           make dotnet/licenses/LICENSE dotnet/licenses/python.txt dotnet/licenses/unicode.txt
           for rid in linux-x64 linux-arm64 osx-arm64 osx-x64 win-x64; do
             case "$rid" in
-              linux-*) library=libsmallpython.so worker=spy-worker ;;
-              osx-*) library=libsmallpython.dylib worker=spy-worker ;;
-              win-*) library=smallpython.dll worker=spy-worker.exe ;;
+              linux-*) library=libspy.so worker=spy-worker ;;
+              osx-*) library=libspy.dylib worker=spy-worker ;;
+              win-*) library=spy.dll worker=spy-worker.exe ;;
             esac
             ls "dotnet/SmallPython/runtimes/$rid/native/$library" "dotnet/SmallPython.Worker/runtimes/$rid/native/$worker"
           done

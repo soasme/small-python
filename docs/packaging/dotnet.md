@@ -47,8 +47,12 @@ layout NuGet resolves by runtime identifier: `linux-x64`, `linux-arm64`,
 
 | Package | File | Built from |
 |---|---|---|
-| `SmallPython` | `libsmallpython.so`, `libsmallpython.dylib`, `smallpython.dll` | `spy.c` and `spy-std.c`, compiled together into one shared library |
+| `SmallPython` | `libspy.so`, `libspy.dylib`, `spy.dll` | `spy.c` and `spy-std.c`, compiled together into one shared library |
 | `SmallPython.Worker` | `spy-worker`, `spy-worker.exe` | the Makefile's `spy-worker` |
+
+The engine library is named `spy`, as `libspy.a` is, and not after the
+package: Windows names files without case, so a `smallpython.dll` would be
+the package's own assembly, `SmallPython.dll`, to the loader.
 
 The .NET host loads the engine library from the package's `runtimes/`
 directory through the application's dependency file, or from the

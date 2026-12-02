@@ -351,7 +351,7 @@ test-java: java-native examples/fib.so
 # builds them for this platform.
 DOTNET_RID = $(subst macos,osx,$(subst windows,win,$(JAVA_OS)))-$(subst x86_64,x64,$(JAVA_ARCH))
 DOTNET_NATIVE = runtimes/$(DOTNET_RID)/native
-DOTNET_LIBRARY = $(if $(filter macos,$(JAVA_OS)),libsmallpython.dylib,$(if $(filter windows,$(JAVA_OS)),smallpython.dll,libsmallpython.so))
+DOTNET_LIBRARY = $(if $(filter macos,$(JAVA_OS)),libspy.dylib,$(if $(filter windows,$(JAVA_OS)),spy.dll,libspy.so))
 DOTNET_LDFLAGS ?=
 dotnet/SmallPython/$(DOTNET_NATIVE)/$(DOTNET_LIBRARY): spy.c spy.h spy-std.c spy-std.h spy-std-modules.h spy-module.h spy-unicode.h spy-intrinsics.h
 	mkdir -p $(dir $@)

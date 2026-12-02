@@ -7,12 +7,12 @@ namespace SmallPython;
 
 /// <summary>
 /// spy.h and spy-std.h, one declaration each, in the engine library the
-/// package carries (libsmallpython.so, libsmallpython.dylib, smallpython.dll).
+/// package carries (libspy.so, libspy.dylib, spy.dll).
 /// Contexts and values are pointers; strings are the engine's UTF-8 (Text).
 /// </summary>
 internal static unsafe partial class Native
 {
-    private const string Library = "smallpython";
+    private const string Library = "spy";
 
     // The SPYType values the conversions read.
     public const int None = 0, Bool = 1, Int = 2, Float = 3, String = 4, List = 5, Tuple = 6, Dict = 7, Bytes = 27;
@@ -35,7 +35,7 @@ internal static unsafe partial class Native
         if (NativeLibrary.TryLoad(name, assembly, path, out nint handle)) return handle;
         string os = OperatingSystem.IsWindows() ? "win" : OperatingSystem.IsMacOS() ? "osx" : "linux";
         string arch = RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant();
-        string lib = OperatingSystem.IsWindows() ? "smallpython.dll" : OperatingSystem.IsMacOS() ? "libsmallpython.dylib" : "libsmallpython.so";
+        string lib = OperatingSystem.IsWindows() ? "spy.dll" : OperatingSystem.IsMacOS() ? "libspy.dylib" : "libspy.so";
         string beside = Path.Combine(AppContext.BaseDirectory, "runtimes", os + "-" + arch, "native", lib);
         return File.Exists(beside) ? NativeLibrary.Load(beside) : 0;
     }
