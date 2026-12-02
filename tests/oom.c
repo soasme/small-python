@@ -3459,6 +3459,13 @@ static const char *const programs[] = {
     "    def __getitem__(s, i): return s.l[i]\n"
     "    def __repr__(s): return 'Seq'\n"
     "print(repr(ExceptionGroup(M('g'), Seq([ValueError(1)]))))\n",
+    /* A dict view's reflected |= after the target's Python __or__ declines. */
+    "class D:\n"
+    "    def __iter__(self): return iter([3])\n"
+    "    def __or__(self, o): return NotImplemented\n"
+    "y = D()\n"
+    "y |= {1: 2}.keys()\n"
+    "print(sorted(y))\n",
     /* Format fields whose item and attribute reads call Python. */
     "class FG:\n"
     "    def __getitem__(self, k):\n"

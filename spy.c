@@ -39326,10 +39326,11 @@ static SPYValue *conversion_env(SPYContext *c, Machine *m, SPYValue *function, S
 }
 /* The machine function that a special method's lookup finds in d and
  * calls without self, borrowed (held_self): a staticmethod's, a
- * classmethod itself, a callable instance that is no descriptor, whose
- * class's __call__ is one, or one, or a method of one, that __slots__
- * member d holds in self (member_get); else NULL. */
+ * classmethod itself, a method of one, a callable instance that is no
+ * descriptor, whose class's __call__ is one, or one, or a method of one,
+ * that __slots__ member d holds in self (member_get); else NULL. */
 static SPYValue *held_function(SPYContext *c, SPYValue *d, SPYValue *self) {
+    if (d->type == SPY_METHOD) return machine_function(c, d->as.method.function) ? d : NULL;
     if (d->type == SPY_STATICMETHOD || d->type == SPY_CLASSMETHOD)
         return !machine_function(c, d->as.wrapper.function) ? NULL : d->type == SPY_STATICMETHOD ? d->as.wrapper.function : d;
     if (d->type == SPY_INSTANCE) {
