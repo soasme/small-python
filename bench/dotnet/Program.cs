@@ -25,9 +25,26 @@ static Dictionary<string, double> InProcess()
     return new() { ["create (ms)"] = create, ["host call (µs)"] = host, ["eval (µs)"] = evals, ["fib(25) (ms)"] = Ms(w) };
 }
 
-var measures = new Dictionary<string, Func<Dictionary<string, double>>> { ["SmallPython"] = InProcess };
+static Dictionary<string, double> Worker()
+{
+    var w = Stopwatch.StartNew();
+    using var py = SmallPython.Worker.Interpreter.Start();
+    double create = Ms(w);
+    py.Define("f", (rt, args, kwargs) => (long)args[0]! + 1);
+    w.Restart();
+    py.Exec("s = 0\nfor i in range(5000):\n    s = f(s)");
+    double host = Ms(w) / 5;
+    w.Restart();
+    for (int i = 0; i < 2000; i++) py.Eval("1");
+    double evals = Ms(w) / 2;
+    w.Restart();
+    if ((long)py.Eval(Fib)! != 75025) throw new Exception("fib(25) is wrong");
+    return new() { ["create (ms)"] = create, ["host call (µs)"] = host, ["eval (µs)"] = evals, ["fib(25) (ms)"] = Ms(w) };
+}
+
+var measures = new Dictionary<string, Func<Dictionary<string, double>>> { ["SmallPython"] = InProcess, ["SmallPython.Worker"] = Worker };
 var runs = measures.Keys.ToDictionary(k => k, _ => new List<Dictionary<string, double>>());
-foreach (var (name, measure) in measures) measure(); // warm up the JIT
+for (int warm = 0; warm < 3; warm++) foreach (var (name, measure) in measures) measure(); // warm up the JIT
 for (int round = 0; round < 8; round++)
     foreach (var (name, measure) in measures) runs[name].Add(measure());
 Console.WriteLine($".NET {Environment.Version}, engine {SmallPython.Interpreter.Version}");

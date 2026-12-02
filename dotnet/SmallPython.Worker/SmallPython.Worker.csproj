@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The parent side of the worker protocol (docs/packaging/protocol.md):
+       runs spy-worker, which the package carries for each platform under
+       runtimes/<rid>/native/ (make dotnet-native fills this platform's). -->
+  <PropertyGroup>
+    <PackageId>SmallPython.Worker</PackageId>
+    <RootNamespace>SmallPython.Worker</RootNamespace>
+    <AssemblyName>SmallPython.Worker</AssemblyName>
+    <Description>Small Python, a small Python 3.15 engine written in C11, in a sandboxed worker process of its own: for code you do not trust.</Description>
+    <IsAotCompatible>true</IsAotCompatible>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Include="README.md" Pack="true" PackagePath="/" />
+    <None Include="../licenses/*" Pack="true" PackagePath="licenses/" />
+    <None Include="runtimes/**/*" Pack="true" PackagePath="runtimes/" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

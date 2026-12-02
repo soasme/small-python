@@ -56,7 +56,7 @@ application directory after a RID-specific publish. A resolver also tries
 `runtimes/<rid>/native/` beside the application, where a project
 reference copies it, and the `AppContext` switch `SmallPython.Library`
 names a library to load instead, for platforms the package lacks. The
-worker is found the same way; §4 says how it becomes executable.
+worker is found the same way; §4.5 says how it becomes executable.
 
 `make dotnet-native` builds the files of this platform into
 `dotnet/*/runtimes/`, which git ignores; the publish workflow builds those
@@ -193,7 +193,111 @@ As `rust.md` §3.5: the engine runs in the process's address space. Use
 
 ## 4 `SmallPython.Worker`
 
-WORKER-SECTION
+The .NET counterpart of the Python package (`python.md`), on the same
+worker and protocol (`protocol.md`).
+
+```csharp
+using var py = Interpreter.Start(new() { Timeout = TimeSpan.FromSeconds(5) });
+py.Define("greet", (rt, args, kwargs) => "hello " + args[0]);
+object? v = py.Eval("greet('spy')"); // "hello spy"
+```
+
+### 4.1 Interpreter
+
+`Interpreter.Start(options)` takes an `InterpreterOptions` with `Std`,
+`StepLimit`, `MemoryLimit`, `OutputLimit`, `Timeout`, `MessageLimit`,
+`Output` (a `TextWriter`; `Console.Out` when null), `Loader`
+(`Func<string, string?>`), `Policy` (`Action<string, PyTuple>`), and
+`Worker`, with the defaults and meaning of the Python package's arguments
+(`python.md` §3.1); a negative limit or timeout, or a message limit outside
+1 to 2³²−1, throws `ArgumentOutOfRangeException` when set. `Start` starts
+the worker as `protocol.md` §9 describes, with an empty environment and the
+root directory as its working directory, and sends `INIT`. `Process` cannot
+start a process in a group of its own; the worker leaves the parent's group
+itself (`protocol.md` §9, step 1).
+
+| Member | Message |
+|---|---|
+| `Eval(source)`, `Exec(source)` | `EVAL`, `EXEC` |
+| `Call(name, args...)`, `CallKeywords(function, args, kwargs)` | `CALL`; `function` is a global name, a `PyObject`, or a `PyFunction` |
+| `Get(name)`, `Set(name, value)`, `Delete(name)` | `GET`, `SET`, `DELETE` |
+| `Function(name, f)`, `Define(name, f)` | none, then `SET` |
+| `RegisterModule(name, members, source)` | `MODULE` |
+| `Mount(directory, path, readOnly)` | `MOUNT`, after resolving `directory` and its links |
+| `LoadNative(name, path)` | `NATIVE`, after resolving `path` |
+| `Collect()`, `GetUsage()` | `COLLECT`, `USAGE`: steps and memory |
+| `PyObject`'s `GetAttr`, `SetAttr`, `GetItem`, `SetItem`, `Len`, `Contains`, enumeration, `Truth`, `Hash`, `Compare`, `Repr`, `Str`, `Dir`, `Call`, `CallKeywords` | `OP` 1 to 19, `CALL`; enumeration ends at `StopIteration` |
+| `Version`, `ProcessId`, `IsClosed`, `Dispose()` | the `INIT` reply, the process id, state, closing |
+
+Operations take the interpreter's lock, which is reentrant, so a host
+function, `(rt, args, kwargs) => result` on the calling thread, may make
+nested requests through `rt`; `Eval`, `Exec`, and `Dispose` throw
+`InvalidOperationException` there. `Dispose` closes the worker's input and
+waits up to a second for it to exit.
+
+### 4.2 Values
+
+Values cross as .NET values, one per row of `protocol.md` §4: `null`,
+`bool`, `long` or `BigInteger`, `double`, `Complex`, `string`, `byte[]`,
+`PyByteArray`, `List<object?>` (list), `PyTuple`, `PySet`, `PyFrozenSet`,
+`PyDict` (items in order), and `PyObject`. Sending also accepts the other
+integer types, `float`, `char`, arrays and other `IList`s, `IDictionary`s
+in their enumeration order, and `PyFunction`; any other type fails with
+`TypeError`, and content nested deeper than 200 levels with
+`RecursionError`, before sending. Sets and dicts are kept as sequences, so
+the parent never hashes what the worker sends. Strings are as in §3.3: a
+lone surrogate crosses in its three-byte form and comes back as a lone
+`char`.
+
+`PyObject` is a handle to an engine value. Its finalizer queues its id,
+released with the next message (`RELEASE`); the notice is sent before that
+message is encoded, so a handle the message carries is released only after
+it. Handles are equal only to themselves. `tests/tla/SpyDotnetWorker.tla`
+models the turns, handle releases, timeouts, fatal exceptions, and closing.
+
+### 4.3 Errors
+
+| Exception | Meaning |
+|---|---|
+| `PythonException` | An engine exception escaped: `Type`, `PythonMessage`, `Filename`, `Line`, `Object` (a `PyObject`), and `InnerException`. |
+| `WorkerException` | The worker was lost (`protocol.md` §8); `ExitStatus` is its exit status when it exited on its own, on Unix 128 plus the signal that ended it. |
+| `OperationTimeoutException` | A `TimeoutException`: the operation ran past the timeout; the interpreter stays open, unless the worker did not stop within the grace period and was terminated. |
+| `InvalidOperationException`, `ArgumentException` | Misuse: a closed interpreter, a value of another interpreter, a message over the limit, `Eval` in a host function. |
+
+What a host function throws becomes the failure of `protocol.md` §7.4: a
+`PythonException` carrying an object of this interpreter re-raises it
+unchanged; another `PythonException` raises its type name (the builtin
+class, else `RuntimeError`); `InvalidOperationException` and
+`ArgumentException` raise `ValueError`, and any other exception
+`RuntimeError`, or for a policy `PermissionError` and for output `OSError`,
+with its message. If that exception escapes, the resulting
+`PythonException`'s `InnerException` is what the host function threw. An
+`OutOfMemoryException`, `InsufficientExecutionStackException`, or
+`ThreadInterruptedException` loses the worker and goes on unwinding. Once
+lost, every request throws the same exception.
+
+### 4.4 Timeouts
+
+As `go.md` §4.5, with two background threads per interpreter: a reader
+hands each frame over a bounded collection, checking its length against the
+limit before allocating, and a writer drains a queue of two messages. The
+interpreter waits with the deadline of the timeout plus a grace period of
+one second, extended by the time spent in host functions, the loader, and
+output.
+
+### 4.5 Worker executable
+
+NuGet does not keep the execute bit, so at first use the worker the
+package carries (§2.1), found beside the application or under
+`runtimes/<rid>/native/`, is copied to `small-python/spy-worker-<hash>` in
+the user's cache directory through a temporary file renamed into place,
+executable by its owner alone; an existing copy is used only while its
+bytes equal the package's. `InterpreterOptions.Worker` names a worker to
+run instead.
+
+### 4.6 Security
+
+As `rust.md` §4.6.
 
 ## 5 Building and testing
 
@@ -209,7 +313,11 @@ and output, limits, the policy, native modules, mounts (not on Windows,
 where the engine has no file system support), threads taking turns, values
 of another interpreter, disposed interpreters, disposing from a host
 function, and values the garbage collector releases, including one whose
-method is still running; WORKER-TESTS Both check that the engine's version
+method is still running; for the worker, nested callbacks, causes, object
+operations and handle release, a timeout that excludes host time, workers
+killed by `SIGSEGV`, `SIGABRT`, and `SIGKILL`, a fatal exception or
+`Dispose` in a host function, a worker that cannot start, and the sealed
+sandbox on macOS. Both check that the engine's version
 is the package's.
 
 ## 6 Publishing

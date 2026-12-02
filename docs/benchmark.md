@@ -287,6 +287,30 @@ costs about 2 µs a round trip over the inbox (a posted message against an
 `Atomics` notification); on the same thread there is no thread to cross.
 The engine computes at the same speed on every transport.
 
+## The NuGet packages
+
+`dotnet run -c Release --project bench/dotnet` (after `make dotnet-native`)
+measures what each NuGet package ([packaging/dotnet.md](packaging/dotnet.md))
+costs a user, as the JavaScript package's benchmark does: creating an
+interpreter, a call from Python to a host function and back (5,000 calls),
+an `Eval("1")` round trip (2,000), and `fib(25)` in the engine. The packages
+alternate over eight rounds after three warm-up rounds, and the medians are
+reported. Measured on the platform above with the .NET 11.0.0 runtime (the
+packages target .NET 8), twice:
+
+| Measure | `SmallPython` | `SmallPython.Worker` |
+| --- | ---: | ---: |
+| Create an interpreter | 0.29–0.31 ms | 3.5–3.6 ms |
+| Host call round trip | 0.5–0.7 µs | 20.4–20.9 µs |
+| `Eval` round trip | 1.0–1.1 µs | 18.7–20.2 µs |
+| `fib(25)` | 16.2–16.5 ms | 16.7–17.0 ms |
+
+A worker round trip is two pipe messages and two process wake-ups; the
+Python package, on the same worker, measured 21–26 µs for an `eval` round
+trip on this machine. On macOS arm64 the engine library is 2,325,624 bytes
+and the worker 2,360,728; the packages, with this platform's file alone,
+are 1,154,461 and 1,168,651 bytes.
+
 ## Reproducing
 
 ### Compiler migration measurements
