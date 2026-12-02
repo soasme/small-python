@@ -3450,6 +3450,15 @@ static const char *const programs[] = {
     "print(eg.split(lambda e: T())[0] is not None, range(5).count(EqAll()))\n"
     "print(complex(C()), list(filter(lambda x: T(), [1])))\n"
     "with Ex(): raise KeyError\n",
+    /* A group's saved repr of a custom sequence, then its message's Python __repr__. */
+    "class M(str):\n"
+    "    def __repr__(self): return 'M!'\n"
+    "class Seq:\n"
+    "    def __init__(s, l): s.l = l\n"
+    "    def __len__(s): return len(s.l)\n"
+    "    def __getitem__(s, i): return s.l[i]\n"
+    "    def __repr__(s): return 'Seq'\n"
+    "print(repr(ExceptionGroup(M('g'), Seq([ValueError(1)]))))\n",
     /* Format fields whose item and attribute reads call Python. */
     "class FG:\n"
     "    def __getitem__(self, k):\n"

@@ -829,6 +829,8 @@ static int walk_push(SPYContext *, Machine *, SPYValue *);
 static int walk_reaches(SPYContext *, SPYValue *);
 static SPYValue *tuple_next(SPYContext *, Machine *, SPYValue **, int64_t *);
 static SPYValue *callk(SPYContext *, Machine *, SPYValue *, size_t, SPYValue **, Continuation, SPYValue *);
+static SPYValue *methodk(SPYContext *, Machine *, SPYValue *, size_t, SPYValue **, Continuation, SPYValue *);
+static SPYValue *method_env(SPYContext *, SPYValue *, size_t, SPYValue **, SPYValue **);
 static SPYValue *release_function(SPYContext *, SPYValue *);
 static int memory_released(SPYContext *, Machine *, SPYValue *, SPYValue *, Continuation, SPYValue **);
 static int abstract_reaches(SPYContext *, int, SPYValue *, SPYValue *);
@@ -3701,7 +3703,7 @@ static SPYValue *name_walk(SPYContext *c, Machine *m, SPYValue *env, SPYValue *e
                 if (key) state = k_state(c, 4, (SPYValue *[6]){spy_retain(env), spy_retain(e), spy_retain(key), int_value(c, annotation)}, k, ctx);
                 else spy_release(ctx);
                 if (!state) { spy_release(key); return NULL; }
-                return callk(c, m, function, 2, (SPYValue *[]){spy_retain(e->as.map.namespace), key}, name_resumed, state);
+                return methodk(c, m, function, 2, (SPYValue *[]){spy_retain(e->as.map.namespace), key}, name_resumed, state);
             }
             /* A dict's key that is not a str compares on m (map_findk, name_searched). */
             SPYValue *dict = compares ? missing : storage ? dictionary_value(c, namespace) : name_dict(e);
@@ -9654,17 +9656,19 @@ static Node *inline_statements(Parser *p) {
         return body && analyse_statements(p, body) ? NULL : body;
     }
     Node *head = NULL, **tail = &head;
+    int failed = 0;
     p->depth++;
     do {
         size_t start = p->unit->as.unit.serials; Node *n = line_statements(p, 1);
-        if (!n || nodes_finish(p, start) || analyse_statements(p, n)) { head = NULL; break; }
-        *tail = n;
-        while (*tail) tail = &(*tail)->next;
-        p->body.head = head;
-        if (body_statements(p, head, NULL)) { head = NULL; break; }
-    } while (p->line_open);
+        failed = !n || nodes_finish(p, start) || analyse_statements(p, n);
+        if (!failed) {
+            for (*tail = n; *tail; tail = &(*tail)->next) {}
+            p->body.head = head;
+            failed = body_statements(p, head, NULL);
+        }
+    } while (!failed && p->line_open);
     p->depth--;
-    return head;
+    return failed ? NULL : head;
 }
 static Node *suite_after(Parser *p, const char *what, size_t line) {
     int forced = !strcmp(what, "'else' statement") || !strcmp(what, "'try' statement") ||
@@ -11887,13 +11891,14 @@ static SPYValue *iterated(SPYContext *c, Machine *m, SPYValue *source, SPYValue 
 static SPYValue *special_callk(SPYContext *, Machine *, SPYValue *, SPYValue *, size_t, SPYValue **, SPYValue *, Continuation, SPYValue *);
 static int machine_function(SPYContext *, SPYValue *);
 static SPYValue *descriptor_getter(SPYContext *, SPYValue *);
-static SPYValue *member_function(SPYContext *, SPYValue *, SPYValue *);
+static SPYValue *held_function(SPYContext *, SPYValue *, SPYValue *);
+static SPYValue *held_self(SPYContext *, SPYValue *, SPYValue *, SPYValue **);
 static SPYValue *descriptor_readk(SPYContext *, Machine *, SPYValue *, SPYValue *, Continuation, SPYValue *);
 /* iter() of source on machine m, whose Python __iter__, or a descriptor
  * __iter__'s Python read (special_callk), is m's call (callk). */
 static SPYValue *iter_builtin(SPYContext *c, Machine *m, SPYValue *source) {
     SPYValue *described = special_dispatch(source) && !builtin_base(c, source, "__iter__", NULL) ? class_lookup(value_class(c, source), "__iter__") : NULL;
-    if (described && !machine_function(c, described) && (descriptor_getter(c, described) || member_function(c, described, source)))
+    if (described && !machine_function(c, described) && (descriptor_getter(c, described) || held_function(c, described, source)))
         return special_callk(c, m, described, source, 0, NULL, spy_retain(c->missing), iterated, spy_retain(source));
     SPYValue *method = NULL, *iterator = iterator_of(c, source, &method);
     if (!method) return iterator;
@@ -13388,10 +13393,11 @@ static NO_INLINE SPYValue *operand_error(SPYContext *c, const char *op, SPYValue
 }
 static SPYValue *buffer_export(SPYContext *, size_t, SPYValue *const *, SPYValue *, void *);
 /* Whether v is an instance whose class has a __buffer__ of its own, not
- * the one bytes and bytearray export their contents by. */
+ * the one bytes and bytearray export their contents by, which an instance
+ * of neither takes as any other method (its descriptor check failing). */
 static NO_INLINE int own_buffer(SPYValue *v) {
     SPYValue *function = v->type == SPY_INSTANCE ? class_lookup(v->as.map.parent, "__buffer__") : NULL;
-    return function && !(function->type == SPY_NATIVE && function->as.native.kwcall == buffer_export);
+    return function && !(function->type == SPY_NATIVE && function->as.native.kwcall == buffer_export && v->as.map.base);
 }
 /* The __release_buffer__ of instance v's class, borrowed, unless it is
  * the one bytearray exports its contents by, which a view another
@@ -13407,9 +13413,16 @@ static int concatenable(SPYValue *b) {
            (b->type == SPY_INSTANCE && class_lookup(b->as.map.parent, "__buffer__"));
 }
 /* a + b of type kind, bytes or bytearray, reading both by their buffers
- * (buffer_bytes), a's first. */
+ * (buffer_bytes), a's first; a failure to get either is "can't concat",
+ * whatever it raised (bytes_concat), unless a buffer is wanted first
+ * (buffer_held) or the context stopped. */
 static SPYValue *bytes_concat(SPYContext *c, SPYValue *kind, SPYValue *a, SPYValue *b) {
     SPYValue *left_copy, *right_copy = NULL, *left = buffer_bytes(c, a, &left_copy), *right = left ? buffer_bytes(c, b, &right_copy) : NULL, *v = NULL;
+    if (!right && !c->buffer_wanted && !c->stopped) {
+        spy_release(left_copy);
+        spy_clear_error(c);
+        return errorf(c, "TypeError", "can't concat %.*s to %.*s", shown(type_name(b), 100), type_name(b), shown(type_name(a), 100), type_name(a));
+    }
     Buffer out = {.ctx = c};
     if (right && !append(&out, left->as.string.data, left->as.string.len) && !append(&out, right->as.string.data, right->as.string.len))
         v = kind->type == SPY_BYTEARRAY ? bytearray_new(c, out.data, out.len) : spy_bytes(c, out.data, out.len);
@@ -16608,10 +16621,10 @@ static NO_INLINE SPYValue *attribute_step(SPYContext *c, SPYValue *v, const char
     int searched = UNLIKELY(v == c->searched);
     SPYValue *fallback = searched ? c->searched_hook : owner ? class_lookup(owner, "__getattr__") : NULL, *own = NULL, *descriptor;
     SPYValue *definition = owner && !searched ? class_lookup(owner, "__getattribute__") : NULL;
-    if (!owner || (fallback && !special_function(c, fallback))) return attribute(c, v, name);
+    if (!owner || (fallback && !special_function(c, fallback) && !held_function(c, fallback, v))) return attribute(c, v, name);
     if (definition && !default_hook(definition, B_OBJECT_GETATTRIBUTE, B_TYPE_GETATTRIBUTE)) {
         /* A descriptor's Python __get__ binds it first (fallback_described). */
-        if (!machine_function(c, definition) && !descriptor_getter(c, definition)) return attribute(c, v, name);
+        if (!special_function(c, definition) && !held_function(c, definition, v)) return attribute(c, v, name);
         c->fallback = spy_retain(definition);
         return NULL;
     }
@@ -23726,11 +23739,12 @@ static SPYValue *class_converted(SPYContext *c, Machine *m, SPYValue *cls, int c
     return array_init(c, m, self, argc, argv, self, k, ctx);
 }
 /* The descriptor whose Python getter gives class cls's __init__
- * (descriptor_getter), called whether as type.__call__, when a native
- * __new__ makes the instance (stepping_init); else NULL. Borrowed. */
+ * (descriptor_getter), or a staticmethod or classmethod of a machine
+ * function (held_function), called whether as type.__call__, when a
+ * native __new__ makes the instance (stepping_init); else NULL. Borrowed. */
 static SPYValue *described_init(SPYContext *c, SPYValue *cls, int called) {
     SPYValue *init = cls->as.map.native || !cls->as.map.mro ? NULL : class_lookup(cls, "__init__"), *meta = cls->as.map.meta;
-    return init && descriptor_getter(c, init) &&
+    return init && (descriptor_getter(c, init) || (init->type != SPY_MEMBER_DESCRIPTOR && held_function(c, init, cls))) &&
            (called || !meta || class_lookup(meta, "__call__") == name_local(c->types[SPY_CLASS], "__call__")) &&
            slot_new(c, cls) == native_slot_new(c, cls) ? init : NULL;
 }
@@ -27075,7 +27089,7 @@ static NO_INLINE SPYValue *builder_step(SPYContext *c, Machine *m, Frame *f) {
     }
     if (builtins && ((function = name_getitem(c, builtins)) || (function = name_missing(c, builtins, name)))) {
         SPYValue *key = spy_string(c, name.text, name.len);
-        return key ? callk(c, m, function, 2, (SPYValue *[]){spy_retain(builtins->as.map.namespace), key}, builder_found, NULL) : NULL;
+        return key ? methodk(c, m, function, 2, (SPYValue *[]){spy_retain(builtins->as.map.namespace), key}, builder_found, NULL) : NULL;
     }
     SPYValue *builder = builtins ? name_lookup(c, builtins, name) : NULL;
     return builder || c->error_type[0] ? builder : spy_error(c, "NameError", "__build_class__ not found");
@@ -28248,8 +28262,13 @@ static SPYValue *class_callback(SPYContext *c, SPYValue *cls, SPYValue *state, S
             for (size_t i = start + 1; i < mro->as.seq.len && !definition; i++)
                 definition = name_local(mro->as.seq.items[i], "__init_subclass__");
             SPYValue *keywords = items[3] == c->none ? NULL : items[3];
-            if (env && definition && definition->type == SPY_CLASSMETHOD && machine_function(c, function = definition->as.wrapper.function)) {
-                if (!(*env = function_env(c, function, 1, &cls, keywords, 0))) return NULL;
+            /* A held function (held_function), a classmethod's bound to cls itself. */
+            SPYValue *held = env && definition ? held_function(c, definition, cls) : NULL;
+            if (held) {
+                SPYValue *first = cls;
+                if (held->type == SPY_CLASSMETHOD) function = held->as.wrapper.function;
+                else first = held_self(c, held, cls, &function);
+                if (!(*env = function_env(c, function, first != NULL, &first, keywords, 0))) return NULL;
                 goto enter;
             }
             method = definition ? descriptor_get(c, definition, NULL, cls) : NULL;
@@ -28258,14 +28277,15 @@ static SPYValue *class_callback(SPYContext *c, SPYValue *cls, SPYValue *state, S
         } else {
             SPYValue *argv[] = {items[len - 1], cls, items[len - 2]};
             function = env && argv[0]->type == SPY_INSTANCE ? class_lookup(argv[0]->as.map.parent, "__set_name__") : NULL;
-            /* A staticmethod's function takes the owner and name alone. */
-            int unbound = function && function->type == SPY_STATICMETHOD;
-            if (unbound) function = function->as.wrapper.function;
+            /* A held function takes the owner and name after its own first argument, if any (held_self). */
+            SPYValue *held = function ? held_function(c, function, argv[0]) : NULL;
+            if (held) argv[0] = held_self(c, held, argv[0], &function);
+            int unbound = held && !argv[0];
             if (function && machine_function(c, function)) {
                 /* A binding error is the call's, which class_called notes. */
                 if ((*env = function_env(c, function, 3 - unbound, argv + unbound, NULL, 0))) goto enter;
             } else {
-                if (!(method = special_method(c, argv[0], "__set_name__")) && c->error_type[0]) return NULL;
+                if (!(method = special_method(c, items[len - 1], "__set_name__")) && c->error_type[0]) return NULL;
                 result = method ? call(c, method, 2, argv + 1) : NULL;
                 spy_release(method);
             }
@@ -28441,7 +28461,7 @@ static SPYValue *special_callk_keywords(SPYContext *, Machine *, SPYValue *, SPY
  * (special_callk_keywords); else NULL with no call. */
 static NO_INLINE SPYValue *call_described(SPYContext *c, Machine *m, SPYValue *v, size_t argc, SPYValue *const *argv, SPYValue *keywords) {
     SPYValue *function = class_lookup(v->as.map.parent, "__call__"), *args[8];
-    if (!function || argc > 8 || machine_function(c, function) || !(descriptor_getter(c, function) || member_function(c, function, v))) return NULL;
+    if (!function || argc > 8 || machine_function(c, function) || !(descriptor_getter(c, function) || held_function(c, function, v))) return NULL;
     for (size_t i = 0; i < argc; i++) args[i] = spy_retain(argv[i]);
     return special_callk_keywords(c, m, function, v, argc, args, keywords, NULL, unchanged, NULL);
 }
@@ -28625,7 +28645,7 @@ static SPYValue *build_go(SPYContext *c, Machine *m, SPYValue *state) {
             SPYValue *argv[] = {spy_retain(items[BUILD_NAMESPACE]), spy_string(c, "__orig_bases__", 14), items[BUILD_SOURCE]};
             items[BUILD_SOURCE] = spy_none(c);
             if (!argv[1]) { release_all(3, argv); spy_release(state); return NULL; }
-            return callk(c, m, setter, 3, argv, build_stored, state);
+            return methodk(c, m, setter, 3, argv, build_stored, state);
         }
         if (items[BUILD_SOURCE] != c->none && name_set(c, items[BUILD_ENV], "__orig_bases__", items[BUILD_SOURCE])) { spy_release(state); return NULL; }
         if (meta != c->types[SPY_CLASS] && !type_made(c, meta)) {
@@ -31546,7 +31566,7 @@ static SPYValue *iter_absence(SPYContext *, SPYValue *, const char *);
  * read or a __slots__ member holding a function, borrowed; else NULL. */
 static SPYValue *iter_described(SPYContext *c, SPYValue *v) {
     SPYValue *function = v->type == SPY_INSTANCE && !v->as.map.base ? class_lookup(v->as.map.parent, "__iter__") : NULL;
-    return function && !machine_function(c, function) && (descriptor_getter(c, function) || member_function(c, function, v)) ? function : NULL;
+    return function && !machine_function(c, function) && (descriptor_getter(c, function) || held_function(c, function, v)) ? function : NULL;
 }
 static SPYValue *adapter_iterated(SPYContext *, Machine *, SPYValue *, SPYValue *);
 /* The zip, map, enumerate or filter class that calling class cls makes:
@@ -31790,11 +31810,12 @@ static int filter_fetches(SPYContext *, SPYValue *);
 static int map_steps(SPYValue *);
 static NO_INLINE SPYValue *class_init(SPYContext *, SPYValue *, int *);
 static NO_INLINE SPYValue *new_method(SPYContext *, SPYValue *);
+static SPYValue *described_init(SPYContext *, SPYValue *, int);
 static int class_converts(SPYContext *c, SPYValue *cls) {
     int plain = 0, kind = c->entering_kind;
     SPYValue *init = class_init(c, cls, &plain);
     c->entering_kind = kind;
-    return init ? machine_function(c, init) : !c->error_type[0] && new_method(c, cls);
+    return init ? machine_function(c, init) : !c->error_type[0] && (new_method(c, cls) || described_init(c, cls, 1));
 }
 /* Whether filter's function is a call step of its own (filter_call): a
  * Python class, a callable instance, a bound Python method, a builtin that
@@ -33063,18 +33084,16 @@ static SPYValue *rich_function(SPYContext *c, SPYValue *x, SPYValue *y, int rich
     if (!instance_like(x)) return NULL;
     SPYValue *cls = value_class(c, x), *other = value_class(c, y);
     SPYValue *function = other != cls && subclass(other, cls) ? NULL : class_lookup(cls, rich_names[rich]);
-    return function && (machine_function(c, function) || member_function(c, function, x)) ? function : NULL;
+    return function && (machine_function(c, function) || held_function(c, function, x)) ? function : NULL;
 }
 /* The callee of rich comparison *function of left with right
  * (rich_function), in *function, and its arguments in args, retained,
  * their count: left and right; or for a function a __slots__ member
  * holds, right alone, after a held method's own self. */
 static size_t rich_args(SPYContext *c, SPYValue **function, SPYValue *left, SPYValue *right, SPYValue **args) {
-    SPYValue *held = (*function)->type == SPY_MEMBER_DESCRIPTOR ? member_function(c, *function, left) : NULL;
+    SPYValue *held = held_function(c, *function, left), *first = held ? held_self(c, held, left, function) : left;
     size_t n = 0;
-    if (!held) args[n++] = spy_retain(left);
-    else if (held->type == SPY_METHOD) { args[n++] = spy_retain(held->as.method.self); *function = held->as.method.function; }
-    else *function = held;
+    if (first) args[n++] = spy_retain(first);
     args[n++] = spy_retain(right);
     return n;
 }
@@ -34168,7 +34187,7 @@ static NO_INLINE SPYValue *numeric_named(SPYContext *c, int id, size_t argc, SPY
 static SPYValue *truth_special(SPYContext *, SPYValue *, int *);
 static int special_function(SPYContext *, SPYValue *);
 static SPYValue *conversion_env(SPYContext *, Machine *, SPYValue *, SPYValue *, SPYValue *, SPYValue *, SPYValue **);
-static SPYValue *member_function(SPYContext *, SPYValue *, SPYValue *);
+static SPYValue *held_function(SPYContext *, SPYValue *, SPYValue *);
 static NO_INLINE SPYValue *conversion_method(SPYContext *c, SPYValue *callee, size_t argc, SPYValue *const *argv, SPYValue **found) {
     SPYValue **name = &found[0], **spec = &found[1];
     /* object.__format__ of an empty spec is str() of its argument. */
@@ -34187,7 +34206,7 @@ static NO_INLINE SPYValue *conversion_method(SPYContext *c, SPYValue *callee, si
         (callee == c->types[SPY_MEMORYVIEW] || array || (callee == c->types[SPY_BYTES] && !class_lookup(argv[0]->as.map.parent, "__bytes__")))) {
         SPYValue *function = class_lookup(argv[0]->as.map.parent, "__buffer__");
         const char *made = callee == c->types[SPY_MEMORYVIEW] ? "__buffer__" : array ? "bytearray" : "bytes";
-        if (!function || !special_function(c, function) || !(*spec = spy_int(c, BUFFER_FLAGS))) return NULL;
+        if (!function || !(special_function(c, function) || held_function(c, function, argv[0])) || !(*spec = spy_int(c, BUFFER_FLAGS))) return NULL;
         if (!(*name = spy_string(c, made, strlen(made)))) { spy_release(*spec); return NULL; }
         c->entering_kind = CALL_CHECKED;
         return function;
@@ -34212,7 +34231,7 @@ static NO_INLINE SPYValue *conversion_method(SPYContext *c, SPYValue *callee, si
          * returns, named by the builtin. */
         const char *builtin = id == B_HEX ? "hex" : id == B_OCT ? "oct" : id == B_BIN ? "bin" : "chr";
         *spec = NULL;
-        if (!(function = index_special(c, argv[0])) || !(special_function(c, function) || member_function(c, function, argv[0])) ||
+        if (!(function = index_special(c, argv[0])) || !(special_function(c, function) || held_function(c, function, argv[0])) ||
             !(*name = spy_string(c, builtin, 3))) return NULL;
         c->entering_kind = CALL_CHECKED;
         return function;
@@ -34228,7 +34247,7 @@ static NO_INLINE SPYValue *conversion_method(SPYContext *c, SPYValue *callee, si
             goto converted;
         }
         function = class_lookup(cls, "__format__");
-        if (function && (special_function(c, function) || member_function(c, function, argv[0]))) {
+        if (function && (special_function(c, function) || held_function(c, function, argv[0]))) {
             if (!(*spec = text ? spy_retain(text) : spy_string(c, "", 0)) || !(*name = spy_string(c, "__format__", 10))) { spy_release(*spec); *spec = NULL; return NULL; }
             c->entering_kind = CALL_CHECKED;
             return function;
@@ -34272,7 +34291,7 @@ converted:
         function = class_lookup(cls, "__len__"), method = "reversed";
     /* ascii() escapes the __repr__'s text, named "ascii". */
     if (id == B_ASCII) method = "ascii";
-    if (!function || !(special_function(c, function) || member_function(c, function, argv[0])) || !(*name = spy_string(c, method, strlen(method))))
+    if (!function || !(special_function(c, function) || held_function(c, function, argv[0])) || !(*name = spy_string(c, method, strlen(method))))
         return NULL;
     /* round() passes ndigits but None; next() keeps its default. */
     *spec = argc == 2 && id == B_ROUND && argv[1]->type != SPY_NONE ? spy_retain(argv[1]) : NULL;
@@ -35302,7 +35321,7 @@ static SPYValue *index_argued(SPYContext *c, Machine *m, SPYValue *state, SPYVal
         if (!index && error_is(c, "TypeError") && (function = machine_exporter(c, items[0]))) {
             spy_clear_error(c);
             if ((ctx = spy_tuple(c, 2, (SPYValue *[]){items[0], c->booleans[array]})))
-                value = callk(c, m, function, 2, (SPYValue *[]){spy_retain(items[0]), spy_int(c, BUFFER_FLAGS)}, size_exported, ctx);
+                value = special_callk(c, m, function, items[0], 1, (SPYValue *[]){spy_int(c, BUFFER_FLAGS)}, NULL, size_exported, ctx);
         } else if (!index && error_is(c, "TypeError") && !buffer_exporter(items[0]) && (function = iter_function(c, items[0])) &&
                    function->type == SPY_FUNCTION) {
             spy_clear_error(c);
@@ -37021,7 +37040,7 @@ static SPYValue *with_next(SPYContext *c, Machine *m, SPYValue *state) {
     SPYValue *manager = state->as.seq.items[0];
     const char *name = state->as.seq.len == 1 ? "__exit__" : "__enter__";
     SPYValue *descriptor = class_lookup(value_class(c, manager), name);
-    if (!descriptor || !(descriptor_getter(c, descriptor) || member_function(c, descriptor, manager)))
+    if (!descriptor || !(descriptor_getter(c, descriptor) || held_function(c, descriptor, manager)))
         return with_read(c, m, state, special_method(c, manager, name));
     return descriptor_readk(c, m, descriptor, manager, with_read, state);
 }
@@ -37073,8 +37092,8 @@ static int with_truth(SPYContext *c, Machine *m, SPYValue *value) {
 static int with_reads(SPYContext *c, SPYValue *manager) {
     SPYValue *cls = manager->type == SPY_INSTANCE ? manager->as.map.parent : NULL, *exit = cls ? class_lookup(cls, "__exit__") : NULL;
     SPYValue *enter = cls ? class_lookup(cls, "__enter__") : NULL;
-    return (exit && (descriptor_getter(c, exit) || member_function(c, exit, manager))) ||
-           (enter && (descriptor_getter(c, enter) || member_function(c, enter, manager)));
+    return (exit && (descriptor_getter(c, exit) || held_function(c, exit, manager))) ||
+           (enter && (descriptor_getter(c, enter) || held_function(c, enter, manager)));
 }
 static NO_INLINE SPYValue *with_enter(SPYContext *c, Machine *m, Instruction *ins, SPYValue **env) {
     SPYValue *manager = machine_pop(m), *state;
@@ -37654,13 +37673,13 @@ static SPYValue *hash_entry(SPYContext *c, SPYValue *key) {
     SPYValue *function = hash_defined(c, key);
     if (!function) return NULL;
     if (function->type == SPY_METHOD) function = function->as.method.function;
-    if (machine_function(c, function) || member_function(c, function, key)) return function;
+    if (machine_function(c, function) || held_function(c, function, key)) return function;
     return (function->type == SPY_INSTANCE || function->type == SPY_PROPERTY) && descriptor_getter(c, function) ? function : NULL;
 }
 /* Whether hash_entry's function is read first (hash_read): a descriptor's
- * Python __get__, or a slot's value. */
+ * Python __get__, or a held function (held_function). */
 static int hash_described(SPYValue *function) {
-    return function->type == SPY_INSTANCE || function->type == SPY_PROPERTY || function->type == SPY_MEMBER_DESCRIPTOR;
+    return function->type != SPY_FUNCTION;
 }
 /* The TypeError's arguments when key's __hash__ descriptor's read raises
  * AttributeError, as slot_tp_hash's; NULL on an error. */
@@ -37927,20 +37946,15 @@ static int eq_reaches(SPYValue *key) {
 static int machine_lookup(SPYValue *map, SPYValue *key, int contains) {
     return hashes_key(map, contains) && (lookup_key(key) || eq_keyed(map));
 }
-/* Whether function, a dict subclass's __missing__, calls Python on the
- * machine: a function, or a staticmethod or classmethod of one. */
-static int machine_missing(SPYContext *c, SPYValue *function) {
-    if (function->type == SPY_STATICMETHOD || function->type == SPY_CLASSMETHOD) function = function->as.wrapper.function;
-    return machine_function(c, function);
+/* Whether function, the __missing__ of dict subclass instance x's class,
+ * calls Python on the machine: a function, or a held one (held_function). */
+static int machine_missing(SPYContext *c, SPYValue *function, SPYValue *x) {
+    return machine_function(c, function) || held_function(c, function, x);
 }
 /* The call of function, x's class's __missing__ (machine_missing), on
- * key, bound to x or to its class, or not: its function, owned, with
- * *env; else NULL. */
+ * key (method_env): its function, owned, with *env; else NULL. */
 static SPYValue *missing_env(SPYContext *c, SPYValue *function, SPYValue *x, SPYValue *key, SPYValue **env) {
-    SPYValue *args[] = {function->type == SPY_CLASSMETHOD ? x->as.map.parent : x, key};
-    int plain = function->type == SPY_STATICMETHOD;
-    if (plain || function->type == SPY_CLASSMETHOD) function = function->as.wrapper.function;
-    return (*env = function_env(c, function, 2 - plain, args + plain, NULL, 0)) ? spy_retain(function) : NULL;
+    return method_env(c, function, 2, (SPYValue *[]){spy_retain(x), spy_retain(key)}, env);
 }
 /* The map a subscript, or an in when contains, of object looks a key up
  * in: object, or the dict of a dict subclass's instance whose class's
@@ -37950,7 +37964,7 @@ static SPYValue *lookup_storage(SPYContext *c, SPYValue *object, int contains) {
     if (object->type != SPY_INSTANCE || !object->as.map.base) return object;
     SPYValue *base = builtin_base(c, object, contains ? "__contains__" : "__getitem__", NULL), *missing;
     return base && is_dict(base) && (contains || !(missing = class_lookup(object->as.map.parent, "__missing__")) ||
-                                     machine_missing(c, missing)) ? base : object;
+                                     machine_missing(c, missing, object)) ? base : object;
 }
 /* Before a subscript of x looks up in map, its storage (lookup_storage),
  * x and c->missing on m's stack when x's class has a __missing__ the
@@ -38093,7 +38107,7 @@ static NO_INLINE SPYValue *missing_found(SPYContext *c, SPYValue *callee, size_t
     SPYValue *function = callee->type == SPY_METHOD ? callee->as.method.function : callee, *missing;
     SPYValue *self = callee->type == SPY_METHOD ? callee->as.method.self : argc == 2 ? args[0] : NULL;
     if (!self || self->type != SPY_INSTANCE || !dict_getitem(function) || !(missing = class_lookup(self->as.map.parent, "__missing__")) ||
-        !machine_missing(c, missing)) return NULL;
+        !machine_missing(c, missing, self)) return NULL;
     SPYValue *map = storage(self);
     if (c->found_key == key && c->found_map == map) {
         if (c->found_index >= 0) return NULL;
@@ -39045,12 +39059,12 @@ static SPYValue *missing_read(SPYContext *c, Machine *m, SPYValue *state, SPYVal
  * __get__ reads (missing_read); else NULL. */
 static NO_INLINE SPYValue *based_item(SPYContext *c, Machine *m, Instruction *ins, SPYValue *x, SPYValue *y, SPYValue **env) {
     SPYValue *base = builtin_base(c, x, "__getitem__", NULL), *function = class_lookup(x->as.map.parent, base ? "__missing__" : "__getitem__");
-    if (ins && function && base && is_dict(base) && !machine_missing(c, function) && descriptor_getter(c, function) && native_absent(c, base, y)) {
+    if (ins && function && base && is_dict(base) && !machine_missing(c, function, x) && descriptor_getter(c, function) && native_absent(c, base, y)) {
         /* A __missing__ descriptor's Python __get__ reads it first (missing_read). */
         SPYValue *state = item_state(c, m, ins, x, y);
         return state ? item_queued(c, state, descriptor_readk(c, m, function, x, missing_read, state)) : NULL;
     }
-    if (!function || !(base ? machine_missing(c, function) : machine_function(c, function)) ||
+    if (!function || !(base ? machine_missing(c, function, x) : machine_function(c, function)) ||
         (base && (!is_dict(base) || !native_absent(c, base, y))) || operator_push(c, m, x, y, OPERATOR_FIRST)) return NULL;
     if ((function = missing_env(c, function, x, y, env))) return function;
     machine_cut(m, m->len - (size_t)3);
@@ -39256,7 +39270,7 @@ static SPYValue *truth_special(SPYContext *c, SPYValue *v, int *length) {
     SPYValue *function = truth_function(c, v, length), *cls = value_class(c, v);
     if (function || builtin_base(c, v, "__bool__", "__len__")) return function;
     if (!(function = class_lookup(cls, "__bool__")) && (function = class_lookup(cls, "__len__"))) *length = 1;
-    return function && (descriptor_getter(c, function) || member_function(c, function, v)) ? function : NULL;
+    return function && (descriptor_getter(c, function) || held_function(c, function, v)) ? function : NULL;
 }
 /* What a descriptor __bool__ of v whose read raises AttributeError gives
  * (special_env): c->missing when v's class has a __len__, the truth of
@@ -39310,23 +39324,63 @@ static SPYValue *conversion_env(SPYContext *c, Machine *m, SPYValue *function, S
     spy_release(absent); spy_release(spec);
     return entered;
 }
-/* The machine function, or method of one, that __slots__ member d holds
- * in self, which its special method's lookup reads and calls without self
- * (member_get); else NULL. */
-static SPYValue *member_function(SPYContext *c, SPYValue *d, SPYValue *self) {
+/* The machine function that a special method's lookup finds in d and
+ * calls without self, borrowed (held_self): a staticmethod's, a
+ * classmethod itself, a callable instance that is no descriptor, whose
+ * class's __call__ is one, or one, or a method of one, that __slots__
+ * member d holds in self (member_get); else NULL. */
+static SPYValue *held_function(SPYContext *c, SPYValue *d, SPYValue *self) {
+    if (d->type == SPY_STATICMETHOD || d->type == SPY_CLASSMETHOD)
+        return !machine_function(c, d->as.wrapper.function) ? NULL : d->type == SPY_STATICMETHOD ? d->as.wrapper.function : d;
+    if (d->type == SPY_INSTANCE) {
+        SPYValue *call = class_lookup(d->as.map.parent, "__call__");
+        return call && machine_function(c, call) && !class_lookup(d->as.map.parent, "__get__") ? d : NULL;
+    }
     if (d->type != SPY_MEMBER_DESCRIPTOR || !(d->as.member.flags & DESC_SLOT) || self->type != SPY_INSTANCE ||
         !subclass(self->as.map.parent, d->as.member.owner)) return NULL;
     SPYValue *held = hidden_field(self, d->as.member.name->as.string.data);
     return held && machine_function(c, held->type == SPY_METHOD ? held->as.method.function : held) ? held : NULL;
 }
+/* The callee of held_function's held, in *callee, and its first argument,
+ * borrowed: a method's own self, a classmethod's class of self, a callable
+ * instance itself before its __call__; else NULL. */
+static SPYValue *held_self(SPYContext *c, SPYValue *held, SPYValue *self, SPYValue **callee) {
+    if (held->type == SPY_METHOD) { *callee = held->as.method.function; return held->as.method.self; }
+    if (held->type == SPY_INSTANCE) { *callee = class_lookup(held->as.map.parent, "__call__"); return held; }
+    if (held->type == SPY_CLASSMETHOD) { *callee = held->as.wrapper.function; return value_class(c, self); }
+    *callee = held;
+    return NULL;
+}
+/* Special method function's callee for its object and argc arguments
+ * argv, owned, argv[0] the object: a held function's (held_self), its
+ * first argument in place of the object or none, *argc then one less. */
+static SPYValue *held_arguments(SPYContext *c, SPYValue *function, size_t *argc, SPYValue **argv) {
+    SPYValue *held = held_function(c, function, argv[0]), *callee = function;
+    SPYValue *first = held ? held_self(c, held, argv[0], &callee) : argv[0];
+    if (first == argv[0]) return callee;
+    if (first) spy_retain(first);
+    spy_release(argv[0]);
+    if (first) argv[0] = first;
+    else memmove(argv, argv + 1, --*argc * sizeof(*argv));
+    return callee;
+}
+/* callk, and function_env, of special method function with argv[0] its
+ * object (held_arguments); argv taken. */
+static SPYValue *methodk(SPYContext *c, Machine *m, SPYValue *function, size_t argc, SPYValue **argv, Continuation k, SPYValue *ctx) {
+    function = held_arguments(c, function, &argc, argv);
+    return callk(c, m, function, argc, argv, k, ctx);
+}
+static SPYValue *method_env(SPYContext *c, SPYValue *function, size_t argc, SPYValue **argv, SPYValue **env) {
+    function = held_arguments(c, function, &argc, argv);
+    return (*env = function_env(c, function, argc, argv, NULL, 1)) ? spy_retain(function) : NULL;
+}
 static SPYValue *special_env(SPYContext *c, Machine *m, SPYValue *function, SPYValue *self, SPYValue *other, SPYValue *absent, SPYValue **env) {
-    SPYValue *held = function->type == SPY_MEMBER_DESCRIPTOR ? member_function(c, function, self) : NULL;
+    SPYValue *held = held_function(c, function, self);
     if (held) {
-        /* A slot's function, called without self; a method with its own. */
-        int bound = held->type == SPY_METHOD;
-        SPYValue *callee = bound ? held->as.method.function : held, *args[2] = {NULL};
+        /* A held function, called without self (held_self). */
+        SPYValue *callee, *first = held_self(c, held, self, &callee), *args[2] = {NULL};
         size_t n = 0;
-        if (bound) args[n++] = spy_retain(held->as.method.self);
+        if (first) args[n++] = spy_retain(first);
         if (other) args[n++] = spy_retain(other);
         return (*env = function_env(c, callee, n, args, NULL, 1)) ? spy_retain(callee) : NULL;
     }
@@ -39387,14 +39441,15 @@ static SPYValue *special_read(SPYContext *c, Machine *m, SPYValue *state, SPYVal
  * takes, NULL for none. */
 static SPYValue *special_callk_keywords(SPYContext *c, Machine *m, SPYValue *function, SPYValue *self, size_t argc, SPYValue **argv,
                                         SPYValue *keywords, SPYValue *absent, Continuation k, SPYValue *ctx) {
-    SPYValue *held = function->type == SPY_MEMBER_DESCRIPTOR ? member_function(c, function, self) : NULL, *all[9];
+    SPYValue *held = held_function(c, function, self), *all[9];
     if (held) {
-        /* A slot's function, called without self; a method with its own (special_env). */
+        /* A held function, called without self (held_self). */
+        SPYValue *callee, *first = held_self(c, held, self, &callee);
         size_t n = 0;
         spy_release(absent);
-        if (held->type == SPY_METHOD) all[n++] = spy_retain(held->as.method.self);
+        if (first) all[n++] = spy_retain(first);
         if (argc) memcpy(all + n, argv, argc * sizeof(*argv));
-        return callk_keywords(c, m, held->type == SPY_METHOD ? held->as.method.function : held, n + argc, all, keywords, k, ctx);
+        return callk_keywords(c, m, callee, n + argc, all, keywords, k, ctx);
     }
     SPYValue *get = machine_function(c, function) ? NULL : descriptor_getter(c, function);
     if (!get) {
@@ -39591,7 +39646,7 @@ static NO_INLINE SPYValue *operator_call(SPYContext *c, Machine *m, Instruction 
          * descriptor's read first, absent on its AttributeError (contains_absent). */
         if ((function = item_function(c, y, "__contains__")) && (function = last_call(c, m, function, x, y, y, x, env))) return function;
         SPYValue *described = !function && y->type == SPY_INSTANCE && !contained_base(c, y) ? class_lookup(y->as.map.parent, "__contains__") : NULL;
-        if (described && !machine_function(c, described) && (descriptor_getter(c, described) || member_function(c, described, y)) &&
+        if (described && !machine_function(c, described) && (descriptor_getter(c, described) || held_function(c, described, y)) &&
             !operator_push(c, m, x, y, OPERATOR_LAST)) {
             if ((function = special_env(c, m, described, y, x, c->missing, env))) return function;
             machine_cut(m, m->len - (size_t)3);
@@ -39751,7 +39806,7 @@ static NO_INLINE SPYValue *operator_call(SPYContext *c, Machine *m, Instruction 
     }
 found:
     /* A builtin's operator (builtin_operator) goes with the phase. */
-    if (!function || (!machine_function(c, function) && !descriptor_getter(c, function) && !member_function(c, function, self)) ||
+    if (!function || (!machine_function(c, function) && !descriptor_getter(c, function) && !held_function(c, function, self)) ||
         operator_push(c, m, x, y, ins->line ? phase : phase | op << 2) || (negated && machine_push(c, m, spy_retain(c->negating)))) return NULL;
     int maybe = kind == OPERATE_BINARY || kind == OPERATE_COMPARE || (kind == OPERATE_INPLACE && function != class_lookup(value_class(c, x), o->inplace));
     if ((function = special_env(c, m, function, self, kind == OPERATE_UNARY ? NULL : other, maybe ? c->not_implemented : NULL, env))) return function;
@@ -40070,7 +40125,7 @@ static SPYValue *map_lookupk(SPYContext *c, Machine *m, SPYValue *map, SPYValue 
     SPYValue *function = hash_function(c, key), *held = function ? NULL : hash_defined(c, key);
     int walked = !function && hash_walked(key) && hash_entered(c, key);
     int64_t hash;
-    if (held && !member_function(c, held, key)) held = NULL;
+    if (held && !held_function(c, held, key)) held = NULL;
     if (function || walked || held) {
         SPYValue *state = k_state(c, 2, (SPYValue *[]){spy_retain(map), spy_retain(key), NULL, NULL}, k, ctx);
         SPYValue *args = state && walked ? tuple_of(c, 1, &key) : NULL;
@@ -40711,7 +40766,7 @@ static NO_INLINE SPYValue *iter_call(SPYContext *c, Machine *m, Instruction *ins
     SPYValue *function = builtin_base(c, v, name, NULL) ? NULL : class_lookup(value_class(c, v), name);
     if (!function) return NULL;
     if (!machine_function(c, function) && !generator_function(c, function)) {
-        if (!descriptor_getter(c, function) && !member_function(c, function, v)) return NULL;
+        if (!descriptor_getter(c, function) && !held_function(c, function, v)) return NULL;
         SPYValue *absent = iter_absence(c, v, name), *entered = absent ? special_env(c, m, function, v, NULL, absent, env) : NULL;
         spy_release(absent);
         return entered;
@@ -40742,8 +40797,9 @@ static NO_INLINE SPYValue *descriptor_getter(SPYContext *c, SPYValue *d) {
 /* The read of descriptor d, which descriptor_getter reads, on self, as m's
  * call (callk), then k with ctx and what it gave. */
 static SPYValue *descriptor_readk(SPYContext *c, Machine *m, SPYValue *d, SPYValue *self, Continuation k, SPYValue *ctx) {
-    /* A __slots__ member's value is read here (member_function). */
-    if (d->type == SPY_MEMBER_DESCRIPTOR) return k(c, m, ctx, spy_retain(member_function(c, d, self)));
+    /* A held function is read here (held_function), a classmethod's bound to self's class. */
+    SPYValue *held = held_function(c, d, self);
+    if (held) return k(c, m, ctx, held->type == SPY_CLASSMETHOD ? bind_method(c, value_class(c, self), held->as.wrapper.function) : spy_retain(held));
     SPYValue *get = descriptor_getter(c, d);
     if (d->type == SPY_PROPERTY) return callk(c, m, get, 1, (SPYValue *[]){spy_retain(self)}, k, ctx);
     return callk(c, m, get, 3, (SPYValue *[]){spy_retain(d), spy_retain(self), spy_retain(value_class(c, self))}, k, ctx);
@@ -40753,7 +40809,7 @@ static SPYValue *descriptor_readk(SPYContext *c, Machine *m, SPYValue *d, SPYVal
 static SPYValue *item_special(SPYContext *c, SPYValue *object, const char *name) {
     SPYValue *function = (object->type != SPY_INSTANCE && !metaclassed(object)) || builtin_base(c, object, name, NULL) ?
                          NULL : class_lookup(value_class(c, object), name);
-    return function && (machine_function(c, function) || descriptor_getter(c, function) || member_function(c, function, object)) ? function : NULL;
+    return function && (machine_function(c, function) || descriptor_getter(c, function) || held_function(c, function, object)) ? function : NULL;
 }
 /* The Python __index__ of instance v, borrowed; else NULL. An int's
  * subclass is its int (PyNumber_Index). */
@@ -40784,7 +40840,7 @@ static SPYValue *slice_part(SPYContext *c, SPYValue *s) {
 static NO_INLINE SPYValue *store_function(SPYContext *c, SPYValue *object, const char *name) {
     SPYValue *owner = object->type == SPY_INSTANCE ? object->as.map.parent : metaclassed(object) ? object->as.map.meta : NULL;
     SPYValue *function = !owner || builtin_base(c, object, name, NULL) ? NULL : class_lookup(owner, name);
-    return function && machine_function(c, function) ? function : NULL;
+    return function && (machine_function(c, function) || held_function(c, function, object)) ? function : NULL;
 }
 static SPYValue *setitem_function(SPYContext *c, SPYValue *object) { return store_function(c, object, "__setitem__"); }
 /* The comparison method rich of instance or class self (item_function) to
@@ -40806,7 +40862,7 @@ static SPYValue *rich_entry(SPYContext *c, SPYValue *self, int rich, int *negate
  * first (special_env). */
 static SPYValue *rich_special(SPYContext *c, SPYValue *self, int rich, int *negated) {
     SPYValue *function = rich_lookup(c, self, rich, negated);
-    return function && (machine_function(c, function) || descriptor_getter(c, function) || member_function(c, function, self)) ? function : NULL;
+    return function && (machine_function(c, function) || descriptor_getter(c, function) || held_function(c, function, self)) ? function : NULL;
 }
 /* Whether instance or class self's comparison method rich is object's,
  * which declines a comparison with another object: no class overrides it,
@@ -40930,7 +40986,7 @@ static NO_INLINE SPYValue *name_delete(SPYContext *c, Machine *m, Frame *f, Name
     SPYValue *function = namespace && namespace->type != SPY_DICT && owner->as.map.flags != 3 ? store_function(c, namespace, "__delitem__") : NULL;
     if (!function) return name_unbind(c, f, n) ? NULL : spy_none(c);
     SPYValue *name = spy_string(c, n->text, strlen(n->text));
-    return name ? callk(c, m, function, 2, (SPYValue *[]){spy_retain(namespace), spy_retain(name)}, name_deleted, name) : NULL;
+    return name ? methodk(c, m, function, 2, (SPYValue *[]){spy_retain(namespace), spy_retain(name)}, name_deleted, name) : NULL;
 }
 /* BC_NAME past its cache: namespace __getitem__ and key comparisons run
  * on the machine, including loads outside class and exec bodies. */
@@ -41050,7 +41106,7 @@ static NO_INLINE SPYValue *store_call(SPYContext *c, Machine *m, Frame *f, Instr
             release_all(2, args); return function;
         }
         relocate(c, ins->line);
-        if (function) return (*env = function_env(c, function, 2, args, NULL, 1)) ? spy_retain(function) : NULL;
+        if (function) return method_env(c, function, 2, args, env);
         delete_evaluated(c, args[0], args[1]);
         release_all(2, args);
         return NULL;
@@ -41118,17 +41174,18 @@ static NO_INLINE SPYValue *store_call(SPYContext *c, Machine *m, Frame *f, Instr
         return NULL;
     }
     relocate(c, ins->line);
-    return (*env = function_env(c, function, 3, args, NULL, 1)) ? spy_retain(function) : NULL;
+    return method_env(c, function, 3, args, env);
 }
 /* The Python __getitem__ of f's globals, borrowed, that a module-level
  * import r eligible for __lazy_modules__ reads it with, its arguments in
  * args, owned; or NULL, with an error if they could not be made. */
-static SPYValue *import_listing(SPYContext *c, Frame *f, const ImportRecord *r, SPYValue **args) {
+static SPYValue *import_listing(SPYContext *c, Frame *f, const ImportRecord *r, SPYValue **args, size_t *argc) {
     SPYValue *globals = module_env(c, f->env), *function;
     if (!r->compat || namespace_map(f->env) != namespace_map(globals) || !(function = name_getitem(c, globals))) return NULL;
     if (!(args[1] = spy_string(c, "__lazy_modules__", 16))) return NULL;
     args[0] = spy_retain(globals->as.map.namespace);
-    return function;
+    *argc = 2;
+    return held_arguments(c, function, argc, args);
 }
 /* What a call import_go left returned, result, for its stage in progress,
  * the tuple import_go reads: the step running again with it as its
@@ -41186,7 +41243,7 @@ static NO_INLINE SPYValue *import_stage(SPYContext *c, Machine *m, Frame *f, con
              * __lazy_modules__ or the mode names is lazy (lazy_import), the
              * list read by a Python __getitem__ of the globals first
              * (import_listing). */
-            if ((function = import_listing(c, f, r, args))) { argc = 2; stage = r->from ? IM_LISTED_FROM : IM_LISTED_ITEM; break; }
+            if ((function = import_listing(c, f, r, args, &argc))) { stage = r->from ? IM_LISTED_FROM : IM_LISTED_ITEM; break; }
             /* fall through */
         case IM_LISTED_FROM: case IM_LISTED_ITEM: case IM_LAZY_IN: case IM_LAZY_FILTER: case IM_LAZY_TRUTH: {
             int lazy = c->error_type[0] ? -1 : r->compat || r->lazy ?
@@ -41394,7 +41451,7 @@ static NO_INLINE SPYValue *import_stage(SPYContext *c, Machine *m, Frame *f, con
             spy_release(items[0]); spy_release(items[3]); spy_release(items[4]); spy_release(items[5]);
             if (!state) { spy_release(text); goto failed; }
             spy_release(module); spy_release(all); spy_release(key);
-            return callk(c, m, setitem_function(c, mapping), 3, (SPYValue *[]){spy_retain(mapping), text, value}, import_resumed, state);
+            return methodk(c, m, setitem_function(c, mapping), 3, (SPYValue *[]){spy_retain(mapping), text, value}, import_resumed, state);
         }
         if (name_set(c, f->env, name, value)) goto failed;
         continue;
@@ -42197,7 +42254,7 @@ static SPYValue *class_names_stored(SPYContext *c, Machine *m, SPYValue *state, 
     spy_release(items[1]); items[1] = int_value(c, getter ? -(int64_t)at : (int64_t)at + 2);
     SPYValue *argv[] = {spy_retain(namespace), getter ? spy_string(c, looked, strlen(looked)) : spy_retain(items[at]), spy_retain(items[at + 1])};
     if (getter) spy_release(argv[2]);
-    return callk(c, m, getter ? getter : setter, 3 - (getter != NULL), argv, class_names_stored, state);
+    return methodk(c, m, getter ? getter : setter, 3 - (getter != NULL), argv, class_names_stored, state);
 }
 /* A class body in frame f, on m, binds names (class_names_before or
  * after) through the Python __setitem__ of its namespace, which
@@ -42217,7 +42274,7 @@ static SPYValue *class_names_call(SPYContext *c, Machine *m, Frame *f, SPYValue 
     if (!getter) return c->error_type[0] ? spy_release(state), NULL : class_names_stored(c, m, state, name_get(c, f->env, "__name__"));
     SPYValue *argv[] = {spy_retain(state->as.seq.items[0]), spy_string(c, "__name__", 8)};
     if (!argv[1]) { spy_release(argv[0]); spy_release(state); return NULL; }
-    return callk(c, m, getter, 2, argv, class_names_stored, state);
+    return methodk(c, m, getter, 2, argv, class_names_stored, state);
 }
 /* What the store of __orig_bases__ (orig_setter) returned: its class
  * step runs again, the bases stored. */
@@ -42260,7 +42317,7 @@ static NO_INLINE SPYValue *class_part(SPYContext *c, Machine *m, Frame *f, Instr
             SPYValue *argv[] = {spy_retain(items[2]), spy_string(c, "__orig_bases__", 14), items[4]};
             items[4] = spy_none(c);
             if (!argv[1]) { release_all(3, argv); return NULL; }
-            return callk(c, m, setter, 3, argv, orig_stored, NULL);
+            return methodk(c, m, setter, 3, argv, orig_stored, NULL);
         }
         if (v->as.seq.len == 1) body = spy_retain(items[0]);
         else {
@@ -43626,7 +43683,8 @@ static NO_INLINE int map_convert(SPYContext *c, Machine *m, SPYValue *v, SPYValu
     }
     if (!c->error_type[0] && items->as.seq.len <= COMPARE_ARGS && !c->settings[SET_TRACE] && !c->settings[SET_PROFILE] &&
         (map_steps(callee) || is_builtin(callee, B_NEXT) || callee->type == SPY_STATICMETHOD || callee == c->types[SPY_PROPERTY] ||
-         (callee->type == SPY_CLASS && (described_new(c, callee, 0) || built_call(c, callee, 0, items->as.seq.len, items->as.seq.items))) ||
+         (callee->type == SPY_CLASS && (described_new(c, callee, 0) || described_init(c, callee, 1) ||
+                                        built_call(c, callee, 0, items->as.seq.len, items->as.seq.items))) ||
          index_arguments(c, callee, -1, items->as.seq.len, items->as.seq.items) ||
          (items->as.seq.len == 2 && is_builtin(callee, B_ROUND) && is_number(items->as.seq.items[0]) && index_function(c, items->as.seq.items[1])) ||
          (items->as.seq.len && self_slot(c, callee, items->as.seq.items[0])) || slot_steps(callee, items->as.seq.len, items->as.seq.items) ||
@@ -49128,19 +49186,26 @@ static SPYValue *str_translate(SPYContext *c, size_t argc, SPYValue *const *argv
     mem_free(text.items); mem_free(out.items);
     return result;
 }
+static SPYValue *translate_bytes(SPYContext *c, int type, SPYValue *v, SPYValue **owned) {
+    SPYValue *bytes = type == SPY_BYTES ? builtin_value(c, v, SPY_BYTES) : NULL;
+    if (!bytes) return buffer_bytes(c, v, owned);
+    *owned = NULL;
+    return bytes;
+}
 static SPYValue *bytes_translate(SPYContext *c, size_t argc, SPYValue *const *argv, SPYValue *keywords, void *data) {
     static const char *const names[] = {"table", "delete"};
     int type = (int)(intptr_t)data;
     SPYValue *self = method_self(c, argc, argv, type, "translate"), *args[2];
     if (!self || parse_arguments(c, "translate", argc - 1, argv + 1, keywords, names, 2, 1, 1, args)) return NULL;
-    /* The table's buffer and length, then the deleted bytes' buffer. */
+    /* The table's buffer and length, then the deleted bytes' buffer; for
+     * bytes, a bytes subclass's own bytes. */
     SPYValue *table_copy = NULL, *drop_copy = NULL, *table = NULL, *drop = NULL, *result = NULL;
-    if (args[0]->type != SPY_NONE && !(table = buffer_bytes(c, args[0], &table_copy))) {
+    if (args[0]->type != SPY_NONE && !(table = translate_bytes(c, type, args[0], &table_copy))) {
         if (!c->error_type[0]) errorf(c, "TypeError", "a bytes-like object is required, not '%s'", type_name(args[0]));
         return NULL;
     }
     if (table && table->as.string.len != 256) { spy_release(table_copy); return spy_error(c, "ValueError", "translation table must be 256 characters long"); }
-    if (args[1] && !(drop = buffer_bytes(c, args[1], &drop_copy))) {
+    if (args[1] && !(drop = translate_bytes(c, type, args[1], &drop_copy))) {
         if (!c->error_type[0]) errorf(c, "TypeError", "a bytes-like object is required, not '%s'", type_name(args[1]));
         spy_release(table_copy); return NULL;
     }
@@ -49374,10 +49439,10 @@ static SPYValue *int_from_bytes(SPYContext *c, size_t argc, SPYValue *const *arg
     Machine *m = step_machine(c);
     /* A buffer comes before __bytes__; a Python __buffer__ is m's call (from_bytes_exported). */
     SPYValue *exporter = m && own_buffer(args[0]) ? class_lookup(args[0]->as.map.parent, "__buffer__") : NULL;
-    if (exporter && machine_function(c, exporter)) {
+    if (exporter && (machine_function(c, exporter) || held_function(c, exporter, args[0]))) {
         SPYValue *bits = spy_int(c, little | is_signed << 1), *ctx = bits ? tuple_of(c, 3, (SPYValue *[]){argv[0], args[0], bits}) : NULL;
         spy_release(bits);
-        return ctx ? callk(c, m, exporter, 2, (SPYValue *[]){spy_retain(args[0]), spy_int(c, BUFFER_FLAGS)}, from_bytes_exported, ctx) : NULL;
+        return ctx ? special_callk(c, m, exporter, args[0], 1, (SPYValue *[]){spy_int(c, BUFFER_FLAGS)}, NULL, from_bytes_exported, ctx) : NULL;
     }
     SPYValue *owned, *source = buffer_bytes(c, args[0], &owned);
     if (!source && c->error_type[0]) return NULL;
@@ -50616,10 +50681,11 @@ static SPYValue *memory_bytes_order(SPYContext *c, SPYValue *m, int fortran) {
 }
 static SPYValue *memory_bytes(SPYContext *c, SPYValue *m) { return memory_bytes_order(c, m, 0); }
 static SPYValue *memory_from(SPYContext *, SPYValue *);
-/* machine_exporter of an instance. */
+/* machine_exporter of an instance: a machine function, or a held one
+ * (held_function), which its callers call by special_callk. */
 static NO_INLINE SPYValue *instance_exporter(SPYContext *c, SPYValue *v) {
     SPYValue *function = class_lookup(v->as.map.parent, "__buffer__");
-    return function && machine_function(c, function) ? function : NULL;
+    return function && (machine_function(c, function) || held_function(c, function, v)) ? function : NULL;
 }
 static void error_unbox(SPYContext *, SPYValue *);
 enum { BUFFERED_CALL, BUFFERED_STEP, BUFFERED_CHOICE, BUFFERED_STORE };
@@ -50942,7 +51008,9 @@ static SPYValue *buffered_go(SPYContext *c, Machine *m, SPYValue *op, SPYValue *
     if (!state) { release_all(2, (SPYValue *[]){flags, wanted}); return views_release(c, m, op, views, 0, NULL, stepped); }
     /* What the native had exported when it asked stays so while __buffer__ runs. */
     buffer_hold(op, mask, 1);
-    return callk(c, m, function, 2, (SPYValue *[]){wanted, flags}, buffer_acquired, state);
+    SPYValue *called = special_callk(c, m, function, wanted, 1, (SPYValue *[]){flags}, NULL, buffer_acquired, state);
+    spy_release(wanted);
+    return called;
 }
 /* Start buffered operation op, which it takes, on m. */
 static SPYValue *buffered_start(SPYContext *c, Machine *m, SPYValue *op) {
@@ -52463,7 +52531,7 @@ static SPYValue *source_exported(SPYContext *c, Machine *m, SPYValue *ctx, SPYVa
  * compile(), eval() or exec(), ctx as source_copied's, which it takes
  * (source_exported). */
 static SPYValue *source_exportk(SPYContext *c, Machine *m, SPYValue *source, SPYValue *ctx) {
-    return callk(c, m, machine_exporter(c, source), 2, (SPYValue *[]){spy_retain(source), spy_int(c, BUFFER_FLAGS)}, source_exported, ctx);
+    return special_callk(c, m, machine_exporter(c, source), source, 1, (SPYValue *[]){spy_int(c, BUFFER_FLAGS)}, NULL, source_exported, ctx);
 }
 /* divmod(a, b) once their special methods declined it: of the numbers
  * or of the builtin values of instances of number subclasses. */
@@ -53473,7 +53541,7 @@ static SPYValue *repr_method(SPYContext *c, SPYValue *item, int *bound) {
 static SPYValue *descriptor_getter(SPYContext *, SPYValue *);
 static SPYValue *repr_descriptor(SPYContext *c, SPYValue *item) {
     SPYValue *d = !instance_like(item) || builtin_base(c, item, "__repr__", NULL) ? NULL : class_lookup(value_class(c, item), "__repr__");
-    return d && (((d->type == SPY_INSTANCE || d->type == SPY_PROPERTY) && descriptor_getter(c, d)) || member_function(c, d, item)) ? d : NULL;
+    return d && (((d->type == SPY_INSTANCE || d->type == SPY_PROPERTY) && descriptor_getter(c, d)) || held_function(c, d, item)) ? d : NULL;
 }
 /* The container whose items show in the repr of instance v of a list's,
  * tuple's, dict's, set's, frozenset's or frozendict's subclass not
@@ -55338,7 +55406,7 @@ static NO_INLINE SPYValue *native_entered_rest(SPYContext *c, Machine *m, SPYVal
         int type = callee->as.native.owner == c->types[SPY_DICT] ? SPY_DICT : callee->as.native.owner == c->types[SPY_FROZENDICT] ? SPY_FROZENDICT : -1;
         SPYValue *base = self->type == SPY_INSTANCE && argc == 1 && type >= 0 &&
                          !strcmp(callee->as.native.name->as.string.data, "__getitem__") ? builtin_value(c, self, type) : NULL;
-        if (!base || !(function = class_lookup(self->as.map.parent, "__missing__")) || !machine_missing(c, function) ||
+        if (!base || !(function = class_lookup(self->as.map.parent, "__missing__")) || !machine_missing(c, function, self) ||
             !native_absent(c, base, argv[0])) return NULL;
         return missing_env(c, function, self, argv[0], env);
     }
