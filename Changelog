@@ -1,4 +1,4 @@
-Unreleased (0.10.0):
+2026-12-03 0.10.0:
 
 - incompatible changes:
   - spy and spyc are now at bin/spy and bin/spyc
