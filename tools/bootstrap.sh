@@ -6,19 +6,19 @@
 #
 #   tools/bootstrap.sh [DIR]
 set -eu
-VERSION=0.9.0
+VERSION=0.10.0
 DIR=${1:-.obj/bootstrap}
 case "$(uname -s)-$(uname -m)" in
     Linux-x86_64) platform=linux-x86_64 archive=tar.gz
-        sum=bfcef981d7dff9bdae8d3c84dcec78c9b0a0c032798e08e6d6efa702e090e647 ;;
+        sum=0a3f16c9ff45b4be85ab6045977f190147b5adc2c2a46df55205580a20409483 ;;
     Linux-aarch64 | Linux-arm64) platform=linux-arm64 archive=tar.gz
-        sum=e555b9b05c177a34c9335a0919d278387399d051853863ab0670fd6a02501153 ;;
+        sum=2cd7735cb414e35c739a955353b143fdc30898237516806a7770287982270090 ;;
     Darwin-arm64) platform=macos-arm64 archive=tar.gz
-        sum=debac6f4ac3afce9190eb4cb12564d06b78c3b11f593ede20c32de7d89300fc2 ;;
+        sum=3a94dc237e7ab41d6c099073f1ed26669f19f45d7e036da940c43b9089d87952 ;;
     Darwin-x86_64) platform=macos-x86_64 archive=tar.gz
-        sum=2fdbdf8d89be69944663623b13e46ed5be7653ebde49e49e1c84d1597f3d4538 ;;
+        sum=711f19f440b34745ac681dba9c4b71846274b2bfd65f89abfe6cd401e884f52b ;;
     MINGW*-x86_64 | MSYS*-x86_64 | CYGWIN*-x86_64) platform=windows-x86_64 archive=zip
-        sum=6a18af91a926054ae4b98dcddac5f964d438116b9adc000233398916089f887b ;;
+        sum=0b43a42af655d5820436050fdbd96c33202f591de39fa90ea3807d729274592f ;;
     *) echo "bootstrap: spyc $VERSION has no release for $(uname -sm); build spyc with SPYC_BOOTSTRAP=path/to/spyc" >&2
        exit 1 ;;
 esac
