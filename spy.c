@@ -2691,10 +2691,9 @@ static int iterator_class_id(SPYValue *v) {
         case SPY_DICT_VALUES: return IT_DICT_VALUE;
         case SPY_DICT_ITEMS: return IT_DICT_ITEM;
         case SPY_SET: case SPY_FROZENSET: return IT_SET;
-        default: return IT_ITERATOR;
         }
-    default: return IT_ITERATOR;
     }
+    return IT_ITERATOR;
 }
 enum { NATIVE_FUNCTION, NATIVE_METHOD_DESCRIPTOR, NATIVE_WRAPPER_DESCRIPTOR, NATIVE_METHOD_WRAPPER, NATIVE_BOUND };
 static SPYValue *bind_method(SPYContext *, SPYValue *, SPYValue *);
@@ -22544,15 +22543,6 @@ static int class_prepare(SPYContext *c, SPYValue *parent, SPYValue *name, SPYVal
                          ClassState *s, SPYValue **prepare, SPYValue **env, SPYValue **read) {
     *s = (ClassState){0};
     if (!(s->keywords = value_new(c, SPY_DICT))) goto failed;
-    if (!original) {
-        SPYValue *result = spy_list(c);
-        size_t at = 0;
-        int changed = 0, resolved = !result || !(original = value_new(c, SPY_TUPLE)) || extend_display(c, original, bases) ? -1 :
-                                    update_bases(c, bases, original, result, &at, &changed, NULL, NULL, NULL);
-        spy_release(result);
-        if (resolved < 0) goto failed;
-        if (!resolved) { spy_release(original); original = spy_none(c); }
-    }
     if (original != c->none) { s->original = original; original = NULL; }
     SPYValue *meta = NULL;
     for (size_t i = 0; i < arguments->as.map.len; i++) {
@@ -22618,15 +22608,10 @@ static int type_made(SPYContext *c, SPYValue *meta) {
 static SPYValue *class_create(SPYContext *c, SPYValue *name, ClassState *s, SPYValue *classcell, Machine *m) {
     SPYValue *cls = NULL, *state = NULL;
     if (s->original && name_set(c, s->env, "__orig_bases__", s->original)) goto done;
-    if (s->meta == c->types[SPY_CLASS] || (m && type_made(c, s->meta))) {
-        cls = create_class(c, s->meta, name, s->tuple, s->namespace, s->keywords, m ? &state : NULL, 0);
-        if (state) {
-            spy_release(state->as.seq.items[0]); spy_release(state->as.seq.items[1]);
-            state->as.seq.items[0] = spy_retain(name); state->as.seq.items[1] = spy_retain(s->env);
-        }
-    } else {
-        SPYValue *args[] = {name, s->tuple, s->namespace};
-        cls = call_keywords(c, s->meta, 3, args, s->keywords);
+    cls = create_class(c, s->meta, name, s->tuple, s->namespace, s->keywords, &state, 0);
+    if (state) {
+        spy_release(state->as.seq.items[0]); spy_release(state->as.seq.items[1]);
+        state->as.seq.items[0] = spy_retain(name); state->as.seq.items[1] = spy_retain(s->env);
     }
     if (cls && state) {
         int failed = machine_push(c, m, state);
