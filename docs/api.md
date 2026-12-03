@@ -30,7 +30,7 @@ another. Exceptions to these rules are stated where they occur.
 ## Versions
 
 ```c
-#define SPY_VERSION "0.10.1"
+#define SPY_VERSION "0.10.2"
 const char *spy_version(void);
 ```
 
