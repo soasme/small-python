@@ -412,7 +412,7 @@ struct SPYContext {
     SPYValue *searched, *searched_class, *searched_hook;
     SPYValue *splitting;
     int interactive_input;
-    SPYValue *pattern_calls[2];
+    SPYValue *pattern_len;
     Node *node_open;
     SPYValue *next_call;
     SPYValue *ascii_field;
@@ -18592,14 +18592,17 @@ static int scope_within(Scope *inner, Scope *outer) {
     return 0;
 }
 typedef struct { SPYContext *c; Scope *self; SPYValue *names; int cells; } ClosureNames;
-static int closure_name(ClosureNames *w, Scope *scope, const char *name) {
-    Scope *binding = free_binding(scope, name);
-    if (!binding || (w->cells ? binding != w->self || scope == w->self : binding == w->self || !(scope == w->self || scope_within(w->self, binding))))
-        return 0;
+static int code_name_add(ClosureNames *w, const char *name) {
     for (size_t i = 0; i < w->names->as.seq.len; i++) if (!strcmp(w->names->as.seq.items[i]->as.string.data, name)) return 0;
     SPYValue *text = spy_string(w->c, name, strlen(name));
     int status = !text || sequence_append(w->c, w->names, text);
     spy_release(text); return status ? -1 : 0;
+}
+static int closure_name(ClosureNames *w, Scope *scope, const char *name) {
+    Scope *binding = free_binding(scope, name);
+    if (!binding || (w->cells ? binding != w->self || scope == w->self : binding == w->self || !(scope == w->self || scope_within(w->self, binding))))
+        return 0;
+    return code_name_add(w, name);
 }
 static int closure_scope(ClosureNames *w, Scope *scope) {
     for (size_t i = 0; i < scope->len; i++) {
@@ -18613,12 +18616,6 @@ static int closure_scopes(ClosureNames *w, Scope *scope) {
     if (closure_scope(w, scope)) return -1;
     for (Scope *child = scope->children; child; child = child->sibling) if (closure_scopes(w, child)) return -1;
     return 0;
-}
-static int code_name_add(ClosureNames *w, const char *name) {
-    for (size_t i = 0; i < w->names->as.seq.len; i++) if (!strcmp(w->names->as.seq.items[i]->as.string.data, name)) return 0;
-    SPYValue *text = spy_string(w->c, name, strlen(name));
-    int status = !text || sequence_append(w->c, w->names, text);
-    spy_release(text); return status ? -1 : 0;
 }
 static int code_name_use(ClosureNames *w, Scope *scope, const char *name) {
     Symbol *symbol = NULL;
@@ -25204,6 +25201,16 @@ static SPYValue *percent_next(SPYContext *c, PercentArgs *p, int allowone) {
     }
     return errorf(c, "TypeError", "not enough arguments for format string (got %td)", p->arglen < 0 ? 1 : p->arglen);
 }
+static int percent_star(SPYContext *c, PercentArgs *p, SPYValue *key, size_t at, int64_t low, int64_t high, const char *what, int64_t *value) {
+    if (p->arglen < -1) { errorf(c, "ValueError", "* cannot be used with a parenthesised mapping key at position %zu", at); return 1; }
+    SPYValue *v = percent_next(c, p, 0);
+    if (!v) return 1;
+    if (!is_int(v)) { percent_type(c, p, key, "* requires int", 0, v); return 1; }
+    if (v->as.integer_data.big || spy_as_int(c, v, value) || *value > high || *value < low) {
+        spy_clear_error(c); percent_fail(c, "OverflowError", p, key, "too big for %s", what); return 1;
+    }
+    return 0;
+}
 static int percent_has(SPYContext *c, SPYValue *v, const char *name) {
     SPYValue *method = special_dispatch(v) ? special_method(c, v, name) : NULL;
     spy_release(method);
@@ -25467,14 +25474,8 @@ static SPYValue *percent_build(SPYContext *c, Machine *m, SPYValue *format, SPYV
         }
         int failed = 0;
         if (!end && ch == '*') {
-            if (p.arglen < -1) { errorf(c, "ValueError", "* cannot be used with a parenthesised mapping key at position %zu", fmtstart); failed = 1; }
-            SPYValue *v = failed ? NULL : percent_next(c, &p, 0);
             int64_t value = 0;
-            if (!v) failed = 1;
-            else if (!is_int(v)) { percent_type(c, &p, key, "* requires int", 0, v); failed = 1; }
-            else if (v->as.integer_data.big || spy_as_int(c, v, &value) || value > PTRDIFF_MAX || value < -PTRDIFF_MAX) {
-                spy_clear_error(c); percent_fail(c, "OverflowError", &p, key, "too big for width"); failed = 1;
-            }
+            failed = percent_star(c, &p, key, fmtstart, -PTRDIFF_MAX, PTRDIFF_MAX, "width", &value);
             if (!failed) {
                 if (value < 0) { flags |= PF_LJUST; value = -value; }
                 width = (ptrdiff_t)value;
@@ -25493,14 +25494,8 @@ static SPYValue *percent_build(SPYContext *c, Machine *m, SPYValue *format, SPYV
             prec = 0;
             PERCENT_READ();
             if (!end && ch == '*') {
-                if (p.arglen < -1) { errorf(c, "ValueError", "* cannot be used with a parenthesised mapping key at position %zu", fmtstart); failed = 1; }
-                SPYValue *v = failed ? NULL : percent_next(c, &p, 0);
                 int64_t value = 0;
-                if (!v) failed = 1;
-                else if (!is_int(v)) { percent_type(c, &p, key, "* requires int", 0, v); failed = 1; }
-                else if (v->as.integer_data.big || spy_as_int(c, v, &value) || value > INT_MAX || value < INT_MIN) {
-                    spy_clear_error(c); percent_fail(c, "OverflowError", &p, key, "too big for precision"); failed = 1;
-                }
+                failed = percent_star(c, &p, key, fmtstart, INT_MIN, INT_MAX, "precision", &value);
                 if (!failed) { prec = value < 0 ? 0 : (int)value; PERCENT_READ(); }
             } else if (!end && ch >= '0' && ch <= '9') {
                 prec = (int)(ch - '0');
@@ -25785,7 +25780,7 @@ static NO_INLINE SPYValue *pattern_step(SPYContext *c, Machine *m, Frame *f, Ins
         }
         SPYValue *args = tuple_of(c, 1, &v), *want = args && (ins->arg & 31) == P_LENGTH ? spy_int(c, (int64_t)ins->target << 1 | ins->other) : NULL;
         if (!args || ((ins->arg & 31) == P_LENGTH && !want)) { spy_release(args); return NULL; }
-        return step_callk(c, m, spy_retain(c->pattern_calls[0]), args, want ? pattern_measured : unchanged, want);
+        return step_callk(c, m, spy_retain(c->pattern_len), args, want ? pattern_measured : unchanged, want);
     }
     case P_IS: {
         SPYValue *same = spy_bool(c, top[-1] == v);
@@ -33432,6 +33427,12 @@ static NO_INLINE Machine *contains_absent(SPYContext *c, Machine *m, Instruction
     spy_release(x); spy_release(y);
     return m;
 }
+static Call *special_enter(SPYContext *c, Machine *m, SPYValue *function, SPYValue *self, SPYValue *other, SPYValue *absent) {
+    SPYValue *env = NULL, *entered = special_env(c, m, function, self, other, absent, &env);
+    Call *call = entered ? call_enter(c, entered, env, m) : NULL;
+    if (call) call->m.outermost = CALL_OPERATOR;
+    return call;
+}
 static NO_INLINE Machine *operator_returned(SPYContext *c, Machine *m, Instruction *ins, SPYValue *result, size_t pc) {
     m->pc = pc;
     if (m->stack[m->len - 1] == c->booleans[0] || m->stack[m->len - 1] == c->booleans[1]) {
@@ -33480,11 +33481,9 @@ static NO_INLINE Machine *operator_returned(SPYContext *c, Machine *m, Instructi
         SPYValue *function = key && y->type == SPY_SLICE ? index_special(c, slice_part(c, key)) : NULL, *next = function ? slice_part(c, key) : NULL;
         size_t depth = m->len;
         if (function && !operator_push(c, m, x, key, OPERATOR_INDEX)) {
-            SPYValue *env = NULL, *entered = special_env(c, m, function, next, NULL, NULL, &env);
-            Call *call = entered ? call_enter(c, entered, env, m) : NULL;
+            Call *call = special_enter(c, m, function, next, NULL, NULL);
             if (call) {
                 spy_release(key); spy_release(x); spy_release(y);
-                call->m.outermost = CALL_OPERATOR;
                 return &call->m;
             }
             machine_cut(m, depth);
@@ -33532,12 +33531,9 @@ static NO_INLINE Machine *operator_returned(SPYContext *c, Machine *m, Instructi
         } else if (kind == OPERATE_BINARY && op == '*' && !augmenting && x->type == SPY_INSTANCE && !repeat_kept(c, x) && repeat_kept(c, y) &&
                    index_special(c, x) && !(phase == OPERATOR_FIRST && item_function(c, y, "__rmul__"))) {
             size_t depth = m->len;
-            int pushed = !operator_push(c, m, y, x, OPERATOR_INDEX);
-            SPYValue *env = NULL, *entered = pushed ? special_env(c, m, index_special(c, x), x, NULL, NULL, &env) : NULL;
-            Call *call = entered ? call_enter(c, entered, env, m) : NULL;
+            Call *call = operator_push(c, m, y, x, OPERATOR_INDEX) ? NULL : special_enter(c, m, index_special(c, x), x, NULL, NULL);
             if (call) {
                 spy_release(x); spy_release(y);
-                call->m.outermost = CALL_OPERATOR;
                 return &call->m;
             }
             machine_cut(m, depth);
@@ -33546,12 +33542,9 @@ static NO_INLINE Machine *operator_returned(SPYContext *c, Machine *m, Instructi
                     (phase == OPERATOR_FIRST && op == T_MULEQ && x->type == SPY_INSTANCE && repeated_base(c, x) && !item_function(c, y, o->reflected))) &&
                    (kind == OPERATE_BINARY ? op == '*' && repeats(x) : op == T_MULEQ) && y->type == SPY_INSTANCE && index_special(c, y)) {
             size_t depth = m->len;
-            int pushed = !operator_push(c, m, x, y, OPERATOR_INDEX);
-            SPYValue *env = NULL, *entered = pushed ? special_env(c, m, index_special(c, y), y, NULL, NULL, &env) : NULL;
-            Call *call = entered ? call_enter(c, entered, env, m) : NULL;
+            Call *call = operator_push(c, m, x, y, OPERATOR_INDEX) ? NULL : special_enter(c, m, index_special(c, y), y, NULL, NULL);
             if (call) {
                 spy_release(x); spy_release(y);
-                call->m.outermost = CALL_OPERATOR;
                 return &call->m;
             }
             machine_cut(m, depth);
@@ -33582,11 +33575,9 @@ static NO_INLINE Machine *operator_returned(SPYContext *c, Machine *m, Instructi
                 if (pushed) machine_cut(m, m->len - (size_t)3);
                 function = NULL;
             } else if (function && !operator_push(c, m, x, y, OPERATOR_LAST | called) && !(negated && machine_push(c, m, spy_retain(c->negating)))) {
-                SPYValue *env = NULL, *entered = special_env(c, m, function, self, self == x ? y : x, c->not_implemented, &env);
-                Call *call = entered ? call_enter(c, entered, env, m) : NULL;
+                Call *call = special_enter(c, m, function, self, self == x ? y : x, c->not_implemented);
                 if (call) {
                     spy_release(x); spy_release(y);
-                    call->m.outermost = CALL_OPERATOR;
                     return &call->m;
                 }
                 machine_cut(m, m->len - (size_t)(3 + negated));
@@ -47180,7 +47171,7 @@ SPYContext *spy_context_new(void) {
         if (i == B_NEXT) c->next_call = spy_retain(v);
         if (i == B_HASH) c->hash_call = spy_retain(v);
         if (i == B_ASCII) c->ascii_field = spy_retain(v);
-        if (i == B_LEN || i == B_ISINSTANCE) c->pattern_calls[i == B_ISINSTANCE] = spy_retain(v);
+        if (i == B_LEN) c->pattern_len = spy_retain(v);
         int status = name_set(c, c->builtins, names[i], v);
         spy_release(v);
         if (status) goto fail;
