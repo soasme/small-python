@@ -1,3 +1,8 @@
+2026-12-03 0.10.2:
+
+- spy.h carries no comments; docs/api.md is the C API reference
+- a smaller engine: spy.c is 17% shorter (57,589 -> 47,718 lines)
+
 2026-12-03 0.10.1:
 
 - added the NuGet packages SmallPython (in process) and SmallPython.Worker
