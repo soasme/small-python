@@ -1479,7 +1479,7 @@ The same source builds two ways:
 - **Without it**, the source is an ordinary C module that a host links and
   registers with `spy_new_module`.
 
-`make api-reference` generates `spy-module.h` from `spy.h`. Within compatible
+`make module-header` generates `spy-module.h` from `spy.h`. Within compatible
 releases ([3.4.8](#348-stability)) the table only grows at its end, which
 `make check-api` enforces. A library therefore loads into an engine of its
 header's series that is as new as the header or newer; any other is refused.
@@ -1884,9 +1884,9 @@ tools.
 
 Validate the checked-in documentation with `make docs`. The standard is
 edited by hand; `make tla-coverage` checks that each of its sections is mapped
-to the TLA+ models that cover it. `make api-reference` regenerates
-[api.md](api.md) from `spy.h`, and `make check-api`, part of `make test`,
-checks it (3.4.8).
+to the TLA+ models that cover it. [api.md](api.md) documents
+`spy.h`; `make check-api`, part of `make test`, checks that it declares
+exactly what the header does (3.4.8).
 
 `make unicode-data` regenerates the checked-in Unicode property table with the
 pinned oracle; `make check-unicode` verifies it. Ordinary C builds need neither
@@ -1915,6 +1915,13 @@ in the single-file standard. Cython downloads retain their upstream Apache 2.0
 license and other file-specific notices. The adapter reads the checkout rather
 than copying or rewriting its tests. These upstream licenses do not establish
 a project-wide license for newly authored engine source.
+
+Three parts of `spy.c` follow CPython 3.15 sources under the PSF license
+([text](licenses/python.txt)): numeric hash reduction and tuple and slice
+hashing follow `Python/pyhash.c`, `Objects/tupleobject.c` and
+`Objects/sliceobject.c`; printf-style `%` formatting of str, bytes and
+bytearray follows `Objects/unicode_format.c` and `Objects/bytesobject.c`;
+the PEP 263 source-encoding scan follows `Parser/tokenizer/helpers.c`.
 
 The generated Unicode 17.0.0 property data retains the
 [Unicode License V3](licenses/unicode.txt). Its generator queries the pinned

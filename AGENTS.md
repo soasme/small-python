@@ -295,6 +295,10 @@
 
 ## Code taste
 
+No comments in code. Names and structure carry the meaning; the reasons go
+in the commit message, the design in `docs/`, and the public API reference in
+`docs/api.md`.
+
 Before you finish, ask:
 
 - What can I delete until nothing cannot be deleted?

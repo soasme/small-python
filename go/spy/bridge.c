@@ -1,5 +1,3 @@
-/* The C side of the callbacks: the engine's callback types, adapted to the
- * functions spy.go exports. Handles travel as uintptr_t in the void * slots. */
 #include <stdint.h>
 #include "spy.h"
 #include "_cgo_export.h"

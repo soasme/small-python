@@ -1,14 +1,9 @@
-/* The raylib module flappy.py imports. spyc compiles it into the game with
- * raylib's static library, so Python, the game's modules, its sprite, and
- * raylib all end up in one executable; spyc finds it for `import raylib`. */
 #include "spy-module.h"
 
 #include <raylib.h>
 #include <stdarg.h>
 #include <string.h>
 
-/* Convert positional arguments by format: 'n' number (double), 's' string,
- * 'c' color, an (r, g, b) or (r, g, b, a) sequence of integers. */
 static int args(SPYContext *c, size_t argc, SPYValue *const *argv, SPYValue *kw, const char *format, ...) {
     if (kw || argc != strlen(format)) { spy_error(c, "TypeError", "wrong number of arguments"); return -1; }
     va_list out;
@@ -39,7 +34,6 @@ static int args(SPYContext *c, size_t argc, SPYValue *const *argv, SPYValue *kw,
     return status ? -1 : 0;
 }
 
-/* Textures and sounds the game loaded, by the index their load returns. */
 static Texture2D textures[8];
 static size_t texture_count;
 static Sound sounds[8];
@@ -127,7 +121,6 @@ static SPYValue *measure_text(SPYContext *c, size_t argc, SPYValue *const *argv,
     (void)data; const char *text; double size;
     return args(c, argc, argv, kw, "sn", &text, &size) ? NULL : spy_int(c, MeasureText(text, (int)size));
 }
-/* load_texture(png): a texture from PNG bytes held in memory. */
 static SPYValue *load_texture(SPYContext *c, size_t argc, SPYValue *const *argv, SPYValue *kw, void *data) {
     (void)data; size_t size;
     if (kw || argc != 1) return spy_error(c, "TypeError", "load_texture takes one bytes argument");
@@ -143,8 +136,6 @@ static SPYValue *load_texture(SPYContext *c, size_t argc, SPYValue *const *argv,
     textures[texture_count] = texture;
     return spy_int(c, (int64_t)texture_count++);
 }
-/* draw_texture(texture, x, y, height, angle): centered on (x, y), scaled to
- * height, turned angle degrees clockwise. */
 static SPYValue *draw_texture(SPYContext *c, size_t argc, SPYValue *const *argv, SPYValue *kw, void *data) {
     (void)data; double index, x, y, height, angle;
     if (args(c, argc, argv, kw, "nnnnn", &index, &x, &y, &height, &angle)) return NULL;
@@ -162,7 +153,6 @@ static SPYValue *init_audio_device(SPYContext *c, size_t argc, SPYValue *const *
     InitAudioDevice();
     return spy_none(c);
 }
-/* load_sound(pcm, rate): a sound from 16-bit mono samples (little-endian). */
 static SPYValue *load_sound(SPYContext *c, size_t argc, SPYValue *const *argv, SPYValue *kw, void *data) {
     (void)data; size_t size; double rate;
     if (kw || argc != 2) return spy_error(c, "TypeError", "load_sound takes the samples and their rate");

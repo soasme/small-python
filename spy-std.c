@@ -16,9 +16,6 @@ static size_t std_find(const char *name) {
     while (i < sizeof(std_modules) / sizeof(*std_modules) && strcmp(std_modules[i].name, name)) i++;
     return i;
 }
-/* Run a module's embedded Python source in it; a package also gets __path__.
- * Only standard names are registered with this function, and a module being
- * initialized still has the __name__ the engine created it with. */
 static int std_module_init(SPYContext *c, SPYValue *module) {
     SPYValue *name = spy_get_attr(c, module, "__name__");
     const char *text = spy_as_string(c, name, NULL);
@@ -40,7 +37,6 @@ static int std_module_init(SPYContext *c, SPYValue *module) {
     free(source); free(filename); spy_release(name);
     return status;
 }
-/* The standard modules are written on the engine primitives, as _spy. */
 int spy_std_init_module(SPYContext *c, const char *name) {
     if (std_find(name) == sizeof(std_modules) / sizeof(*std_modules)) {
         spy_error(c, "ImportError", "no such standard module");
@@ -53,8 +49,6 @@ int spy_std_init(SPYContext *c) {
         if (spy_std_init_module(c, std_modules[i].name)) return -1;
     return 0;
 }
-/* Report the pending exception through sys.excepthook(type, value,
- * traceback), as CPython's PyErr_Print does (PLS-315 B.4.2). */
 int spy_std_report(SPYContext *c) {
     SPYValue *error = spy_error_value(c);
     if (!error) return -1;
@@ -68,17 +62,13 @@ int spy_std_report(SPYContext *c) {
     return result ? 0 : -1;
 }
 
-/* == Native modules (spy-module.h) == */
 
 #define ENTRY(name) name,
 static const SPYModuleAPI module_api = {SPY_MODULE_FUNCTIONS(ENTRY)};
 #undef ENTRY
 
-/* Open a shared library, or describe in error why it did not open; find a
- * symbol in it; close it. */
 #if defined(_WIN32)
 static void *library_open(const char *path, char *error, size_t size) {
-    /* LoadLibrary takes a path only with backslashes; it searches for others. */
     char native[MAX_PATH];
     size_t len = strlen(path);
     if (len >= sizeof(native)) { snprintf(error, size, "%s: path too long", path); return NULL; }
@@ -120,15 +110,11 @@ static void *library_symbol(void *library, const char *name) { (void)library; (v
 static void library_close(void *library) { (void)library; }
 #endif
 
-/* A module runs on an engine of its header's major version (minor before
- * 1.0) as new as its header or newer, whose table begins with its own. */
 static int compatible(const char *built) {
     unsigned b[3], r[3];
     if (sscanf(built, "%u.%u.%u", &b[0], &b[1], &b[2]) != 3 || sscanf(SPY_VERSION, "%u.%u.%u", &r[0], &r[1], &r[2]) != 3) return 0;
     return b[0] == r[0] && (b[0] || b[1] == r[1]) && (b[1] < r[1] || (b[1] == r[1] && b[2] <= r[2]));
 }
-/* Hand the library this engine's table, once: a library another engine in
- * the process linked keeps that engine's table and cannot load here. */
 static int link_table(SPYModuleLink *link) {
     const SPYModuleAPI *expected = NULL;
 #if defined(__GNUC__)

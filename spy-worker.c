@@ -1,13 +1,5 @@
-/* spy-worker: one Small Python context behind the worker protocol of
- * docs/packaging/protocol.md. The parent trusts nothing this program says;
- * this program trusts the parent and exits with status 3 on a bad message.
- * The same file builds the native worker, which speaks over stdin and stdout,
- * and the WebAssembly worker, which speaks through two imported functions.
- *
- * It is compiled twice. With SPY_WORKER_ENGINE defined it is the engine
- * (spy.c and spy-std.c); without, it is the worker itself. */
 #if defined(__linux__) && !defined(SPY_WORKER_ENGINE)
-#define _GNU_SOURCE /* syscall and O_PATH, for the sandbox */
+#define _GNU_SOURCE
 #elif !defined(_WIN32) && !defined(_XOPEN_SOURCE)
 #define _XOPEN_SOURCE 700
 #endif
@@ -40,8 +32,6 @@
 #include "spy.h"
 #include "spy-std.h"
 
-/* Streams: read_bytes fills the buffer or reports the end of input; the
- * protocol never needs a partial read. */
 #ifdef __wasm__
 __attribute__((import_module("spy"), import_name("read"))) size_t spy_host_read(void *, size_t);
 __attribute__((import_module("spy"), import_name("write"))) void spy_host_write(const void *, size_t);
@@ -52,7 +42,7 @@ static int read_bytes(void *p, size_t n) {
 }
 static void write_bytes(const void *p, size_t n) { spy_host_write(p, n); }
 #else
-#ifdef _WIN32 /* The C runtime's names for these calls take an unsigned count. */
+#ifdef _WIN32
 #define read(fd, p, n) _read(fd, p, (unsigned)((n) < INT_MAX ? (n) : INT_MAX))
 #define write(fd, p, n) _write(fd, p, (unsigned)((n) < INT_MAX ? (n) : INT_MAX))
 #endif
@@ -70,7 +60,7 @@ static void write_bytes(const void *p, size_t n) {
     while (n) {
         ssize_t put = write(out_fd, p, n);
         if (put < 0 && errno == EINTR) continue;
-        if (put <= 0) exit(0); /* The parent is gone. */
+        if (put <= 0) exit(0);
         p = (const char *)p + put; n -= (size_t)put;
     }
 }
@@ -85,7 +75,6 @@ enum { MAX_DEPTH = 200 };
 
 static _Noreturn void violation(void) { exit(3); }
 
-/* Outgoing messages are built in one buffer; the four length bytes come first. */
 typedef struct { unsigned char *data; size_t len, cap; } Buffer;
 static size_t message_limit = 64 << 20;
 
@@ -124,9 +113,6 @@ static void put_text(Buffer *b, int tag, const char *s, size_t n) {
     put(b, s, n);
 }
 static void put_str(Buffer *b, const char *s) { put_text(b, 's', s, strlen(s)); }
-/* Engine C strings (error details) live in fixed buffers that may cut a
- * character short; send the bytes up to the first sequence that is not UTF-8
- * (lone surrogates included, as the protocol allows). */
 static void put_c_text(Buffer *b, const char *text) {
     const unsigned char *s = (const unsigned char *)text;
     size_t n = 0;
@@ -152,7 +138,6 @@ static void send_message(Buffer *b) {
     write_bytes(b->data, b->len);
 }
 
-/* Incoming messages are read whole and decoded through a cursor. */
 typedef struct { const unsigned char *at, *end; } Cursor;
 
 static unsigned char *read_message(size_t *len) {
@@ -183,9 +168,6 @@ static uint64_t take_u64(Cursor *k) {
     return n;
 }
 
-/* The worker's state: one context, the builtins it relies on, the handles the
- * parent holds, the natives standing for parent functions, registered
- * modules, and the parent failure most recently raised in the engine. */
 enum {
     H_INT, H_HEX, H_COMPLEX, H_BYTES, H_BYTEARRAY, H_SET, H_FROZENSET, H_BOOL, H_LEN, H_HASH, H_DIR, H_NEXT, H_ISSUBCLASS,
     H_BUILTINS, H_GLOBALS, H_LT, H_LE, H_EQ, H_NE, H_GT, H_GE, H_CONTAINS, H_COUNT
@@ -206,9 +188,6 @@ static struct {
     SPYValue *failure; int64_t failure_token;
 } w;
 
-/* The timeout counts the worker's own time within one top-level operation
- * (protocol.md 10): its clock stops while the worker waits for the parent.
- * The engine polls it through its interrupt. */
 static double timeout, spent, since;
 static int waits;
 static double seconds(void) {
@@ -226,8 +205,6 @@ static SPYValue *helper_call(int which, size_t argc, SPYValue *const *argv) {
     return spy_call(w.c, w.helper[which], argc, argv);
 }
 
-/* Handle ids increase, so the table stays sorted; released entries are
- * compacted away once they are half of it. */
 static uint64_t handle_new(SPYValue *value) {
     if (w.handles_len == w.handles_cap) {
         size_t cap = w.handles_cap ? w.handles_cap * 2 : 64;
@@ -261,9 +238,6 @@ static void handle_release(uint64_t id) {
     spy_release(value);
 }
 
-/* Engine to parent. Only exact plain types go by content (spy_type reports
- * subclass instances as SPY_OBJECT); anything else goes as a handle.
- * Returns -1 with an engine error set. */
 static int encode(Buffer *b, SPYValue *v, int depth) {
     SPYContext *c = w.c;
     SPYType type = spy_type(v);
@@ -317,7 +291,6 @@ static int encode(Buffer *b, SPYValue *v, int depth) {
         put_byte(b, tags[type]);
         size_t at = b->len;
         put_u32(b, 0);
-        /* A dict's items are pairs: the key, then the value. */
         SPYValue *items = type == SPY_DICT ? spy_get_attr(c, v, "items") : spy_retain(v);
         SPYValue *pairs = items && type == SPY_DICT ? spy_call(c, items, 0, NULL) : spy_retain(items);
         SPYValue *iterator = pairs ? spy_iter(c, pairs) : NULL, *item;
@@ -351,7 +324,6 @@ static int encode(Buffer *b, SPYValue *v, int depth) {
     }
 }
 
-/* A native function for each parent function id, made on first sight. */
 static SPYValue *host_call(SPYContext *, size_t, SPYValue *const *, SPYValue *, void *);
 static SPYValue *function_value(uint64_t id, SPYValue *name) {
     for (size_t i = 0; i < w.functions_len; i++)
@@ -369,9 +341,6 @@ static SPYValue *function_value(uint64_t id, SPYValue *name) {
     return fn;
 }
 
-/* Parent to engine. A malformed value ends the worker; a value the engine
- * cannot build (an unhashable key, memory) returns NULL with an error set,
- * after consuming the rest of the value so the message stays in step. */
 static SPYValue *decode(Cursor *k, int depth) {
     SPYContext *c = w.c;
     if (depth > MAX_DEPTH) violation();
@@ -466,8 +435,6 @@ static SPYValue *decode_type(Cursor *k, SPYType type) {
 }
 static void finish(Cursor *k) { if (k->at != k->end) violation(); }
 
-/* Replies and requests each build their own message: engine code may run
- * while one is built, and that code may need to send another. */
 static void send_raise(void) {
     SPYContext *c = w.c;
     SPYValue *exception = spy_error_value(c);
@@ -519,7 +486,6 @@ static int64_t int_field(SPYValue *dict, const char *name) {
 }
 static SPYValue *builtin(const char *name) { return field(w.helper[H_BUILTINS], name); }
 
-/* Call fn with the items of a tuple, and keywords from a dict or NULL. */
 static SPYValue *call_tuple(SPYValue *fn, SPYValue *args, SPYValue *kwargs) {
     SPYContext *c = w.c;
     SPYValue *iterator = spy_iter(c, args), *item, **argv = NULL, *result = NULL;
@@ -540,9 +506,6 @@ static SPYValue *call_tuple(SPYValue *fn, SPYValue *args, SPYValue *kwargs) {
     return result;
 }
 
-/* Raise the parent's failure in the engine: an engine exception unchanged,
- * or the first builtin exception class among the parent's class names,
- * remembering the failure's token so an escaping exception can name it. */
 static void raise_failure(SPYValue *failure) {
     SPYContext *c = w.c;
     int64_t token = int_field(failure, "token");
@@ -575,9 +538,6 @@ static void raise_failure(SPYValue *failure) {
 
 static void serve(unsigned char *message, size_t len);
 
-/* Send a request to the parent and wait for its reply, serving the parent's
- * nested requests meanwhile. Returns the reply's value (owned), or NULL with
- * the parent's failure raised in the engine. */
 static SPYValue *request(Buffer *b) {
     if (over_limit(b)) { free(b->data); return spy_error(w.c, "OverflowError", "message exceeds the limit"); }
     spent += seconds() - since;
@@ -608,7 +568,6 @@ static SPYValue *request(Buffer *b) {
     }
 }
 
-/* Parent functions, output, and the module loader are requests. */
 static SPYValue *host_call(SPYContext *c, size_t argc, SPYValue *const *argv, SPYValue *kwargs, void *data) {
     Buffer b = {0};
     begin(&b, HOST);
@@ -620,7 +579,6 @@ static SPYValue *host_call(SPYContext *c, size_t argc, SPYValue *const *argv, SP
     (void)c;
     return request(&b);
 }
-/* A failed write is the engine's own OSError; the parent reports why. */
 static int output(SPYContext *c, void *data, const char *s, size_t n) {
     (void)data;
     Buffer b = {0};
@@ -646,7 +604,6 @@ static SPYValue *load(SPYContext *c, void *data, const char *name) {
     return source;
 }
 
-/* The parent's policy decides each event: a RAISE refuses it. */
 static int policy(SPYContext *c, void *data, const char *event, SPYValue *args) {
     (void)c; (void)data;
     Buffer b = {0};
@@ -658,7 +615,6 @@ static int policy(SPYContext *c, void *data, const char *event, SPYValue *args) 
     return v ? 0 : -1;
 }
 
-/* A registered module: its members, then its source with filename <name>. */
 static int module_init(SPYContext *c, SPYValue *module) {
     SPYValue *name = spy_get_attr(c, module, "__name__");
     SPYValue *spec = name ? spy_get_item(c, w.modules, name) : NULL;
@@ -700,7 +656,6 @@ static SPYValue *source_text(SPYValue *source, const char **text) {
     return source;
 }
 
-/* Object operations (protocol.md 7.3). */
 static SPYValue *operate(Cursor *k) {
     SPYContext *c = w.c;
     SPYValue *op = decode_type(k, SPY_INT), *t = decode(k, 0), *result = NULL;
@@ -736,8 +691,6 @@ static SPYValue *operate(Cursor *k) {
 
 static int initialized;
 
-/* The worker seals itself under the operating system's sandbox before it
- * first runs engine code; the mounts are fixed from then on. */
 static struct Mount { char *directory; int read_only; } *mounts;
 static size_t mounts_len;
 static int sealed;
@@ -769,7 +722,6 @@ static void initialize(Cursor *k) {
     send_result(failed ? NULL : spy_string(c, SPY_VERSION, strlen(SPY_VERSION)));
 }
 
-/* Serve one request from the parent, replying to it, or one notice. */
 static void serve(unsigned char *message, size_t len) {
     SPYContext *c = w.c;
     Cursor k = {message + 1, message + len};
@@ -888,9 +840,6 @@ static void serve(unsigned char *message, size_t len) {
 }
 
 #if defined(__linux__)
-/* Linux: no new privileges; Landlock confines files to the mounts and
- * denies TCP; seccomp allows only the system calls the engine makes and
- * fails every other with EPERM. Each layer the kernel lacks is skipped. */
 #include <sys/prctl.h>
 #include <sys/syscall.h>
 
@@ -899,8 +848,6 @@ static void serve(unsigned char *message, size_t len) {
 #define __NR_landlock_add_rule 445
 #define __NR_landlock_restrict_self 446
 #endif
-/* The kernel ABIs used here, declared so the worker builds without kernel
- * headers (Alpine) or with old ones (manylinux). */
 #ifndef PR_SET_NO_NEW_PRIVS
 #define PR_SET_NO_NEW_PRIVS 38
 #endif
@@ -971,12 +918,11 @@ static void seccomp(void) {
     enum { ALWAYS = sizeof(always) / sizeof(*always), FILES = sizeof(files) / sizeof(*files) };
     struct bpf program[ALWAYS + FILES + 6];
     size_t n = 0, count = ALWAYS + (mounts_len ? FILES : 0);
-    /* seccomp_data: the system call number at offset 0, the architecture at 4. */
     program[n++] = (struct bpf){BPF_LOAD, 0, 0, 4};
     program[n++] = (struct bpf){BPF_JEQ, 1, 0, AUDIT_ARCH_HERE};
     program[n++] = (struct bpf){BPF_RETURN, 0, 0, SECCOMP_KILL};
     program[n++] = (struct bpf){BPF_LOAD, 0, 0, 0};
-    for (size_t i = 0; i < count; i++) /* a match jumps to the final ALLOW */
+    for (size_t i = 0; i < count; i++)
         program[n++] = (struct bpf){BPF_JEQ, (uint8_t)(count - i), 0, (uint32_t)(i < ALWAYS ? always[i] : files[i - ALWAYS])};
     program[n++] = (struct bpf){BPF_RETURN, 0, 0, SECCOMP_ERRNO | EPERM};
     program[n++] = (struct bpf){BPF_RETURN, 0, 0, SECCOMP_ALLOW};
@@ -991,9 +937,6 @@ static void seal(void) {
     seccomp();
 }
 #elif defined(__APPLE__)
-/* macOS: a sandbox profile denying everything but metadata reads, and
- * reading (and writing) beneath the mounts. Declared here: the header marks
- * the function deprecated, though it remains the documented interface. */
 int sandbox_init(const char *profile, uint64_t flags, char **error);
 static void quote(char **at, const char *s) {
     *(*at)++ = '"';
@@ -1034,10 +977,8 @@ static void *watch_parent(void *data) {
     _exit(0);
 }
 #endif
-/* protocol.md 9: leave the terminal's process group, keep the protocol off
- * stdin and stdout, write no core files, and die with the parent. */
 static void hygiene(void) {
-    setpgid(0, 0); /* fails, harmlessly, for a session leader */
+    setpgid(0, 0);
     in_fd = dup(0); out_fd = dup(1);
     int null = open("/dev/null", O_RDWR);
     if (in_fd < 0 || out_fd < 0 || null < 0 || dup2(null, 0) < 0 || dup2(2, 1) < 0) exit(1);
@@ -1062,8 +1003,6 @@ static DWORD WINAPI watch_parent(LPVOID parent) {
     WaitForSingleObject(parent, INFINITE);
     _exit(0);
 }
-/* The parent, unless it has already exited and its id was reused by a
- * process younger than this one. */
 static HANDLE open_parent(void) {
     DWORD me = GetCurrentProcessId(), id = 0;
     HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0), parent;
@@ -1078,9 +1017,6 @@ static HANDLE open_parent(void) {
         CompareFileTime(&born, &mine) > 0) _exit(0);
     return parent;
 }
-/* protocol.md 9 on Windows: Ctrl+C ignored, the protocol off stdin and
- * stdout in binary mode, no crash dialogs, and a thread that ends the worker
- * with the parent. */
 static void hygiene(void) {
     SetConsoleCtrlHandler(NULL, TRUE);
     in_fd = _dup(0); out_fd = _dup(1);

@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Check the public C API in spy.h and generate its reference.
+"""Check the public C API in spy.h and generate the native-module header.
 
-    tools/api.py                  write docs/api.md from spy.h
-    tools/api.py --check LIB      check that every declaration is documented,
-                                  docs/api.md is current, LIB exports exactly
-                                  the declared functions, and spy.h stays
+    tools/api.py                  write spy-module.h from spy.h
+    tools/api.py --check LIB      check that docs/api.md declares exactly what
+                                  spy.h declares, LIB exports exactly the
+                                  declared functions, and spy.h stays
                                   compatible with the last release
 
 Compatibility compiles the release's declarations against the current
@@ -17,7 +17,6 @@ import re
 import subprocess
 import sys
 import tempfile
-import textwrap
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -95,26 +94,21 @@ def constants(decls):
     return found
 
 
-def reference(sections):
-    out = ["# C API reference", "",
-           "Generated from [spy.h](../spy.h) by `tools/api.py`; edit the header and",
-           "run `make api-reference`. The [manual](manual.md#34-c-api) explains how",
-           "the pieces fit together.", ""]
-    for title, _ in sections:
-        out.append(f"- [{title}](#{title.lower().replace(' ', '-')})")
-    for title, blocks in sections:
-        out += ["", f"## {title}"]
-        for text, decls in blocks:
-            if decls:
-                out += ["", "```c", *decls, "```"]
-            if text:
-                out += ["", textwrap.fill(text, 76, break_long_words=False, break_on_hyphens=False)]
-    return "\n".join(out) + "\n"
+def documented(reference):
+    """The declarations of the reference's C code blocks, and the blocks no
+    prose follows."""
+    decls, bare = [], []
+    blocks = list(re.finditer(r"```c\n(.*?)```\n", reference, re.S))
+    for block in blocks:
+        found = [" ".join(m[0].split()) for m in TOKEN.finditer(block[1]) if m[0].strip()]
+        decls += found
+        rest = reference[block.end():]
+        if not re.match(r"\s*[^`#\s]", rest) and not found[0].startswith("typedef struct"):
+            bare.append(found[0])
+    return decls, bare
 
 
 MODULE_PROLOGUE = """\
-/* Generated from spy.h by tools/api.py; run make api-reference after editing
- * spy.h. */
 #ifndef SPY_MODULE_H
 #define SPY_MODULE_H
 
@@ -124,28 +118,10 @@ MODULE_PROLOGUE = """\
 extern "C" {
 #endif
 
-/* == Native modules ==
- * A native module is a shared library defining one module, which a host
- * loads with spy_std_load_native (spy-std.h), as the spy command loads
- * NAME.so (NAME.dll on Windows) found beside its sources. Its source includes
- * this header and marks the module's init, a SPYModuleInit named spy_init_
- * and the module's last name, with SPY_MODULE:
- *
- *     SPY_MODULE int spy_init_fib(SPYContext *c, SPYValue *module) { ... }
- *
- * Compiled with SPY_SHARED_MODULE defined, the library calls spy.h through
- * the table its host sets in spy_module, so it needs no symbol from the
- * engine and loads into statically linked hosts too. Without it, the same
- * source is a C module that a host links and registers with spy_new_module. */
-
-/* Every spy.h function. Entries are only appended, so a module runs on any
- * compatible engine (manual 3.4.8) as new as its header or newer. */
 typedef struct SPYModuleAPI {
 """
 
 MODULE_EPILOGUE = """\
-/* What a shared module exports beside its init: the version of the header it
- * was built with, and the table its host sets before calling the init. */
 typedef struct SPYModuleLink { const char *version; const SPYModuleAPI *api; } SPYModuleLink;
 
 #ifdef SPY_SHARED_MODULE
@@ -173,15 +149,9 @@ def module_header(decls, previous):
     declared, names = functions(decls), table(decls, previous)
     fields = [re.sub(rf"\b{name}\s*\(", f"(*{name})(", " ".join(declared[name].split()), count=1) for name in names]
     return "".join([MODULE_PROLOGUE, *(f"    {field}\n" for field in fields), "} SPYModuleAPI;\n",
-                    "/* The table's functions in its order, for the host that fills it. */\n",
                     "#define SPY_MODULE_FUNCTIONS(X) \\\n", " \\\n".join(f"    X({name})" for name in names), "\n\n",
                     MODULE_EPILOGUE, *(f"#define {name} (spy_module.api->{name})\n" for name in names),
                     "#else\n#define SPY_MODULE\n#endif\n\n#ifdef __cplusplus\n}\n#endif\n#endif\n"])
-
-
-def undocumented(sections):
-    return [decl for _, blocks in sections for text, decls in blocks
-            for decl in decls if not text and not decl.startswith("typedef struct")]
 
 
 def exported(library):
@@ -245,12 +215,14 @@ def check(library):
     header = (ROOT / "spy.h").read_text()
     sections = parse(header)
     decls = declarations(sections)
-    errors = [f"undocumented in spy.h: {decl}" for decl in undocumented(sections)]
-    if REFERENCE.read_text() != reference(sections):
-        errors.append("docs/api.md is stale; run make api-reference")
+    listed, bare = documented(REFERENCE.read_text())
+    declared = [" ".join(decl.split()) for decl in decls]
+    errors = [f"docs/api.md lacks {decl}" for decl in declared if decl not in listed]
+    errors += [f"docs/api.md declares {decl}, which spy.h does not" for decl in listed if decl not in declared]
+    errors += [f"docs/api.md does not describe {decl}" for decl in bare]
     module = MODULE.read_text() if MODULE.exists() else ""
     if module != module_header(decls, module):
-        errors.append("spy-module.h is stale; run make api-reference")
+        errors.append("spy-module.h is stale; run make module-header")
     exports = exported(library)
     errors += [f"{library} does not define {name}" for name in sorted(functions(decls).keys() - exports)]
     errors += [f"{library} exports {name}, which spy.h does not declare" for name in sorted(exports - functions(decls).keys())]
@@ -279,9 +251,8 @@ def main():
     if args.check:
         check(args.check)
     else:
-        sections = parse((ROOT / "spy.h").read_text())
-        REFERENCE.write_text(reference(sections))
-        MODULE.write_text(module_header(declarations(sections), MODULE.read_text() if MODULE.exists() else ""))
+        decls = declarations(parse((ROOT / "spy.h").read_text()))
+        MODULE.write_text(module_header(decls, MODULE.read_text() if MODULE.exists() else ""))
 
 
 if __name__ == "__main__":

@@ -98,9 +98,8 @@ platform's own items below.
 
 ### API reference
 
-[docs/api.md](docs/api.md) is generated from `spy.h` (`make
-api-reference`), checked current by `make check-api`, and installed with the
-manual. Remaining: publish it as a web page with each release.
+[docs/api.md](docs/api.md) documents `spy.h`, checked against it by `make
+check-api`, and installed with the manual. Remaining: publish it as a web page with each release.
 
 ## Distribution
 

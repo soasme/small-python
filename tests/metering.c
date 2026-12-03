@@ -1,8 +1,3 @@
-/* The metering probe (docs/metering.md 5): adversarial programs, one or more
- * for every family of native operation, most repeating it forever. Under a
- * budget of 1,000,000 steps each must be stopped by the budget, neither
- * completed nor interrupted by the watchdog, which an unmetered operation
- * would reach. */
 #include "../spy.h"
 
 #include <stdio.h>
@@ -118,8 +113,6 @@ static double now(void) {
     timespec_get(&t, TIME_UTC);
     return t.tv_sec + t.tv_nsec / 1e9;
 }
-/* Ten seconds a program: far above the slowest, so that only an unmetered
- * operation reaches it, also under sanitizers. */
 static int watchdog(void *data) { return now() > *(double *)data + 10; }
 
 int main(void) {
@@ -141,8 +134,6 @@ int main(void) {
         spy_context_free(c);
     }
     if (failed) return 1;
-    /* The budget's time over its steps: what one step costs at most in each
-     * family, against the target of one microsecond. */
     printf("Metering: %d programs stopped by 1,000,000 steps; the slowest per step:\n", (int)N);
     for (int shown = 0; shown < SHOWN; shown++) {
         size_t worst = 0;

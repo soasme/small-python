@@ -10,9 +10,6 @@
 #define NATIVE_SUFFIX ".so"
 #endif
 
-/* A shared library NAME.so (NAME.dll on Windows) is a native module,
- * found before NAME.py as CPython finds extension modules before sources.
- * Packages, and the __init__ of each, are sources. */
 static SPYValue *load_module(SPYContext *c, void *data, const char *name) {
     size_t len = strlen(name);
     int probe = host_ends_with(name, len, ".__init__") || host_ends_with(name, len, ".__namespace__");
@@ -24,8 +21,6 @@ static SPYValue *load_module(SPYContext *c, void *data, const char *name) {
     return native ? NULL : host_load_module(c, data, name);
 }
 
-/* The process status for the pending error, whose traceback, unless it is
- * a SystemExit, sys.excepthook displays as python's would. */
 static int exit_status(SPYContext *c) {
     if (strcmp(spy_error_type(c), "SystemExit") && !spy_std_report(c)) return -1;
     return host_exit_status(c);
@@ -61,12 +56,8 @@ static int usage(void) {
     return 2;
 }
 int main(int argc, char **argv) {
-    /* sys.orig_argv: the command line as given, before argv is adjusted. */
     const char *const *orig_argv = (const char *const *)argv;
     size_t orig_argc = (size_t)argc;
-    /* open() reaches only mounted directories: the current one at its own
-     * path unless --mount names others, each mounted at its own path.
-     * -O and -OO set the optimization level, as python's do. */
     const char *mounts[64];
     int mount_count = 0, at = 1, optimize = 0;
     for (;;) {
@@ -80,14 +71,10 @@ int main(int argc, char **argv) {
     }
     argv += at - 1; argc -= at - 1;
     if (argc == 2 && !strcmp(argv[1], "--version")) { puts("spy " SPY_VERSION); return 0; }
-    /* The arguments after the program are its own. sys.argv starts with the
-     * file, "-c" or "-", or is [""] for stdin and the shell, as python's. */
     const char *mode = argc > 1 ? argv[1] : "-";
     int code = !strcmp(mode, "-c"), shell = !strcmp(mode, "-i"), from_stdin = !strcmp(mode, "-");
     if (code ? argc < 3 : shell ? argc > 2 : mode[0] == '-' && !from_stdin) return usage();
     const char *source_text = code ? argv[2] : NULL;
-    /* sys.argv: [""] for the shell, the arguments from the program on, and
-     * for -c, "-c" then the arguments after the source. */
     size_t script_argc = argc > 1 && !shell ? (size_t)argc - 1 - (size_t)code : 1;
     const char **script_argv = malloc(script_argc * sizeof(*script_argv));
     if (!script_argv) { fputs("cannot create runtime\n", stderr); return 1; }
@@ -102,9 +89,6 @@ int main(int argc, char **argv) {
     int failed = spy_set_argv(c, script_argc, script_argv, orig_argc, orig_argv) || spy_std_init(c);
     free(script_argv);
     if (failed) { host_report(c); spy_context_free(c); return 1; }
-    /* The default mount of the working directory is best-effort: a build
-     * without file support, or a deleted working directory, runs with
-     * nothing mounted, so open raises OSError. */
     int implicit = !mount_count;
     if (implicit) mounts[mount_count++] = ".";
     for (int i = 0; i < mount_count; i++)
@@ -136,7 +120,6 @@ int main(int argc, char **argv) {
             if (!from_stdin) fclose(file);
             if (!source) { fputs("cannot read source (I/O error, NUL byte, or out of memory)\n", stderr); status = 1; }
             else {
-                /* The main module records the file it runs, as CPython's does. */
                 SPYValue *file_name = from_stdin ? NULL : spy_string(c, filename, strlen(filename));
                 if (file_name) spy_set_global(c, "__file__", file_name);
                 spy_release(file_name);

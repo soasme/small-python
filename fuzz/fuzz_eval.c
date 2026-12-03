@@ -1,4 +1,3 @@
-/* Run arbitrary source: lexer, parser, compiler, and runtime together. */
 #include "fuzz_common.h"
 
 #include <stdlib.h>

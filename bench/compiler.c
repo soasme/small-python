@@ -1,4 +1,3 @@
-/* Compile separately from executing a reusable code object. Development only. */
 #include "../spy.h"
 #include <errno.h>
 #include <stdio.h>
@@ -43,7 +42,6 @@ int main(int argc, char **argv) {
     SPYValue *code = executor && args[0] && args[1] && args[2] ? spy_call(c, compiler, 3, args) : NULL;
     SPYValue *globals = code ? spy_eval(c, "{}", "<bench>") : NULL;
     SPYValue *run_args[] = {code, globals};
-    /* Warm up module instruction generation, and validate the program before timing. */
     SPYValue *value = globals ? spy_call(c, executor, 2, run_args) : NULL;
     int status = !value;
     spy_release(value);

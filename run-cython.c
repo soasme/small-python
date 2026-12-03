@@ -1,5 +1,3 @@
-/* Persistent, length-framed evaluation driver for the upstream doctest adapter.
- * Only the adapter uses JSON; the engine itself has no JSON dependency. */
 #include "spy.h"
 #include "spy-std.h"
 #include "host.h"
@@ -23,8 +21,6 @@ static SPYValue *load_module(SPYContext *c, void *data, const char *name) {
     for (int i = 1; i < paths->argc; i += 2) {
         SPYValue *source = host_load_module(c, paths->argv[i + 1], name);
         if (source) { free(module); return source; }
-        /* An earlier plain module shadows a later package. The core probes
-         * package.__init__ first, then retries the plain module name. */
         if (module) {
             source = host_load_module(c, paths->argv[i + 1], module);
             if (source) { spy_release(source); break; }
@@ -90,8 +86,6 @@ int main(int argc, char **argv) {
         fputs(",\"filename\":", stdout); json_string(spy_error_filename(c), strlen(spy_error_filename(c)));
         printf(",\"line\":%zu}\n", spy_error_line(c)); fflush(stdout);
         spy_release(value); spy_collect(c);
-        /* A failed module setup blocks the group. Do not execute its examples
-         * in a namespace that was never initialized. Keep the failure reply. */
         if (mode == 'M' && !ok) break;
     }
     free(out.text); spy_context_free(c);

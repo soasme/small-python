@@ -1,16 +1,3 @@
-/* _spyc: the host services spyc's Python code runs on (docs/build.md 9).
- * spyc registers this C module in its own executable, as any program spyc
- * builds may register one: files and directories, the compiler and the
- * programs spyc runs, and the cleanup a failed or interrupted build owes
- * (docs/build.md 2.1). spyc's own code calls each function with the
- * positional arguments it names; their types are checked, their count is
- * not.
- *
- * The files a build began to write are listed here, outside Python, so a
- * signal handler can remove them: the output, the metafile, the dependency
- * rule, and the temporary C file. The list only ever lists too much while
- * it changes, so the handler, interrupting a change, at worst removes a
- * file twice. */
 #if !defined(_XOPEN_SOURCE)
 #define _XOPEN_SOURCE 700
 #endif
@@ -32,8 +19,6 @@
 extern char **environ;
 #endif
 
-/* The compiler and link flags of spyc's build, and where make install puts
- * spy.h and the libraries. */
 #ifndef CONFIG_CC
 #define CONFIG_CC "cc"
 #endif
@@ -62,7 +47,6 @@ static int wrote(const char *path) {
     written_len++;
     return 0;
 }
-/* Forget PATH, whose file is gone or is kept: copy before the list shrinks. */
 static void drop(const char *path) {
     for (sig_atomic_t i = written_len; i-- > 0;)
         if (!strcmp(written[i], path)) {
@@ -76,12 +60,9 @@ static void drop(const char *path) {
 
 static const char *text(SPYContext *c, SPYValue *v) { return spy_as_string(c, v, NULL); }
 static SPYValue *string(SPYContext *c, const char *s) { return spy_string(c, s, strlen(s)); }
-/* Each function's parameters, of which it reads ARGV: spyc passes the
- * arguments each names, and no keywords. */
 #define PARAMETERS SPYContext *c, size_t argc, SPYValue *const *argv, SPYValue *kw, void *data
 #define UNUSED (void)argc; (void)kw; (void)data
 
-/* read(path): the file's bytes, or None. */
 static SPYValue *read_native(PARAMETERS) {
     UNUSED;
     const char *path = text(c, argv[0]);
@@ -100,7 +81,6 @@ static SPYValue *read_native(PARAMETERS) {
     free(bytes);
     return result;
 }
-/* listdir(path): the names in a directory, or None. */
 static SPYValue *listdir_native(PARAMETERS) {
     UNUSED;
     const char *path = text(c, argv[0]);
@@ -115,7 +95,6 @@ static SPYValue *listdir_native(PARAMETERS) {
     closedir(dir);
     return names;
 }
-/* kind(path): "d" for a directory, "f" for a regular file, or None. */
 static SPYValue *kind_native(PARAMETERS) {
     UNUSED;
     const char *path = text(c, argv[0]);
@@ -124,8 +103,6 @@ static SPYValue *kind_native(PARAMETERS) {
     if (stat(path, &info)) return spy_none(c);
     return S_ISDIR(info.st_mode) ? string(c, "d") : S_ISREG(info.st_mode) ? string(c, "f") : spy_none(c);
 }
-/* write(path, data): write the file, recorded once opened; False if that
- * failed. */
 static SPYValue *write_native(PARAMETERS) {
     UNUSED;
     size_t n = 0;
@@ -138,7 +115,6 @@ static SPYValue *write_native(PARAMETERS) {
     if (f && fclose(f)) failed = 1;
     return spy_bool(c, !failed);
 }
-/* done(failed): the build is over; a failed one removes what it wrote. */
 static SPYValue *done_native(PARAMETERS) {
     UNUSED;
     int failed = spy_truth(c, argv[0]);
@@ -147,16 +123,12 @@ static SPYValue *done_native(PARAMETERS) {
     while (written_len) drop(written[written_len - 1]);
     return spy_none(c);
 }
-/* guard(): SIGINT and SIGTERM stop the compiler, remove what the build
- * wrote, and end spyc by the same signal. */
 static SPYValue *guard_native(PARAMETERS) {
     UNUSED; (void)argv;
     signal(SIGINT, interrupted);
     signal(SIGTERM, interrupted);
     return spy_none(c);
 }
-/* unlink(path), rmdir(path), mkdir(path): None, or the error's text. An
- * unlinked file is forgotten after it is gone. */
 static SPYValue *file_native(PARAMETERS) {
     (void)argc; (void)kw;
     const char *path = text(c, argv[0]);
@@ -172,7 +144,6 @@ static SPYValue *file_native(PARAMETERS) {
 }
 
 #ifdef _WIN32
-/* As qjsc without CONFIG_CC: the C file is all spyc can give here. */
 static SPYValue *unsupported(PARAMETERS) {
     UNUSED; (void)argv;
     return spy_error(c, "OSError", "executable output is not supported on this platform; use -e or -c");
@@ -190,8 +161,6 @@ static SPYValue *os_error(SPYContext *c, const char *what, const char *path, int
     snprintf(message, sizeof message, "cannot %s %s: %s", what, path, strerror(error));
     return spy_error(c, "OSError", message);
 }
-/* A command, given as its words each ended by NUL, as a NULL-terminated
- * array in one allocation that free releases, or NULL with an error set. */
 static char **command(SPYContext *c, SPYValue *words) {
     size_t n = 0, count = 0;
     const unsigned char *bytes = spy_as_bytes(c, words, &n);
@@ -203,7 +172,6 @@ static char **command(SPYContext *c, SPYValue *words) {
     args[count] = NULL;
     return args;
 }
-/* temp(data): a new temporary file in TMPDIR, recorded, holding DATA. */
 static SPYValue *temp_native(PARAMETERS) {
     UNUSED;
     size_t n = 0;
@@ -220,17 +188,12 @@ static SPYValue *temp_native(PARAMETERS) {
     if (f ? fclose(f) : close(fd)) failed = 1;
     return failed ? os_error(c, "write", path, errno ? errno : EIO) : string(c, path);
 }
-/* compile(output, command): run the compiler in its own process group,
- * which an interruption stops as a whole, recording OUTPUT once it runs.
- * True if it exited with 0. */
 static SPYValue *compile_native(PARAMETERS) {
     UNUSED;
     const char *output = text(c, argv[0]);
     char *copy = output ? malloc(strlen(output) + 1) : NULL, **args = copy ? command(c, argv[1]) : NULL;
     if (!args) { free(copy); return output && !copy ? spy_error(c, "MemoryError", "allocation failed") : NULL; }
     strcpy(copy, output);
-    /* Once the compiler runs it writes the output, which a failure removes.
-     * Signals wait until both are recorded. */
     sigset_t stops, none;
     sigemptyset(&stops); sigaddset(&stops, SIGINT); sigaddset(&stops, SIGTERM);
     sigemptyset(&none);
@@ -256,14 +219,11 @@ static SPYValue *compile_native(PARAMETERS) {
     free(args);
     return result;
 }
-/* rename(source, target): True, or False if it failed. */
 static SPYValue *rename_native(PARAMETERS) {
     UNUSED;
     const char *from = text(c, argv[0]), *to = from ? text(c, argv[1]) : NULL;
     return to ? spy_bool(c, !rename(from, to)) : NULL;
 }
-/* spawn(path, command): run a program and wait for it: its exit status, or
- * 128 and the signal that ended it. */
 static SPYValue *spawn_native(PARAMETERS) {
     UNUSED;
     const char *path = text(c, argv[0]);
@@ -278,7 +238,6 @@ static SPYValue *spawn_native(PARAMETERS) {
     while (waitpid(pid, &code, 0) != pid) {}
     return spy_int(c, WIFEXITED(code) ? WEXITSTATUS(code) : 128 + WTERMSIG(code));
 }
-/* exec(path, command): run a program in place of spyc. */
 static SPYValue *exec_native(PARAMETERS) {
     UNUSED;
     const char *path = text(c, argv[0]);
@@ -290,20 +249,17 @@ static SPYValue *exec_native(PARAMETERS) {
     free(args);
     return os_error(c, "run", path, error);
 }
-/* executable(path): whether the file exists and may be run. */
 static SPYValue *executable_native(PARAMETERS) {
     UNUSED;
     const char *path = text(c, argv[0]);
     return path ? spy_bool(c, !access(path, X_OK)) : NULL;
 }
-/* pid(): spyc's process id. */
 static SPYValue *pid_native(PARAMETERS) {
     UNUSED; (void)argv;
     return spy_int(c, (int64_t)getpid());
 }
 #endif
 
-/* fnv(hash, data): FNV-1a over DATA from HASH, as a signed 64-bit int. */
 static SPYValue *fnv_native(PARAMETERS) {
     UNUSED;
     int64_t seed;
@@ -314,7 +270,6 @@ static SPYValue *fnv_native(PARAMETERS) {
     for (size_t i = 0; i < n; i++) h = (h ^ bytes[i]) * 0x100000001b3u;
     return spy_int(c, (int64_t)h);
 }
-/* stderr is unbuffered, so the error output needs no flush. */
 static int to_stderr(SPYContext *c, void *data, const char *s, size_t n) {
     (void)c; (void)data;
     return fwrite(s, 1, n, stderr) == n ? 0 : -1;
@@ -324,8 +279,6 @@ static int set(SPYContext *c, SPYValue *module, const char *name, SPYValue *valu
     spy_release(value);
     return status;
 }
-/* spyc runs on the engine primitives, which this module registers as
- * _spy, with no standard module; its diagnostics go to stderr. */
 SPY_MODULE int spy_init__spyc(SPYContext *c, SPYValue *module) {
     static const struct { const char *name; SPYNativeKeywords function; intptr_t data; } functions[] = {
         {"read", read_native, 0}, {"listdir", listdir_native, 0}, {"kind", kind_native, 0},

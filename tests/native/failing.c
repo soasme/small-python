@@ -1,4 +1,3 @@
-/* A native module whose init raises, naming the attempt. */
 #include "spy-module.h"
 
 #include <stdio.h>

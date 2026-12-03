@@ -4,8 +4,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* Enough for real programs, small enough that a loop ends within a second
- * and memory within -rss_limit_mb under AddressSanitizer. */
 #define FUZZ_STEP_LIMIT 100000
 #define FUZZ_MEMORY_LIMIT (256 << 20)
 
@@ -20,8 +18,6 @@ static int fill(SPYContext *c, SPYValue *module) {
     spy_release(value);
     return status;
 }
-/* No module has source; one whose name ends in _c is registered when it is
- * asked for, as a native module's loader does. */
 static SPYValue *load(SPYContext *c, void *data, const char *name) {
     size_t len = strlen(name);
     (void)data;

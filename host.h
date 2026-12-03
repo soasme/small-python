@@ -10,7 +10,6 @@
 #include <ctype.h>
 #include <sys/stat.h>
 
-/* C11 stream reader: also works for pipes, where seeking is unavailable. */
 static char *host_read(FILE *file) {
     size_t len = 0, cap = 4096;
     char *source = malloc(cap);
@@ -29,7 +28,6 @@ static char *host_read(FILE *file) {
         }
     }
     source[len] = 0;
-    /* Python source may not contain NUL bytes. */
     for (size_t i = 0; i < len; i++) if (!source[i]) { free(source); return NULL; }
     return source;
 }
@@ -38,8 +36,6 @@ static inline int host_ends_with(const char *s, size_t len, const char *suffix) 
     size_t n = strlen(suffix);
     return len > n && !strcmp(s + len - n, suffix);
 }
-/* The file of the first len bytes of a dotted module name under directory,
- * with suffix appended, or NULL for a name no file can have. */
 static inline char *host_module_path(const char *directory, const char *name, size_t len, const char *suffix) {
     size_t prefix = strlen(directory), tail = strlen(suffix);
     if (!len || prefix > SIZE_MAX - len - tail - 2) return NULL;
@@ -55,8 +51,6 @@ static inline char *host_module_path(const char *directory, const char *name, si
     memcpy(path + prefix + len, suffix, tail + 1);
     return path;
 }
-/* The core probes package.__init__ before package, then package.__namespace__
- * for a directory without __init__.py (PEP 420). Search policy stays here. */
 static inline SPYValue *host_load_module(SPYContext *c, void *data, const char *name) {
     size_t len = strlen(name);
     static const char namespace_suffix[] = ".__namespace__";
@@ -79,14 +73,11 @@ static inline SPYValue *host_load_module(SPYContext *c, void *data, const char *
     free(source); return bytes;
 }
 
-/* Console callbacks and the process status shared by the spy command and
- * the test drivers. */
 static inline int host_output(SPYContext *c, void *data, const char *s, size_t n) {
     (void)c;
     return fwrite(s, 1, n, data) == n ? 0 : -1;
 }
 static inline int host_flush(SPYContext *c, void *data) { (void)c; return fflush(data); }
-/* One line of standard input for input(), or NULL at its end. */
 static inline SPYValue *host_read_line(SPYContext *c, void *data) {
     size_t len = 0, size = 128;
     char *line = malloc(size);
@@ -107,11 +98,6 @@ static inline void host_report(SPYContext *c) {
     fprintf(stderr, "%s:%zu: %s: %s\n", spy_error_filename(c), spy_error_line(c),
             spy_error_type(c), spy_error_display(c));
 }
-/* The process status for the pending error. SystemExit(code) exits with code
- * like CPython: None is success, an int (a bool or subclass too) is the
- * status, -1 when it does not fit, and anything else is printed and fails.
- * Returns -1 for any other error, after reporting it. spyc's generated main
- * repeats this. */
 static inline int host_exit_status(SPYContext *c) {
     if (strcmp(spy_error_type(c), "SystemExit")) { host_report(c); return -1; }
     SPYValue *error = spy_error_value(c), *code = error ? spy_get_attr(c, error, "code") : NULL;

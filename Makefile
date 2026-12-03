@@ -241,10 +241,8 @@ install: all
 docs:
 	$(PYTHON) tools/check_docs.py
 
-.PHONY: unicode-data check-unicode test-unicode intrinsics check-intrinsics api-reference check-api
-# docs/api.md is generated from spy.h; check-api also compares the exported
-# symbols with spy.h and spy.h with the last release tag.
-api-reference:
+.PHONY: unicode-data check-unicode test-unicode intrinsics check-intrinsics module-header check-api
+module-header:
 	$(PYTHON) tools/api.py
 
 check-api: libspy.a

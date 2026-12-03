@@ -1,7 +1,3 @@
-/* The conformance driver, as QuickJS's run-test262: it runs one spec test or
- * TLA replay on the bare core. The test host (tests/spec/harness.py) reaches
- * the host facilities it needs through the engine primitives registered as
- * _spy; no library module is registered, so a test cannot depend on one. */
 #include "../spy.h"
 #include "../host.h"
 

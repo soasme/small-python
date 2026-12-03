@@ -1,5 +1,3 @@
-/* A native module for tests/native.py: it counts its inits, calls back into
- * Python, and keeps data that the engine releases with the context. */
 #include "spy-module.h"
 
 #include <stdlib.h>
@@ -10,7 +8,6 @@ static SPYValue *count(SPYContext *c, size_t argc, SPYValue *const *argv, SPYVal
     (void)argc; (void)argv; (void)keywords; (void)data;
     return spy_int(c, inits);
 }
-/* call(f, *args, **kwargs) returns f(*args, **kwargs); its error propagates. */
 static SPYValue *call(SPYContext *c, size_t argc, SPYValue *const *argv, SPYValue *keywords, void *data) {
     (void)data;
     if (!argc) return spy_error(c, "TypeError", "call() needs a callable");

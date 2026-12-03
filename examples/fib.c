@@ -1,11 +1,3 @@
-/* A native module: a shared library that spy imports from beside the
- * program (manual 3.2).
- *
- *     cc -shared -fPIC -DSPY_SHARED_MODULE -I. examples/fib.c -o examples/fib.so
- *     bin/spy examples/test_fib.py
- *
- * On Windows the library is fib.dll. Without SPY_SHARED_MODULE the same file
- * is a C module that a host links and registers with spy_new_module. */
 #include "spy-module.h"
 
 static SPYValue *fib(SPYContext *c, size_t argc, SPYValue *const *argv, SPYValue *keywords, void *data) {

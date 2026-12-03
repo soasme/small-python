@@ -1,6 +1,3 @@
-/* Run a fuzz target once on each file named, without libFuzzer: a corpus
- * replayed under a sanitizer libFuzzer is not built with, such as
- * MemorySanitizer (make fuzz-replay). */
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>

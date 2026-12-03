@@ -1,8 +1,9 @@
 # C API reference
 
-Generated from [spy.h](../spy.h) by `tools/api.py`; edit the header and
-run `make api-reference`. The [manual](manual.md#34-c-api) explains how
-the pieces fit together.
+The reference for [spy.h](../spy.h). `make check-api` checks that its code
+blocks declare exactly what the header declares, each followed by its
+description. The [manual](manual.md#34-c-api) explains how the pieces fit
+together.
 
 - [Conventions](#conventions)
 - [Versions](#versions)

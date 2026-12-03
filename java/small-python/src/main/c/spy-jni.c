@@ -1,8 +1,3 @@
-/* The JNI side of io.github.soasme.spy: the engine's C API, one native
- * method of Native.java each, and the engine's callbacks, which call the
- * owning Interpreter's methods. Values cross as jlong pointers; strings cross as
- * UTF-16, converted here to the engine's UTF-8, where a lone surrogate has
- * its three-byte form (CPython's surrogatepass). */
 #include <jni.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -13,7 +8,6 @@
 #define PTR(x) ((SPYValue *)(intptr_t)(x))
 #define CTX(x) ((SPYContext *)(intptr_t)(x))
 #define J(p) ((jlong)(intptr_t)(p))
-/* The SPYType values Native.java names. */
 _Static_assert(SPY_DICT == 7 && SPY_BYTES == 27 && SPY_BYTEARRAY == 36, "update Native.java");
 
 #define NATIVE(name) JNICALL Java_io_github_soasme_spy_Native_##name
@@ -47,10 +41,7 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *jvm, void *reserved) {
     return JNI_VERSION_1_8;
 }
 
-/* == Strings == */
 
-/* UTF-8 of a Java string, NUL-terminated, with its length in *n; NULL when
- * memory runs out, with OutOfMemoryError thrown. */
 static char *utf8(JNIEnv *env, jstring s, size_t *n) {
     jsize len = (*env)->GetStringLength(env, s);
     const jchar *u = (*env)->GetStringChars(env, s, NULL);
@@ -86,7 +77,6 @@ static char *utf8(JNIEnv *env, jstring s, size_t *n) {
     return out;
 }
 
-/* A Java string of the engine's UTF-8, whose sequences the engine made. */
 static jstring utf16(JNIEnv *env, const char *s, size_t n) {
     jchar *u = malloc((n ? n : 1) * sizeof(jchar));
     if (!u) return NULL;
@@ -108,20 +98,15 @@ static jstring utf16(JNIEnv *env, const char *s, size_t n) {
     return out;
 }
 
-/* NULL-safe utf8 for the optional strings of the API. */
 static char *utf8_or_null(JNIEnv *env, jstring s) {
     return s ? utf8(env, s, NULL) : NULL;
 }
 
-/* == Callbacks == */
 
 static jobject runtime_of(SPYContext *c) {
     return (jobject)spy_get_opaque(c);
 }
 
-/* Whether a callback threw instead of returning, which Interpreter's methods
- * never do short of an Error such as OutOfMemoryError: the exception is
- * cleared and raised in the engine as RuntimeError. */
 static int threw(JNIEnv *env, SPYContext *c) {
     if (!(*env)->ExceptionCheck(env)) return 0;
     (*env)->ExceptionClear(env);
@@ -190,7 +175,6 @@ static int check_policy(SPYContext *c, void *data, const char *event, SPYValue *
     return threw(env, c) ? -1 : status;
 }
 
-/* == Contexts == */
 
 JNIEXPORT jstring NATIVE(version)(JNIEnv *env, jclass cls) {
     (void)cls;
@@ -342,9 +326,7 @@ JNIEXPORT jlong NATIVE(collect)(JNIEnv *env, jclass cls, jlong ctx) {
     return (jlong)spy_collect(CTX(ctx));
 }
 
-/* == Errors == */
 
-/* The pending error as a PythonException, which clears it. */
 JNIEXPORT jobject NATIVE(takeError)(JNIEnv *env, jclass cls, jlong ctx) {
     (void)cls;
     SPYContext *c = CTX(ctx);
@@ -370,7 +352,6 @@ JNIEXPORT void NATIVE(raise)(JNIEnv *env, jclass cls, jlong ctx, jstring type, j
     free(t), free(m);
 }
 
-/* == Values == */
 
 JNIEXPORT jlong NATIVE(retain)(JNIEnv *env, jclass cls, jlong v) {
     (void)env, (void)cls;
@@ -435,7 +416,6 @@ JNIEXPORT jint NATIVE(listAppend)(JNIEnv *env, jclass cls, jlong ctx, jlong list
     return spy_list_append(CTX(ctx), PTR(list), PTR(item));
 }
 
-/* The pointers of a long[], or NULL with OutOfMemoryError thrown. */
 static SPYValue **pointers(JNIEnv *env, jlongArray a, jsize *n) {
     *n = (*env)->GetArrayLength(env, a);
     SPYValue **items = malloc(((size_t)*n + 1) * sizeof *items);

@@ -1,15 +1,3 @@
-/* Allocation failure, SQLite style: each program runs once per allocation it
- * makes with exactly that allocation failing, then once per allocation with
- * it and every later one failing, as when memory stays exhausted. Every run
- * must end cleanly, in a result or an exception, and free everything it
- * allocated: the engine frees through this counter, so a leak is seen per
- * run, not only at exit. The runs of a program are dealt out to one
- * process per processor, or to SPY_OOM_JOBS processes when it is set.
- * Run it under make sanitize so a bad cleanup path is also reported.
- *
- * usage: tests/oom [--native LIBRARY] [FILE...]
- *   (each file a program; none: the built-in set; LIBRARY: a native module
- *   defining fib, also loaded and imported) */
 #define _XOPEN_SOURCE 700
 #if defined(__APPLE__)
 #define _DARWIN_C_SOURCE
@@ -28,7 +16,6 @@ void *oom_aligned_alloc(size_t, size_t);
 void oom_free(void *);
 char *oom_realpath(const char *, char *);
 
-/* The engine's own headers first, so the renaming reaches only its code. */
 #include <complex.h>
 #include <ctype.h>
 #include <inttypes.h>
@@ -52,13 +39,8 @@ static int fails(void);
 #undef free
 #undef realpath
 
-/* count: allocations so far; fail: the first that fails (0: none), and with
- * lasting every one after it; live: blocks not yet freed. */
 static size_t count, fail, live;
 static int lasting;
-/* A native module run() loads as fib when the program imports it, as the
- * spy command's loader does, and a module of source it loads as imported,
- * each when set. */
 static const char *native, *imported;
 static SPYValue *load(SPYContext *c, void *data, const char *name) {
     if (imported && !strcmp(name, "imported")) return spy_bytes(c, imported, strlen(imported));
@@ -109,7 +91,6 @@ static int discard(SPYContext *c, void *data, const char *s, size_t n) {
     return 0;
 }
 
-/* One run of source with allocation `fail` failing; the allocations it made. */
 static size_t run(const char *source, const char *name, int *status) {
     count = 0;
     live = 0;
@@ -439,9 +420,6 @@ static const char *const programs[] = {
     "    return r + [sum(iter(f, 0)), next(iter(f, 0), 'd')]\n"
     "print(ci())\n",
 
-    /* A callable iterator's sentinel test whose truth is a Python __bool__
-     * or __len__, an absent __bool__'s too: the waiting item's pushes
-     * fail (sentinel_wait). */
     "class B:\n"
     "    def __init__(self, v): self.v = v\n"
     "    def __bool__(self): return self.v\n"
@@ -467,8 +445,6 @@ static const char *const programs[] = {
     "    return r + list(iter(f, S(lambda t: AL(int(t)))))\n"
     "print(se())\n",
 
-    /* A dict view's in and comparisons with instance keys: the step's
-     * state for them fails to allocate (view_step). */
     "class U:\n"
     "    __hash__ = None\n"
     "class H:\n"
@@ -3159,7 +3135,7 @@ static const char *const programs[] = {
     "d = {str(i): i for i in x}\n"
     "s = {i % 7 for i in x}\n"
     "t = tuple(sorted(d, key=lambda k: -d[k]))\n"
-    "pairs = [(i, (i, 0.5)) for i in range(3)]\n" /* Sealed at shutdown. */
+    "pairs = [(i, (i, 0.5)) for i in range(3)]\n"
     "print(len(x), len(d), len(s), t[:3], f'{x[3]:>5}', 'a,b'.split(','))\n",
 
     "class A:\n"
@@ -3196,7 +3172,6 @@ static const char *const programs[] = {
     "min(same(r)) is r[0], [min(same(r)) is r[0]]]]]]]]]]]]]]]]][1:]\n"
     "print(repr(a), A(2) == B(1), [Q() in q, Q() in q, Q() in q, Q() in q, Q() in q, Q() in q], eqs(q, [1, Q()]), finds(q), (lambda: mins([L(), L()]))())\n",
 
-    /* Lookups, stores and str.format jobs on the machine, deeper and deeper. */
     "class K:\n"
     "    def __hash__(s): return 1\n"
     "    def __eq__(s, o):\n"
@@ -3216,7 +3191,6 @@ static const char *const programs[] = {
     "e[K()] = 2\n"
     "print(look(d), fmt(F()), len(e), len({K(), K()}))\n",
 
-    /* Conversions map() and filter() call on the machine, deeper and deeper. */
     "class S:\n"
     "    def __str__(s):\n"
     "        for i in range(1): pass\n"
@@ -3295,7 +3269,7 @@ static const char *const programs[] = {
     "n = 10 ** 40 // 7\n"
     "print(n, hex(n), str(1.5e300), 'é' * 3, b'ab' + b'cd')\n",
 
-    "import asyncio\n" /* fails: no such module in the bare core */
+    "import asyncio\n"
     "print('unreachable')\n",
 
     "async def co(x):\n"
@@ -3340,8 +3314,6 @@ static const char *const programs[] = {
     "print(A.y.strings, A.y.interpolations[0].expression)\n"
     "print([i for i in range(2 ** 70, 2 ** 70 + 2)], list(enumerate('ab', 2 ** 70)))\n",
 
-    /* A backtracking parse that clears a failed allocation's error still
-     * fails; functions rebuilt from code, generators and lazy imports. */
     "def outer(a, /, b, *c, d, **e):\n"
     "    def inner(): return a + b + len(c) + d + len(e) + g\n"
     "    return inner\n"
@@ -3379,8 +3351,6 @@ static const char *const programs[] = {
     "lazy from _spy import _tracked, _collect\n"
     "print(_tracked([]))\n",
 
-    /* sys is left to fuzz_oom and tests/oom FILE: importing it makes 5,000
-     * allocations, too many to sweep here. */
     "from _spy import _collect\n"
     "class N:\n"
     "    def __init__(self): self.me = self\n"
@@ -3389,7 +3359,6 @@ static const char *const programs[] = {
     "del n\n"
     "print(_collect() > 0)\n",
 
-    /* Cleanup after a value or block the context reuses fails. */
     "print({1: 2}.popitem(), list(range(10**30, 10**30 + 2)), t\"a{1}b\".strings)\n"
     "def diff(a, b, *, c=1): return a - b\n"
     "swapped = type(diff)(diff.__code__.replace(co_varnames=(\"b\", \"a\", \"c\")), {}, \"s\", (1, 2), None, {\"c\": 3})\n"
@@ -3422,8 +3391,6 @@ static const char *const programs[] = {
     "c = co()\n"
     "print(c.cr_origin is not None)\n"
     "c.close()\n",
-    /* iter() of an instance enters its Python __iter__ from C (callk);
-     * co_names walks a comprehension's later clauses. */
     "class I:\n"
     "    def __iter__(self):\n"
     "        for i in range(1): pass\n"
@@ -3434,9 +3401,6 @@ static const char *const programs[] = {
     "print(f())\n"
     "def g(): return [x for x in a for y in x.b if y.c]\n"
     "print(g.__code__.co_names)\n",
-    /* Machine continuations whose state allocation may fail: a split()
-     * condition's Python truth, a range count's Python __eq__, complex()'s
-     * __complex__, filter()'s test and __exit__'s truth. */
     "class T:\n"
     "    def __bool__(self): return True\n"
     "class EqAll:\n"
@@ -3450,7 +3414,6 @@ static const char *const programs[] = {
     "print(eg.split(lambda e: T())[0] is not None, range(5).count(EqAll()))\n"
     "print(complex(C()), list(filter(lambda x: T(), [1])))\n"
     "with Ex(): raise KeyError\n",
-    /* A group's saved repr of a custom sequence, then its message's Python __repr__. */
     "class M(str):\n"
     "    def __repr__(self): return 'M!'\n"
     "class Seq:\n"
@@ -3459,14 +3422,12 @@ static const char *const programs[] = {
     "    def __getitem__(s, i): return s.l[i]\n"
     "    def __repr__(s): return 'Seq'\n"
     "print(repr(ExceptionGroup(M('g'), Seq([ValueError(1)]))))\n",
-    /* A dict view's reflected |= after the target's Python __or__ declines. */
     "class D:\n"
     "    def __iter__(self): return iter([3])\n"
     "    def __or__(self, o): return NotImplemented\n"
     "y = D()\n"
     "y |= {1: 2}.keys()\n"
     "print(sorted(y))\n",
-    /* Format fields whose item and attribute reads call Python. */
     "class FG:\n"
     "    def __getitem__(self, k):\n"
     "        for i in range(1): pass\n"
@@ -3481,7 +3442,6 @@ static const char *const programs[] = {
     "    return ['{0[ab]}|{0[3]}|{1.p}|{1.q}'.format(FG(), FA()), ['{x[k]!r:{w}}'.format(x=FG(), w=6), "
     "['{0[a]:>{0[1]}}'.format(FG()), '{0.p}{0[c]}'.format(type('M', (FA, FG), {})())]]]\n"
     "print(fg())\n",
-    /* Their conversions, nested specs and Python __format__. */
     "class R:\n"
     "    def __repr__(self):\n"
     "        for i in range(1): pass\n"
@@ -3505,8 +3465,6 @@ static const char *const programs[] = {
     "def fc():\n"
     "    return ['{0[f]:x}|{0[f]:{0[3]}}'.format(FG()), '{0[r]:{1}}|{0[l]:{1}}|{2:{1}}|{0[l]!s:{1}}'.format(FG(), '', [R()]), '{0[r]!r}|{0[r]!s:>3}|{1.r!r}|{1.r!s}|{0[x]!r}'.format(FG(), FA()), ['{0[r]!a:{0[3]}}'.format(FG())]]\n"
     "print(fc())\n",
-    /* A zip or map subclass of more iterables than a class call converts
-     * (adapter_owner) makes its instance as the builtin's call (adapter_step). */
     "class W:\n"
     "    def __iter__(self):\n"
     "        for i in range(1): pass\n"
@@ -3518,12 +3476,10 @@ static const char *const programs[] = {
     "    m = M(lambda *a: sum(a), W(), W(), W(), W(), W(), W(), W(), W(), W())\n"
     "    return [type(z).__name__, list(z)[0], type(m).__name__, list(m)]\n"
     "print(f())\n",
-    /* A function's first intrinsic loads them on the machine. */
     "def f():\n"
     "    for i in range(1): pass\n"
     "    return len(repr(list[int]))\n"
     "print(f())\n",
-    /* int.from_bytes given a Python __buffer__ exporter by keyword copies its view (from_bytes_exported) */
     "class B:\n"
     "    def __buffer__(self, flags):\n"
     "        for _ in (): pass\n"
@@ -3531,21 +3487,18 @@ static const char *const programs[] = {
     "    def __release_buffer__(self, view):\n"
     "        for _ in (): pass\n"
     "print(int.from_bytes(bytes=B()))\n",
-    /* A name read through a namespace key with a Python __eq__ (name_walk), a suite on its header's line and a generic class's bases */
     "class K:\n"
     "    def __hash__(self): return hash('y')\n"
     "    def __eq__(self, o):\n"
     "        for i in range(1): pass\n"
     "        return o == 'y'\n"
     "exec(\"def f():\\n    if y: a = y; b = a\\n    return b\\nclass C[T](dict, metaclass=type): pass\\nprint(f(), C.__type_params__)\\n\", {K(): 1, 'print': print, 'dict': dict, 'type': type})\n",
-    /* A __bases__ assignment rebuilds the MROs (bases_begin) */
     "class A: pass\n"
     "class B: pass\n"
     "class C(A): pass\n"
     "class D(C): pass\n"
     "C.__bases__ = (B,)\n"
     "print(D.__mro__)\n",
-    /* %-formatting by a Python __getitem__ (percent_build) and in of tuples with a Python __eq__ (search_call) */
     "class M:\n"
     "    def __getitem__(self, k):\n"
     "        for i in range(1): pass\n"
@@ -3556,12 +3509,10 @@ static const char *const programs[] = {
     "        return True\n"
     "def f(): return '%(a)s-%(b)r' % M(), (1, P()) in [(1, P())]\n"
     "print(f())\n",
-    /* A range's index past the cached ints (range_go) */
     "class X:\n"
     "    def __eq__(self, o): return o == 258\n"
     "def f(): return range(259).index(X())\n"
     "print(f())\n",
-    /* A collection's Python weak reference callbacks and finalizers (collect_go) */
     "from _spy import _weak_bind, _collect, _collection_limit\n"
     "_collection_limit(0)\n"
     "class R: pass\n"
@@ -3584,9 +3535,6 @@ static const char *const programs[] = {
     "    a = _collect()\n"
     "    return log, a\n"
     "print(f())\n",
-    /* A weak reference whose __callback__ cannot be cleared, its key a str
-     * whose __eq__ raises: reported, in a collection with a finalizer
-     * (collect_go) and on its own (finalizer_call) */
     "from _spy import _weak_bind, _collect, _collection_limit\n"
     "_collection_limit(0)\n"
     "armed = []\n"
@@ -3613,7 +3561,6 @@ static const char *const programs[] = {
     "    armed.clear()\n"
     "    return log, r.__dict__\n"
     "print(f(True), f(False))\n",
-    /* A with statement's __exit__ result with a Python __bool__ (with_truth) */
     "class T:\n"
     "    def __bool__(self):\n"
     "        for _ in (): pass\n"
@@ -3625,7 +3572,6 @@ static const char *const programs[] = {
     "    with M(): raise ValueError\n"
     "    return 1\n"
     "print(f())\n",
-    /* A throw of a class whose __new__ makes another class's instance (throw_called) */
     "class E(Exception):\n"
     "    def __new__(cls, *a):\n"
     "        for _ in (): pass\n"
@@ -3637,7 +3583,6 @@ static const char *const programs[] = {
     "def f():\n"
     "    it = g(); next(it); return it.throw(E)\n"
     "print(f())\n",
-    /* Closing a coroutine waiting on an anext() awaitable (anext_relay_k) */
     "class A:\n"
     "    def __await__(self):\n"
     "        for i in range(1): pass\n"
@@ -3654,13 +3599,11 @@ static const char *const programs[] = {
     "    c.close()\n"
     "    return a\n"
     "print(f())\n",
-    /* A lazy from-import of two names (lazy_import_call) */
     "lazy from _spy import _tracked, _collect\n"
     "lazy import _spy\n"
     "def f():\n"
     "    return _tracked([]), _spy._tracked(1)\n"
     "print(f())\n",
-    /* A GeneratorExit throw with refused arguments into a yield from (exit_refused) */
     "def inner():\n"
     "    yield 1\n"
     "    yield 2\n"
@@ -3679,7 +3622,6 @@ static const char *const programs[] = {
     "        out.append(next(it, 'end'))\n"
     "    return out\n"
     "print(f())\n",
-    /* A bytearray slice store and a repetition by Python __index__ (index_returned, operator_returned) */
     "class I:\n"
     "    def __init__(self, n): self.n = n\n"
     "    def __index__(self):\n"
@@ -3697,7 +3639,6 @@ static const char *const programs[] = {
     "        return NotImplemented\n"
     "def h(): return J(2) * [1], J(2) * 'ab'\n"
     "print(h())\n",
-    /* Set methods of sets whose items compare by a Python __eq__ (chain_step) */
     "class P:\n"
     "    def __hash__(self): return 1\n"
     "    def __eq__(self, o):\n"
@@ -3707,7 +3648,6 @@ static const char *const programs[] = {
     "    s = {P()}\n"
     "    return len(s.union({P()}, {P()})), len(s.intersection({P()}, {P()})), len(s.symmetric_difference({P(): 1})), len({1, 2} - set(range(40)))\n"
     "print(f())\n",
-    /* Machine-stack pushes at each depth, so that one grows the stack: a conversion (convert_call), a set chain (chain_step), a descriptor's special method (special_env) and a delegate's __getattr__ send (delegate_next) */
     "class P:\n"
     "    def __hash__(self): return 1\n"
     "    def __eq__(self, o):\n"
@@ -3738,7 +3678,6 @@ static const char *const programs[] = {
     "    it = ns['h'](); next(it)\n"
     "    out.append((list(ns['g']())[0][-3:], it.send(5)))\n"
     "print(out[0], out[-1], len(out))\n",
-    /* __orig_bases__ stored by a namespace's Python __setitem__ (orig_setter), a statement's and __build_class__'s */
     "class L(dict):\n"
     "    def __setitem__(self, k, v):\n"
     "        for _ in (): pass\n"
@@ -3750,7 +3689,6 @@ static const char *const programs[] = {
     "    def __mro_entries__(self, bases): return (object,)\n"
     "class C(E(), metaclass=M): pass\n"
     "print(C.__orig_bases__ is not None, __build_class__(lambda: None, 'K', E(), metaclass=M).__name__)\n",
-    /* A set built of keys whose __hash__ is a descriptor with a Python __get__ (consumer_hashed) */
     "class G:\n"
     "    def __get__(self, obj, owner):\n"
     "        for _ in (): pass\n"
@@ -3758,7 +3696,6 @@ static const char *const programs[] = {
     "class A:\n"
     "    __hash__ = G()\n"
     "print(len(set([A(), A()])), len(dict.fromkeys([A()])))\n",
-    /* compile(), eval() and exec() of a Python __buffer__'s copy (source_exported), released first (source_released) */
     "class X:\n"
     "    def __init__(self, d): self.d = d\n"
     "    def __buffer__(self, flags): return memoryview(self.d)\n"
@@ -3766,11 +3703,6 @@ static const char *const programs[] = {
     "ns = {}\n"
     "exec(X(b'def f():\\n    return 3\\nb = f()'), ns)\n"
     "print(ns['b'], eval(X(b'1 + 2')), eval(compile(X(b'4'), 'f', 'eval')))\n",
-    /* Steps that push their state as they begin, at every depth of a fresh
-     * generator's stack up to 11, so that one of them grows it: a discard
-     * chain (chain_step), a search pairing tuples (search_call), a
-     * repetition by an __index__ descriptor's Python __get__ once a Python
-     * __mul__ declined (special_env, operator_returned). */
     "class A:\n"
     "    def __hash__(self): return 1\n"
     "    def __eq__(self, o):\n"
@@ -3787,13 +3719,10 @@ static const char *const programs[] = {
     "exec(''.join(f'def g{j}_{k}(s, t):\\n    yield ({\"0, \" * j}{e},)\\n' for j in range(12) for k, e in enumerate(steps)))\n"
     "gens = [f({A()}, {A()} | set(range(20))) for n, f in list(globals().items()) if n[:1] == 'g' and n[1:2].isdigit()]\n"
     "print(sum(len(next(g)) for g in gens))\n",
-    /* A class statement under a __build_class__ of the globals' own builtins (builder_arguments) */
     "def build(body, name, *bases): return name, len(bases)\n"
     "g = {'__builtins__': {'__build_class__': build}, 'A': int, 'B': str}\n"
     "exec('class C(A, B): pass\\nr = C', g)\n"
     "print(g['r'])\n",
-    /* athrow() of a class whose Python __new__ makes another exception,
-     * so that it is called again with it (throw_called) */
     "class W(Exception):\n"
     "    def __new__(cls, *args):\n"
     "        for _ in (): pass\n"
@@ -3807,9 +3736,6 @@ static const char *const programs[] = {
     "    return await a.athrow(W)\n"
     "try: main().send(None)\n"
     "except StopIteration as e: print(e.value)\n",
-    /* A send passed on to a delegate whose __getattr__ gives the method,
-     * the value pushed at every depth of a fresh generator's stack up to
-     * 11, so that one push grows it (delegate_next) */
     "class D:\n"
     "    def __iter__(self): return self\n"
     "    def __next__(self): return 1\n"
@@ -3820,9 +3746,6 @@ static const char *const programs[] = {
     "gens = [f() for n, f in list(globals().items()) if n[:1] == 'g' and n[1:].isdigit()]\n"
     "for g in gens: next(g)\n"
     "print(sum(g.send(2) for g in gens))\n",
-    /* A yield from a filter of None whose item's truth is a Python
-     * __bool__, its call pushed at every depth of a fresh generator's stack
-     * up to 11, so that one push grows it (convert_call) */
     "class B:\n"
     "    def __bool__(self):\n"
     "        for _ in (): pass\n"
@@ -3830,10 +3753,6 @@ static const char *const programs[] = {
     "exec(''.join(f'def g{j}(it):\\n    yield ({\"0, \" * j}(yield from it),)\\n' for j in range(12)))\n"
     "gens = [f(filter(None, [B()])) for n, f in list(globals().items()) if n[:1] == 'g' and n[1:].isdigit()]\n"
     "print(sum(isinstance(next(g), B) for g in gens))\n",
-    /* A weak reference's Python callback, its target dying as an
-     * assignment expression rebinds its last name, its reference and
-     * callback pushed at every depth of a fresh generator's stack up to
-     * 12, so that one push grows it (finalizer_call) */
     "from _spy import _weak_bind\n"
     "class R: pass\n"
     "class O: pass\n"
@@ -3867,8 +3786,6 @@ static char *read_file(const char *path) {
     return s;
 }
 
-/* Fail each allocation of source after the first `from`, up to the first
- * `upto` (0: all): once, then from there on. */
 static size_t check(const char *source, const char *name, size_t from, size_t upto) {
     int status;
     fail = 0;
@@ -3910,15 +3827,12 @@ static size_t check(const char *source, const char *name, size_t from, size_t up
 int main(int argc, char **argv) {
     const char *library = NULL;
     if (argc > 2 && !strcmp(argv[1], "--native")) { library = argv[2]; argv += 2; argc -= 2; }
-    /* The empty program covers creating and freeing a context; the others
-     * fail only what they allocate after that. */
     size_t from = check("", "<empty>", 0, 0);
     native = library;
     if (native) check("import fib\nprint(fib.fib(30))\n", "<native>", from, 0);
     native = NULL;
     imported = "'''A module of source.'''\nvalue = [i * i for i in range(3)]\n";
     if (argc == 1) check("import imported\nfrom imported import value\nprint(imported.value is value)\n", "<import>", from, 0);
-    /* __import__ called on the machine loads it there (module_loadk). */
     if (argc == 1)
         check("def f():\n    m = __import__('imported')\n    return m.value, __import__('imported', None, None, ['value']).value is m.value\n"
               "print(f())\n", "<__import__>", from, 0);
@@ -3933,13 +3847,8 @@ int main(int argc, char **argv) {
         snprintf(name, sizeof name, "<program %zu>", i + 1);
         check(programs[i], name, from, 0);
     }
-    /* The intrinsics make 22,000 allocations when first used; the first are
-     * the module they run in. */
     if (argc == 1) check("print(list[int])\n", "<intrinsics>", from, from + 400);
-    /* So are they when a step first needs them, on its machine (intrinsics_k). */
     if (argc == 1) check("class A: pass\nprint(A().__reduce_ex__(1)[0].__name__)\n", "<intrinsics on a machine>", from, from + 400);
-    /* Their last end the load, run on the machine, and the steps that
-     * needed them run again. */
     static const char generics[] = "def f[T](x=int):\n    class C[U]: pass\n    type A = list[T]\n"
                                    "    return [x | None, C.__type_params__, A.__value__]\nprint(f())\n";
     if (argc == 1) {

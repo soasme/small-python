@@ -1,5 +1,3 @@
-/* A native module linked by hand, built for the spy version BUILT, whose
- * init is INIT. */
 #include "spy-module.h"
 
 SPY_EXPORT SPYModuleLink spy_module = {BUILT, NULL};

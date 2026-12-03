@@ -1,9 +1,3 @@
-/* Contexts are independent: threads that each own one run at once, sharing
- * nothing but a native module, which they all load at once. Under
- * ThreadSanitizer (make CC=clang SANITIZERS=thread sanitize) any
- * process-global state the engine writes is reported as a race.
- *
- * usage: tests/threads LIBRARY   (a native module defining fib) */
 #include "../spy.h"
 #include "../spy-std.h"
 

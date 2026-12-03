@@ -1,5 +1,3 @@
-/* Compile arbitrary bytes with compile() without running them: the source
- * decoder, lexer, parser, and compiler. The first byte picks the mode. */
 #include "fuzz_common.h"
 
 #include <string.h>

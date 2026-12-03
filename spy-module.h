@@ -1,5 +1,3 @@
-/* Generated from spy.h by tools/api.py; run make api-reference after editing
- * spy.h. */
 #ifndef SPY_MODULE_H
 #define SPY_MODULE_H
 
@@ -9,22 +7,6 @@
 extern "C" {
 #endif
 
-/* == Native modules ==
- * A native module is a shared library defining one module, which a host
- * loads with spy_std_load_native (spy-std.h), as the spy command loads
- * NAME.so (NAME.dll on Windows) found beside its sources. Its source includes
- * this header and marks the module's init, a SPYModuleInit named spy_init_
- * and the module's last name, with SPY_MODULE:
- *
- *     SPY_MODULE int spy_init_fib(SPYContext *c, SPYValue *module) { ... }
- *
- * Compiled with SPY_SHARED_MODULE defined, the library calls spy.h through
- * the table its host sets in spy_module, so it needs no symbol from the
- * engine and loads into statically linked hosts too. Without it, the same
- * source is a C module that a host links and registers with spy_new_module. */
-
-/* Every spy.h function. Entries are only appended, so a module runs on any
- * compatible engine (manual 3.4.8) as new as its header or newer. */
 typedef struct SPYModuleAPI {
     const char *(*spy_version)(void);
     SPYContext *(*spy_context_new)(void);
@@ -99,7 +81,6 @@ typedef struct SPYModuleAPI {
     SPYValue *(*spy_resume)(SPYContext *);
     SPYValue *(*spy_callk)(SPYContext *, SPYValue *callee, size_t argc, SPYValue *const *argv, SPYContinuation k, SPYValue *state);
 } SPYModuleAPI;
-/* The table's functions in its order, for the host that fills it. */
 #define SPY_MODULE_FUNCTIONS(X) \
     X(spy_version) \
     X(spy_context_new) \
@@ -174,8 +155,6 @@ typedef struct SPYModuleAPI {
     X(spy_resume) \
     X(spy_callk)
 
-/* What a shared module exports beside its init: the version of the header it
- * was built with, and the table its host sets before calling the init. */
 typedef struct SPYModuleLink { const char *version; const SPYModuleAPI *api; } SPYModuleLink;
 
 #ifdef SPY_SHARED_MODULE

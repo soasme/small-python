@@ -1,8 +1,3 @@
-/* Run arbitrary source with an allocation failing, as tests/oom does for
- * each allocation of a fixed set of programs: the first two bytes pick which
- * of the allocations the program makes after context creation fails, and
- * with the top bit set every later one too; the rest is the program. Every
- * run must end cleanly and free everything it allocated. */
 #define main oom_main
 #include "../tests/oom.c"
 #undef main

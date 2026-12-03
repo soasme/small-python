@@ -1,14 +1,9 @@
-/* The raylib module pong.py imports. spyc compiles it into the game and
- * registers spy_init_raylib before pong.py runs; spyc finds it for
- * `import raylib`. */
 #include "spy-module.h"
 
 #include <raylib.h>
 #include <stdarg.h>
 #include <string.h>
 
-/* Convert positional arguments by format: 'n' number (double), 's' string,
- * 'c' color, an (r, g, b) or (r, g, b, a) sequence of integers. */
 static int args(SPYContext *c, size_t argc, SPYValue *const *argv, SPYValue *kw, const char *format, ...) {
     if (kw || argc != strlen(format)) { spy_error(c, "TypeError", "wrong number of arguments"); return -1; }
     va_list out;

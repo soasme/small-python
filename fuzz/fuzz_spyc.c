@@ -1,8 +1,3 @@
-/* Bundle arbitrary programs with spyc: import discovery, the module search,
- * --minify, and the generated C, metafile, and dependency rule. spyc's
- * main, compiled as spyc_main, runs its Python over this engine. The input
- * is a small tree, split at each line "#--": the entry main.py, then a.py,
- * pkg/__init__.py, and pkg/b.py. The first byte picks the options. */
 #define _XOPEN_SOURCE 700
 #if defined(__APPLE__)
 #define _DARWIN_C_SOURCE
@@ -69,7 +64,6 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     argv[argc++] = "-o"; argv[argc++] = output;
     argv[argc++] = entry;
     argv[argc] = NULL;
-    /* spyc's output is the fuzzer's noise. */
     FILE *out = freopen("/dev/null", "w", stdout);
     (void)out;
     spyc_main(argc, argv);
