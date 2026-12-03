@@ -2972,9 +2972,7 @@ static SPYValue *name_walk(SPYContext *c, Machine *m, SPYValue *env, SPYValue *e
             if (symbol && (symbol->flags & S_LOCAL) && !(symbol->flags & (S_GLOBAL | S_NONLOCAL)))
                 return name_walk(c, m, env, module_env(c, e), name, 1, 0, NULL, k, ctx);
         }
-        if (v && v->type == SPY_LAZY_IMPORT && lazy_reifies(e)) {
-            if (m) return lazy_reifyk(c, m, e, text, v, k, ctx);
-        }
+        if (v && v->type == SPY_LAZY_IMPORT && lazy_reifies(e)) return lazy_reifyk(c, m, e, text, v, k, ctx);
         if (v) return k(c, m, ctx, name_bound(c, env, e, v, text));
     }
     return k(c, m, ctx, name_error(c, text, 0));
@@ -10493,8 +10491,7 @@ static SPYValue *iterator_length_hint_call(SPYContext *c, size_t argc, SPYValue 
         return errorf(c, "TypeError", "descriptor '__length_hint__' for '%s' objects doesn't apply to a '%s' object", owner_name, type_name(argv[0]));
     if (argc != 1) return errorf(c, "TypeError", "%s.__length_hint__() takes no arguments (%zu given)", owner_name, argc - 1);
     SPYValue *function = iterator_sized(c, v);
-    Machine *m = function ? step_machine(c) : NULL;
-    if (m) return callk(c, m, function, 1, (SPYValue *[]){spy_retain(v->as.iterator.source)}, length_hint_sized, spy_retain(v));
+    if (function) return callk(c, step_machine(c), function, 1, (SPYValue *[]){spy_retain(v->as.iterator.source)}, length_hint_sized, spy_retain(v));
     return iterator_length_hint(c, v);
 }
 static SPYValue *length_hinted(SPYContext *c, Machine *m, SPYValue *o, SPYValue *hint) {
@@ -11073,7 +11070,7 @@ static SPYValue *dict_subscript(SPYContext *c, Machine *m, SPYValue *dict, SPYVa
     if (self->type == SPY_INSTANCE) {
         SPYValue *missing = special_method(c, self, "__missing__");
         if (missing) {
-            SPYValue *result = m ? callk(c, m, missing, 1, (SPYValue *[]){spy_retain(key)}, unchanged, NULL) : call(c, missing, 1, &key);
+            SPYValue *result = callk(c, m, missing, 1, (SPYValue *[]){spy_retain(key)}, unchanged, NULL);
             spy_release(missing); return result;
         }
     }
@@ -12730,10 +12727,7 @@ static SPYValue *method_wrapper_on(SPYContext *c, Machine *m, SPYValue *function
     v->as.wrapper.function = spy_retain(function);
     v->as.wrapper.user = user;
     if (!(v->as.wrapper.attributes = value_new(c, SPY_DICT))) { spy_release(v); return NULL; }
-    if (m) return wrapper_copy_next(c, m, v, 0);
-    for (size_t i = 0; i < sizeof(wrapper_names) / sizeof(*wrapper_names); i++)
-        if (wrapper_copy(c, v, i, attribute(c, function, wrapper_names[i]))) { spy_release(v); return NULL; }
-    return v;
+    return wrapper_copy_next(c, m, v, 0);
 }
 static SPYValue *method_wrapper(SPYContext *c, SPYValue *function, int type) {
     return method_wrapper_on(c, NULL, function, type, 0);
@@ -18428,10 +18422,9 @@ static SPYValue *frozendict_construct(SPYContext *c, size_t argc, SPYValue *cons
     if (argc > 1) return errorf(c, "TypeError", "frozendict expected at most 1 argument, got %zu", argc);
     SPYValue *dict = value_new(c, SPY_FROZENDICT);
     if (!dict) return NULL;
-    Machine *m = rehash && keywords ? step_machine(c) : NULL;
     if (argc && dict_update(c, dict, argv[0])) { spy_release(dict); return NULL; }
-    if (m) return keys_from(c, m, dict, spy_retain(keywords), 0);
-    if (keywords && (rehash ? keywords_set : extend_display)(c, dict, keywords)) { spy_release(dict); return NULL; }
+    if (rehash && keywords) return keys_from(c, step_machine(c), dict, spy_retain(keywords), 0);
+    if (keywords && extend_display(c, dict, keywords)) { spy_release(dict); return NULL; }
     return dict;
 }
 static SPYValue *finalizer(SPYContext *);
@@ -19909,6 +19902,8 @@ static SPYValue *conversion_absent(SPYContext *, SPYValue *, SPYValue *);
 static SPYValue *special_env(SPYContext *, Machine *, SPYValue *, SPYValue *, SPYValue *, SPYValue *, SPYValue **);
 static SPYValue *callk(SPYContext *, Machine *, SPYValue *, size_t, SPYValue **, Continuation, SPYValue *);
 static SPYValue *callk_keywords(SPYContext *, Machine *, SPYValue *, size_t, SPYValue **, SPYValue *, Continuation, SPYValue *);
+static SPYValue *run_function(SPYContext *, SPYValue *, SPYValue *);
+static SPYValue *call_result(SPYContext *, SPYValue *);
 static SPYValue *described_new(SPYContext *c, SPYValue *cls, int called) {
     SPYValue *meta = cls->as.map.meta, *allocator;
     if (cls->as.map.native || !cls->as.map.mro || (!called && meta && class_lookup(meta, "__call__") != name_local(c->types[SPY_CLASS], "__call__")) ||
@@ -20141,14 +20136,17 @@ static NO_INLINE SPYValue *callk_keywords(SPYContext *c, Machine *m, SPYValue *f
         SPYValue *result = class_callk(c, m, fn, argc, argv, k, ctx);
         if (result || c->k_fn || c->error_type[0]) return result;
     }
-    if (m && machine_function(c, function) && (!n || argc < 9)) {
+    if (machine_function(c, function) && (!n || argc < 9)) {
         SPYValue *args[9], **given = argv;
         if (n) {
             args[0] = spy_retain(fn->type == SPY_METHOD ? fn->as.method.self : fn);
             if (argc) memcpy(args + 1, argv, argc * sizeof(*argv));
             given = args;
         }
-        if (!(c->k_env = function_env(c, function, n + argc, given, keywords, 1))) return k(c, m, ctx, NULL);
+        if (!m && deeper(c, " while calling a Python object")) { release_all(n + argc, given); return k(c, m, ctx, NULL); }
+        SPYValue *env = function_env(c, function, n + argc, given, keywords, 1);
+        if (!m) return k(c, m, ctx, call_result(c, env ? run_function(c, function, env) : NULL));
+        if (!(c->k_env = env)) return k(c, m, ctx, NULL);
         c->k_fn = spy_retain(function); c->k = k; c->k_ctx = ctx;
         return NULL;
     }
@@ -22821,26 +22819,6 @@ static int class_deferred(SPYContext *c, ClassState *s) {
            ((!outer || class_lookup(outer, "__call__") == name_local(c->types[SPY_CLASS], "__call__")) && native_slot_new(c, meta) &&
             (init = class_lookup(meta, "__init__")) && machine_function(c, init));
 }
-static SPYValue *make_class(SPYContext *c, SPYValue *function, SPYValue *name, SPYValue *bases, SPYValue *arguments) {
-    Scope *n = function->as.function.def;
-    ClassState s;
-    SPYValue *classcell = NULL, *cls, *body = NULL;
-    if (class_prepare(c, function->as.function.env, name, bases, arguments, NULL, &s, NULL, NULL, NULL)) return NULL;
-    if (n->kind != S_CLASS) spy_release(call(c, function, 0, NULL));
-    else {
-        Frame f = {function->as.function.env, function->as.function.unit, 0};
-        if (!class_body_begin(c, f.unit, n, s.env) && (body = function_new(c, &f, n))) {
-            body->as.function.attributes = spy_retain(s.env);
-            classcell = call_function(c, body, 0, NULL, NULL);
-            if (classcell == c->none) { spy_release(classcell); classcell = NULL; }
-        }
-        spy_release(body);
-    }
-    if (c->error_type[0]) { class_state_free(&s); spy_release(classcell); return NULL; }
-    cls = class_create(c, name, &s, classcell, NULL);
-    spy_release(classcell);
-    return cls;
-}
 static SPYValue *builder_arguments(SPYContext *c, Frame *f, Scope *n, SPYValue *name, SPYValue *bases) {
     SPYValue *body = function_new(c, f, n), *args = body ? value_new(c, SPY_TUPLE) : NULL;
     if (args && (sequence_append(c, args, body) || sequence_append(c, args, name) || extend_display(c, args, bases))) {
@@ -22896,8 +22874,7 @@ static SPYValue *build_class_builtin(SPYContext *c, size_t argc, SPYValue *const
     for (size_t i = 2; bases && i < argc && !c->error_type[0]; i++) sequence_append(c, bases, argv[i]);
     Machine *m = step_machine(c);
     if (bases && arguments && !c->error_type[0] && (!keywords || !extend_display(c, arguments, keywords))) {
-        if (m) return build_job(c, m, argv[0], argv[1], bases, arguments);
-        cls = make_class(c, argv[0], argv[1], bases, arguments);
+        return build_job(c, m, argv[0], argv[1], bases, arguments);
     }
     spy_release(bases); spy_release(arguments);
     return cls;
@@ -38853,9 +38830,8 @@ static SPYValue *directory_of(SPYContext *c, SPYValue *object, int plain) {
     SPYValue *carried = !plain && object ? builtin_base(c, object, "__dir__", NULL) : NULL;
     if (carried && carried->type == SPY_MODULE && carried != object) {
         SPYValue *d = object->type == SPY_INSTANCE ? class_lookup(object->as.map.parent, "__dict__") : NULL;
-        Machine *m = d && d->type == SPY_PROPERTY && descriptor_getter(c, d) ? step_machine(c) : NULL;
         spy_release(result); spy_release(names);
-        if (m) return descriptor_readk(c, m, d, object, directory_read, spy_retain(carried));
+        if (d && d->type == SPY_PROPERTY && descriptor_getter(c, d)) return descriptor_readk(c, step_machine(c), d, object, directory_read, spy_retain(carried));
         return directory_read(c, step_machine(c), spy_retain(carried), attribute(c, object, "__dict__"));
     }
     SPYValue *method = !plain && object && object->type == SPY_INSTANCE ? special_method(c, object, "__dir__") : NULL;
@@ -40603,12 +40579,7 @@ static SPYValue *bytes_fromhex(SPYContext *c, size_t argc, SPYValue *const *argv
             spy_bytes(c, out.data ? out.data : "", out.len);
     }
     mem_free(out.data); spy_release(copy);
-    Machine *m = result && argv[0] != c->types[(int)(intptr_t)data] ? step_machine(c) : NULL;
-    if (m) return subclass_called(c, m, spy_retain(argv[0]), result);
-    if (result && argv[0] != c->types[(int)(intptr_t)data]) {
-        SPYValue *converted = call(c, argv[0], 1, &result);
-        spy_release(result); result = converted;
-    }
+    if (result && argv[0] != c->types[(int)(intptr_t)data]) return subclass_called(c, step_machine(c), spy_retain(argv[0]), result);
     return result;
 }
 static SPYValue *str_maketrans(SPYContext *c, size_t argc, SPYValue *const *argv, SPYValue *keywords, void *data) {
@@ -41003,8 +40974,7 @@ static SPYValue *lazy_import_resolve(SPYContext *c, size_t argc, SPYValue *const
     (void)data;
     if (parse_arguments(c, "resolve", argc - 1, argv + 1, keywords, NULL, 0, 0, 0, NULL)) return NULL;
     if (argv[0]->type != SPY_LAZY_IMPORT) return spy_error(c, "TypeError", "descriptor 'resolve' requires a 'lazy_import' object");
-    Machine *m = step_machine(c);
-    return m ? lazy_resolvek(c, m, argv[0], unchanged, NULL) : lazy_resolve(c, argv[0]);
+    return lazy_resolvek(c, step_machine(c), argv[0], unchanged, NULL);
 }
 static SPYValue *float_getformat(SPYContext *c, size_t argc, SPYValue *const *argv, SPYValue *keywords, void *data) {
     (void)data;
@@ -41073,12 +41043,7 @@ static SPYValue *float_fromhex(SPYContext *c, size_t argc, SPYValue *const *argv
         if (isinf(value)) return spy_error(c, "OverflowError", "hexadecimal value too large to represent as a float");
     }
     SPYValue *result = spy_float(c, negative ? -value : value);
-    Machine *m = result && argv[0] != c->types[SPY_FLOAT] ? step_machine(c) : NULL;
-    if (m) return subclass_called(c, m, spy_retain(argv[0]), result);
-    if (result && argv[0] != c->types[SPY_FLOAT]) {
-        SPYValue *converted = call(c, argv[0], 1, &result);
-        spy_release(result); result = converted;
-    }
+    if (result && argv[0] != c->types[SPY_FLOAT]) return subclass_called(c, step_machine(c), spy_retain(argv[0]), result);
     return result;
 }
 static SPYValue *fromkeys_found(SPYContext *, Machine *, SPYValue *, SPYValue *);
@@ -45124,8 +45089,7 @@ static SPYValue *call_module_code(SPYContext *c, SPYValue *fn, size_t argc, SPYV
         if (!class_body_begin(c, unit, def, env) && (body = function_new(c, &frame, def))) body->as.function.attributes = spy_retain(env);
         spy_release(env);
         if (!body) return NULL;
-        Machine *m = step_machine(c);
-        SPYValue *result = m ? callk(c, m, body, 0, NULL, code_returned, spy_bool(c, 1)) : call_function(c, body, 0, NULL, NULL);
+        SPYValue *result = callk(c, step_machine(c), body, 0, NULL, code_returned, spy_bool(c, 1));
         spy_release(body);
         return result;
     }
@@ -45694,9 +45658,7 @@ static SPYValue *builtin_keywords(SPYContext *c, size_t argc, SPYValue *const *a
                           owner->as.native.name ? owner->as.native.name->as.string.data : "builtin");
     }
     SPYValue *value = builtin(c, argc, argv, (void *)(intptr_t)id);
-    Machine *m = value && id == B_DICT && keywords ? step_machine(c) : NULL;
-    if (m) return keys_from(c, m, value, spy_retain(keywords), 0);
-    if (value && id == B_DICT && keywords && keywords_set(c, value, keywords)) { spy_release(value); return NULL; }
+    if (value && id == B_DICT && keywords) return keys_from(c, step_machine(c), value, spy_retain(keywords), 0);
     return value;
 }
 typedef SPYValue *(*NativeMethod)(SPYContext *, size_t, SPYValue *const *, SPYValue *, void *);
@@ -46338,12 +46300,7 @@ static SPYValue *slot_call(SPYContext *c, size_t argc, SPYValue *const *argv, SP
         if (!slot_accepts(c, type, argv[0]) || (type != SPY_FLOAT && type != SPY_COMPLEX && type != SPY_INT &&
             builtin_type_id(c, value_class(c, other)) != type && type != SPY_SET && type != SPY_FROZENSET && type != SPY_BYTES && type != SPY_BYTEARRAY))
             return spy_retain(c->not_implemented);
-        {
-            static const int tokens[] = {'<', T_LE, T_EQ, T_NE, '>', T_GE};
-            Machine *m = step_machine(c);
-            if (m) return comparek(c, m, spy_retain(value), spy_retain(other), op, slot_compared, NULL);
-            return slot_result(c, comparison(c, tokens[op], value, other));
-        }
+        return comparek(c, step_machine(c), spy_retain(value), spy_retain(other), op, slot_compared, NULL);
     case SLOT_UNARY: return unary(c, op, value);
     case SLOT_BUILTIN: {
         SPYValue *args[] = {value, argc ? argv[0] : NULL, argc > 1 ? argv[1] : NULL};
