@@ -3990,7 +3990,7 @@ typedef struct Parser {
     size_t last_line;
     int module_begun, last_value, module;
     int unevaluated;
-    Node *annotate;
+    Scope *annotate;
 } Parser;
 static Node *emit_parsed(Parser *, Node *, size_t);
 static int event_into(SPYContext *, Events *, int, unsigned, Scope *);
@@ -6852,7 +6852,7 @@ static Node *annotation_function(Parser *p, Node *owner, Node *entries, size_t l
 }
 static Program *annotate_begin(SPYContext *, Scope *, size_t, int);
 static void annotate_entry(Parser *, Program *, int, Node *);
-static int annotate_end(Parser *, Node *, Scope *, Node **);
+static int annotate_end(Parser *, Node *, Scope *, Scope **);
 static int annotated(Parser *p, Node *n) {
     if (!p->collecting) return 0;
     p->annotated = 1; p->conditional_annotations |= p->conditional > 0;
@@ -6875,7 +6875,7 @@ static Annotations collect_begin(Parser *p, int collecting, int conditional) {
     p->annotated = p->conditional_annotations = 0;
     return saved;
 }
-static int collect_end(Parser *p, Node *owner, Node **out, Annotations saved) {
+static int collect_end(Parser *p, Node *owner, Scope **out, Annotations saved) {
     int annotated = p->annotated, conditional = p->conditional_annotations;
     p->collecting = saved.collecting; p->conditional = saved.conditional; p->annotation_index = saved.index;
     p->annotated = saved.annotated; p->conditional_annotations = saved.conditional_annotations;
@@ -7649,7 +7649,7 @@ static Node *statement_body(Parser *p, int emits) {
         p->scope = n->scope;
         int body = p->body.program && suite_after(p, "class definition", n->line);
         p->definition = definition; p->returned = returned; p->scope = scope;
-        if (body_end(p, body, enclosing) || collect_end(p, n, &n->annotate, annotations)) return NULL;
+        if (body_end(p, body, enclosing) || collect_end(p, n, &(Scope *){NULL}, annotations)) return NULL;
         if (n->scope) scope_define(n);
         p->private_name = private_name;
         name->flags &= ~F_KEEP;
@@ -9153,7 +9153,7 @@ static Scope *scope_new(SPYContext *c, Scope *parent, int kind) {
 static void scope_define(Node *n) {
     Scope *s = n->scope;
     s->line = n->line; s->form = n->kind; s->op = s->op == 2 ? 2 : n->op; s->asynchronous = n->asynchronous; s->flags = n->flags;
-    s->annotate = n->annotate ? n->annotate->scope : NULL;
+    if (n->annotate) s->annotate = n->annotate->scope;
     s->generic = n->params ? n->params->scope : NULL;
     s->first_line = n->decorators ? n->decorators->line : n->line;
 }
@@ -16853,16 +16853,26 @@ static void annotate_entry(Parser *p, Program *program, int lazy, Node *entry) {
     apart_took(p, program, entry->a);
     annotation_steps(p->ctx, program, lazy, program->items[0].line, entry, start);
 }
-static int annotate_end(Parser *p, Node *owner, Scope *body, Node **out) {
+static int annotate_define(SPYContext *c, Scope *s, size_t line, Scope *owner, const char *name, const char *param, unsigned flags, int defaulted) {
+    s->line = s->first_line = line; s->form = N_DEF; s->flags = flags; s->annotate = owner;
+    if (!s->site.line) s->op = 0, s->site = (Site){NULL, line, NULL, NULL};
+    char *text = s->signature ? NULL : scope_text(c, s, param);
+    if (!s->signature && (!text || !(s->signature = allocate(c, 2 * sizeof(*s->signature))))) return -1;
+    if (text) s->signature[0] = (Parameter){text, NULL, P_POSONLY, defaulted};
+    if (!s->name && !(s->name = copy_text(c, name, strlen(name)))) return -1;
+    emit(c, s->flat, BC_NONE, NULL, 6); emit(c, s->flat, BC_FLOW, NULL, FLOW_RETURN);
+    return c->error_type[0] ? -1 : 0;
+}
+static int annotate_end(Parser *p, Node *owner, Scope *body, Scope **out) {
     Scope *annotate = body ? body->annotate : NULL;
     Program *program = annotate ? annotate->flat : NULL;
     if (!program) return 0;
     size_t line = owner ? owner->decorators ? owner->decorators->line : owner->line : body->line ? body->line : 1;
     program->items[0].line = (uint32_t)line;
-    if (!(*out = annotation_function(p, owner, NULL, line))) return -1;
-    (*out)->scope = annotate; scope_adopt(body, annotate); scope_define(*out);
-    emit(p->ctx, program, BC_FLOW, (*out)->b, FLOW_RETURN);
-    return p->ctx->error_type[0] || compile_generator(p->ctx, *out) ? -1 : 0;
+    scope_adopt(body, annotate);
+    emit_line(p->ctx, program, BC_FLOW, NULL, line, FLOW_RETURN);
+    *out = annotate;
+    return p->ctx->error_type[0] || annotate_define(p->ctx, annotate, line, owner ? owner->scope : NULL, "__annotate__", "format", F_ANNOTATE, 0) ? -1 : 0;
 }
 static int annotate_program(Parser *p, Node *fn) {
     SPYContext *c = p->ctx;
