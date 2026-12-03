@@ -38724,8 +38724,8 @@ static SPYValue *directory_read(SPYContext *c, Machine *m, SPYValue *module, SPY
     if (!dict && !c->error_type[0]) spy_error(c, "TypeError", "<module>.__dict__ is not a dictionary");
     for (size_t i = 0; dict && i < dict->as.map.len && !hook; i++)
         if (map_items(dict)[i].key->type == SPY_STRING && !strcmp(map_items(dict)[i].key->as.string.data, "__dir__")) hook = map_items(dict)[i].value;
-    if (hook && m) result = callk(c, m, hook, 0, NULL, directory_sorted, NULL);
-    else if (dict) result = directory_sorted(c, m, NULL, hook ? call(c, hook, 0, NULL) : spy_retain(dict));
+    if (hook) result = callk(c, m, hook, 0, NULL, directory_sorted, NULL);
+    else if (dict) result = directory_sorted(c, m, NULL, spy_retain(dict));
     spy_release(own); spy_release(module);
     return result;
 }
@@ -39267,17 +39267,14 @@ static SPYValue *reversed_read(SPYContext *c, Machine *m, SPYValue *ctx, SPYValu
     return result;
 }
 static SPYValue *mapping_reversed(SPYContext *c, Machine *m, SPYValue *mapping) {
-    SPYValue *method = m ? attribute_step(c, mapping, "__reversed__") : attribute(c, mapping, "__reversed__");
-    if (!method && m && c->fallback && !c->error_type[0]) {
+    SPYValue *method = attribute_step(c, mapping, "__reversed__");
+    if (!method && c->fallback && !c->error_type[0]) {
         SPYValue *function = c->fallback;
         c->fallback = NULL;
         return attribute_callk(c, m, mapping, "__reversed__", function, reversed_read, spy_none(c));
     }
     if (c->fallback) { spy_release(c->fallback); c->fallback = NULL; }
-    if (!method || m) return method ? reversed_read(c, m, spy_none(c), method) : NULL;
-    SPYValue *result = call(c, method, 0, NULL);
-    spy_release(method);
-    return result;
+    return method ? reversed_read(c, m, spy_none(c), method) : NULL;
 }
 static SPYValue *mappingproxy_method(SPYContext *c, size_t argc, SPYValue *const *argv, SPYValue *keywords, void *data) {
     int op = (int)(intptr_t)data;
@@ -41079,10 +41076,9 @@ static SPYValue *fromkeys_fill(SPYContext *c, Machine *m, SPYValue *cls, SPYValu
     }
     if (c->error_type[0]) { spy_release(dict); return NULL; }
     if (copy) {
-        SPYValue *args = m ? tuple_of(c, 1, &dict) : NULL;
-        if (m) { spy_release(dict); return args ? comparek(c, m, spy_retain(cls), args, COMPARE_CALL + 1, unchanged, NULL) : NULL; }
-        SPYValue *result = call(c, cls, 1, &dict);
-        spy_release(dict); return result;
+        SPYValue *args = tuple_of(c, 1, &dict);
+        spy_release(dict);
+        return args ? comparek(c, m, spy_retain(cls), args, COMPARE_CALL + 1, unchanged, NULL) : NULL;
     }
     return dict;
 }
