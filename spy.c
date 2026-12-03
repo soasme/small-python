@@ -20092,6 +20092,12 @@ static NO_INLINE SPYValue *class_described(SPYContext *c, Machine *m, SPYValue *
 }
 static int import_plain(size_t, SPYValue *const *);
 static SPYValue *importk(SPYContext *, Machine *, size_t, SPYValue **, Continuation, SPYValue *);
+static NO_INLINE SPYValue *callk_now(SPYContext *c, SPYValue *function, size_t argc, SPYValue **argv, SPYValue *keywords, Continuation k,
+                                     SPYValue *ctx) {
+    if (deeper(c, " while calling a Python object")) { release_all(argc, argv); return k(c, NULL, ctx, NULL); }
+    SPYValue *env = function_env(c, function, argc, argv, keywords, 1);
+    return k(c, NULL, ctx, call_result(c, env ? run_function(c, function, env) : NULL));
+}
 static NO_INLINE SPYValue *callk_keywords(SPYContext *c, Machine *m, SPYValue *fn, size_t argc, SPYValue **argv, SPYValue *keywords,
                                           Continuation k, SPYValue *ctx) {
     SPYValue *function = machine_function(c, fn) || !m ? fn : bound_function(c, fn);
@@ -20108,10 +20114,8 @@ static NO_INLINE SPYValue *callk_keywords(SPYContext *c, Machine *m, SPYValue *f
             if (argc) memcpy(args + 1, argv, argc * sizeof(*argv));
             given = args;
         }
-        if (!m && deeper(c, " while calling a Python object")) { release_all(n + argc, given); return k(c, m, ctx, NULL); }
-        SPYValue *env = function_env(c, function, n + argc, given, keywords, 1);
-        if (!m) return k(c, m, ctx, call_result(c, env ? run_function(c, function, env) : NULL));
-        if (!(c->k_env = env)) return k(c, m, ctx, NULL);
+        if (!m) return callk_now(c, function, n + argc, given, keywords, k, ctx);
+        if (!(c->k_env = function_env(c, function, n + argc, given, keywords, 1))) return k(c, m, ctx, NULL);
         c->k_fn = spy_retain(function); c->k = k; c->k_ctx = ctx;
         return NULL;
     }
