@@ -186,8 +186,6 @@ class ReentryTest(unittest.TestCase):
             self.assertFalse(rt.closed)
 
     def test_returning_the_only_reference_to_an_object(self):
-        # Its release must follow the reply that carries it
-        # (tests/tla/SpyPythonWorker.tla).
         with Runtime() as rt:
             rt.exec("o = object()")
             rt.define("fresh", lambda: rt["o"])

@@ -20,8 +20,6 @@ def build(*sources, binary):
                     *shlex.split(os.environ.get("LDFLAGS", "")), "-lm", "-o", str(binary)], check=True)
 
 
-# A program runs on the bare core unless it imports a standard module, which
-# spyc then registers, and the program links the standard layer.
 BARE = "print('standalone', sum(range(10)), 'sys' in globals())\n"
 STANDARD = "import sys\nprint('standalone', sum(range(10)), sys.modules['sys'] is sys)\n"
 for program, extra, expected in [(BARE, [], "standalone 45 False\n"),
@@ -40,9 +38,6 @@ for program, extra, expected in [(BARE, [], "standalone 45 False\n"),
         assert result.stdout == expected, result
 print("Standalone C generation, compilation, and execution passed")
 
-# Without -e or -c, spyc builds the executable itself, as qjsc does: with its
-# build's compiler, against the spy.h and libraries beside it; -v shows the
-# command, and the name defaults to a.out (out.c with -e).
 for program, library, expected in [(BARE, "libspy.a", "standalone 45 False\n"),
                                    (STANDARD, "libspy-std.a", "standalone 45 True\n")]:
     with tempfile.TemporaryDirectory(prefix="spy executable ") as temp:
@@ -58,10 +53,6 @@ for program, library, expected in [(BARE, "libspy.a", "standalone 45 False\n"),
         result = subprocess.run(["./a.out"], check=True, capture_output=True, text=True, cwd=directory)
         assert result.stdout == expected, result
 
-# A failed or interrupted build leaves nothing behind (docs/build.md 2.1): it
-# removes every file it began to write, keeps the files it did not reach, and
-# never leaves its temporary C file; SpyBuildOutput.tla models each step.
-# Every case starts with an old output, metafile and dependency rule.
 def contract(args, status, message, kept, removed, env={}, spyc=ROOT / "bin" / "spyc", signal_number=None, fake=True):
     with tempfile.TemporaryDirectory(prefix="spy executable ") as temp:
         directory = Path(temp)
@@ -72,10 +63,6 @@ def contract(args, status, message, kept, removed, env={}, spyc=ROOT / "bin" / "
         command = [str(spyc), *args, "one.py"]
         environment = {**os.environ, "TMPDIR": str(directory / "tmp"), **env}
         if signal_number and not fake:
-            # The real compiler, interrupted once it runs. A build that ends
-            # before the signal arrives tests nothing; the caller runs it again.
-            # Interrupted when run directly, clang may leave its own object
-            # file in TMPDIR; spyc answers for its own files, not those.
             process = subprocess.Popen(command, cwd=directory, env=environment, stderr=subprocess.PIPE, text=True)
             deadline = time.monotonic() + 30
             while subprocess.run(["pgrep", "-P", str(process.pid)], capture_output=True).returncode:
@@ -87,11 +74,6 @@ def contract(args, status, message, kept, removed, env={}, spyc=ROOT / "bin" / "
             if result.returncode == 0:
                 return False
         elif signal_number:
-            # Interrupted while the compiler runs: a stand-in, first on PATH
-            # under the compiler's name, leaves a child that ignores the
-            # signal, as a compiler's linker may, writing the output a second
-            # later, and exits first. spyc must stop the compiler's whole
-            # process group, then kill what the signal did not stop.
             fake = directory / "bin"
             fake.mkdir()
             (fake / COMPILER).write_text('#!/bin/sh\nwhile [ "$1" != -o ]; do shift; done\n'
@@ -107,7 +89,7 @@ def contract(args, status, message, kept, removed, env={}, spyc=ROOT / "bin" / "
             process.send_signal(signal_number)
             result = subprocess.CompletedProcess(command, process.wait(), "", process.stderr.read())
             (directory / "started").unlink()
-            time.sleep(2)  # a compiler left running writes the output by now
+            time.sleep(2)
         else:
             result = subprocess.run(command, cwd=directory, env=environment, capture_output=True, text=True)
         assert result.returncode == status and message in result.stderr, (args, result)
@@ -126,14 +108,13 @@ def contract(args, status, message, kept, removed, env={}, spyc=ROOT / "bin" / "
 
 
 aux = ["--metafile", "m.json", "--deps", "p.d"]
-# The compiler spyc runs, as -v prints it; the stand-in must be found on PATH.
 with tempfile.TemporaryDirectory(prefix="spy executable ") as temp:
     (Path(temp) / "one.py").write_text("print(1)\n", encoding="utf-8")
     COMPILER = subprocess.run([str(ROOT / "bin" / "spyc"), "-v", "one.py"], cwd=temp, check=True,
                               capture_output=True, text=True).stdout.split()[0]
     assert "/" not in COMPILER, f"spyc runs {COMPILER} by path; build it with a compiler found on PATH"
 with tempfile.TemporaryDirectory(prefix="spy executable ") as temp:
-    alone = Path(temp) / "spyc"  # spy.h beside it, but no libspy.a: the link fails
+    alone = Path(temp) / "spyc"
     shutil.copy(ROOT / "bin" / "spyc", alone)
     shutil.copy(ROOT / "spy.h", Path(temp) / "spy.h")
     for args, status, message, kept, removed, env, spyc in [
@@ -148,18 +129,12 @@ with tempfile.TemporaryDirectory(prefix="spy executable ") as temp:
         (["-e", "-c", "-o", "prog"], 2, "usage:", ["prog"], [], {}, ROOT / "bin" / "spyc"),
     ]:
         contract(args, status, message, kept, removed, env, spyc)
-# Interrupted: the compiler's group is stopped and nothing is left.
 for signal_number in (signal.SIGINT, signal.SIGTERM):
     contract([*aux, "-o", "prog"], -signal_number, "", ["m.json", "p.d"], ["prog"], signal_number=signal_number)
-    # The compiler may end before the signal arrives, and spyc then removes
-    # the metafile it began, so only the files' states are checked.
     assert any(contract([*aux, "-o", "prog"], -signal_number, "", [], [], signal_number=signal_number, fake=False)
                for _ in range(10)), "the compiler ended before every signal"
 print("Executable output passed")
 
-# C modules (docs/build.md 5.4): NAME.c is compiled into the program and
-# registered as NAME before the entry runs, winning over a NAME.py; the
-# arguments after -- reach the compiler. The dependency rule names the C file.
 ANSWER = """#include "spy-module.h"
 SPY_MODULE int spy_init_answer(SPYContext *c, SPYValue *module) {
     SPYValue *value = spy_int(c, ANSWER);
@@ -184,19 +159,15 @@ with tempfile.TemporaryDirectory(prefix="spy executable ") as temp:
         (directory / name).unlink()
     result = subprocess.run(["./prog"], cwd=directory, check=True, capture_output=True, text=True)
     assert result.stdout == "42 55\n", result
-    # -e writes the same main; the host compiles the modules with it.
     (directory / "app.py").write_text("import fib\nprint(fib.fib(20))\n", encoding="utf-8")
     subprocess.run([str(ROOT / "bin" / "spyc"), "-e", "-o", "prog.c", "app.py", "c modules/fib.c"], cwd=directory, check=True)
     build(directory / "prog.c", directory / "c modules/fib.c", binary=directory / "prog")
     result = subprocess.run(["./prog"], cwd=directory, check=True, capture_output=True, text=True)
     assert result.stdout == "6765\n", result
-    # A C module that does not compile fails the build, leaving nothing.
     (directory / "broken.c").write_text("this is not C\n", encoding="utf-8")
     (directory / "prog").unlink()
     result = subprocess.run([str(ROOT / "bin" / "spyc"), "-o", "prog", "app.py", "c modules/fib.c", "broken.c"], cwd=directory, capture_output=True, text=True)
     assert result.returncode == 1 and "broken.c" in result.stderr and not (directory / "prog").exists(), result
-    # A module name must be an identifier; -c has no main to register it in,
-    # and only executable output runs a compiler for the arguments after --.
     (directory / "prog").write_text("old", encoding="utf-8")
     for args in (["app.py", "fib-2.c"], ["app.py", ".c"], ["-c", "app.py", "c modules/fib.c"], ["-e", "app.py", "--", "-lm"],
                  ["-c", "app.py", "--"], ["-o", "c modules/fib.c", "app.py", "c modules/fib.c"]):
@@ -206,10 +177,6 @@ with tempfile.TemporaryDirectory(prefix="spy executable ") as temp:
     assert (directory / "c modules/fib.c").read_text(encoding="utf-8") == (ROOT / "examples/fib.c").read_text(encoding="utf-8")
 print("C modules passed")
 
-# Archive modules (docs/build.md 5.4): libNAME.a is a compiled C module NAME,
-# as a Rust or C library builds it. It links where a C module compiles, after
-# the program and before the engine, so the program pulls its init from it and
-# it finds the engine's functions. One name is given once, whatever the form.
 def archive(directory, name, source, *flags):
     """libNAME.a holding source compiled under the build's flags."""
     flags = [*shlex.split(os.environ.get("CFLAGS", "-O2 -std=c11")), *flags]
@@ -236,21 +203,17 @@ with tempfile.TemporaryDirectory(prefix="spy executable ") as temp:
     (directory / "answer.py").unlink()
     result = subprocess.run(["./prog"], cwd=directory, check=True, capture_output=True, text=True)
     assert result.stdout == "42 55\n", result
-    # -e declares and registers it; the host links the archive.
     (directory / "app.py").write_text("import fib\nprint(fib.fib(20))\n", encoding="utf-8")
     subprocess.run([str(ROOT / "bin" / "spyc"), "-e", "-o", "prog.c", "app.py", "c modules/libfib.a"], cwd=directory, check=True)
     build(directory / "prog.c", directory / "c modules/libfib.a", binary=directory / "prog")
     result = subprocess.run(["./prog"], cwd=directory, check=True, capture_output=True, text=True)
     assert result.stdout == "6765\n", result
-    # An archive without the init fails the link, leaving nothing.
     (directory / "other.c").write_text("int spy_init_other_name(void) { return 0; }\n", encoding="utf-8")
     archive(directory, "other", "other.c")
     (directory / "prog").unlink()
     result = subprocess.run([str(ROOT / "bin" / "spyc"), "-o", "prog", "app.py", "c modules/libfib.a", "libother.a"],
                             cwd=directory, capture_output=True, text=True)
     assert result.returncode == 1 and "spy_init_other" in result.stderr and not (directory / "prog").exists(), result
-    # An archive is named libNAME.a for an identifier NAME; a name comes once,
-    # since the linker would take an earlier init and never read the archive.
     (directory / "prog").write_text("old", encoding="utf-8")
     for args in (["app.py", "fib.a"], ["app.py", "c modules/fib.a"], ["app.py", "lib.a"], ["app.py", "li.a"],
                  ["app.py", ".a"], ["app.py", "libfib-2.a"], ["app.py", "c modules/fib.c", "c modules/libfib.a"],
@@ -261,11 +224,6 @@ with tempfile.TemporaryDirectory(prefix="spy executable ") as temp:
     assert (directory / "prog").read_text(encoding="utf-8") == "old"
 print("Archive modules passed")
 
-# Found C modules (docs/build.md 3.1): an import that no named module answers
-# finds NAME.c, then libNAME.a, in each search location, after a package and
-# before NAME.py. A submodule's init is spy_init_ and its last name. They are
-# compiled in, listed in the dependency rule after the named ones, and, with
-# -c, left to the host.
 with tempfile.TemporaryDirectory(prefix="spy executable ") as temp:
     directory = Path(temp)
     for name in ("pkg", "lib", "early", "late"):
@@ -288,7 +246,6 @@ with tempfile.TemporaryDirectory(prefix="spy executable ") as temp:
     assert (directory / "p.d").read_text(encoding="utf-8") == "prog: app.py early/order.py pkg/__init__.py lib/answer.c fib.c pkg/inner.c\n"
     result = subprocess.run(["./prog"], cwd=directory, check=True, capture_output=True, text=True)
     assert result.stdout == "42 55 early source 42\n", result
-    # Without answer.c, libanswer.a is found; a named C module wins over both.
     (directory / "lib/answer.c").unlink()
     (directory / "app.py").write_text("import answer, fib\nprint(answer.value, fib.fib(10))\n", encoding="utf-8")
     subprocess.run([str(ROOT / "bin" / "spyc"), "-I", "lib", "-o", "prog", "app.py"], cwd=directory, check=True)
@@ -298,16 +255,13 @@ with tempfile.TemporaryDirectory(prefix="spy executable ") as temp:
     subprocess.run([str(ROOT / "bin" / "spyc"), "-I", "lib", "-o", "prog", "app.py", "named/answer.c", "--", "-DANSWER=7"],
                    cwd=directory, check=True)
     assert subprocess.run(["./prog"], cwd=directory, check=True, capture_output=True, text=True).stdout == "7 55\n"
-    # Two C modules with one init fail before the compiler runs.
     (directory / "app.py").write_text("import answer, pkg.answer\n", encoding="utf-8")
     result = subprocess.run([str(ROOT / "bin" / "spyc"), "-I", "lib", "-e", "-o", "x.c", "app.py"], cwd=directory, capture_output=True, text=True)
     assert result.returncode == 1 and result.stderr == "spyc: error: lib/libanswer.a and pkg/answer.c both define spy_init_answer\n", result
     assert not (directory / "x.c").exists()
-    # A C module is not a package.
     (directory / "app.py").write_text("import twice.part\n", encoding="utf-8")
     result = subprocess.run([str(ROOT / "bin" / "spyc"), "-I", "lib", "-e", "-o", "x.c", "app.py"], cwd=directory, capture_output=True, text=True)
     assert result.stderr == "app.py:1: error: No module named 'twice.part'; 'twice' is not a package\n", result
-    # With -c the host registers what is found, and the metafile says so.
     (directory / "app.py").write_text("import pkg.inner, sys\n", encoding="utf-8")
     subprocess.run([str(ROOT / "bin" / "spyc"), "-c", "--metafile", "m.json", "-o", "x.c", "app.py"], cwd=directory, check=True)
     assert "spy_init" not in (directory / "x.c").read_text(encoding="utf-8")
@@ -315,7 +269,6 @@ with tempfile.TemporaryDirectory(prefix="spy executable ") as temp:
     assert [(i["original"], i.get("external")) for i in imports] == [("pkg.inner", True), ("sys", True)], imports
 print("Found C modules passed")
 
-# A built program exits with SystemExit's code, as spy does.
 with tempfile.TemporaryDirectory(prefix="spy executable ") as temp:
     directory = Path(temp)
     (directory / "app.py").write_text("import sys\nprint('ran')\nsys.exit(eval(sys.argv[1]))\n", encoding="utf-8")
@@ -324,18 +277,14 @@ with tempfile.TemporaryDirectory(prefix="spy executable ") as temp:
                                  ("False", 0, ""), ("2 ** 70", 255, ""), ("type('I', (int,), {})(4)", 4, ""),
                                  ("'bye'", 1, "bye\n"), ("1.5", 1, "1.5\n"), ("1 / 0", 1, "<string>:1: ZeroDivisionError: division by zero\n")):
         result = subprocess.run(["./prog", code], cwd=directory, capture_output=True, text=True)
-        # A coverage build's program may warn about its profile.
         errors = "".join(line for line in result.stderr.splitlines(True) if not line.startswith("LLVM Profile"))
         assert (result.returncode, result.stdout, errors) == (status, "ran\n", stderr), (code, result)
-    # A code whose str() fails prints nothing and still fails.
     (directory / "app.py").write_text("class C:\n    def __str__(self): raise ValueError\nraise SystemExit(C())\n", encoding="utf-8")
     subprocess.run([str(ROOT / "bin" / "spyc"), "-o", "prog", "app.py"], cwd=directory, check=True)
     result = subprocess.run(["./prog"], cwd=directory, capture_output=True, text=True)
     assert result.returncode == 1 and "Error" not in result.stderr, result
 print("Built program exit statuses passed")
 
-# The program's command line is sys.argv, decoded as UTF-8 with
-# surrogateescape, and open reaches the working directory, as under spy.
 with tempfile.TemporaryDirectory(prefix="spy executable ") as temp:
     directory = Path(temp)
     (directory / "app.py").write_text("import sys\nprint(sys.argv == sys.orig_argv, sys.argv is not sys.orig_argv, sys.argv)\n"
@@ -344,11 +293,8 @@ with tempfile.TemporaryDirectory(prefix="spy executable ") as temp:
     subprocess.run([str(ROOT / "bin" / "spyc"), "-o", "prog", "app.py"], cwd=directory, check=True)
     result = subprocess.run([b"./prog", b"data file", "é".encode(), b"\xff", b""], cwd=directory, capture_output=True)
     assert result.stdout == "True True ['./prog', 'data file', 'é', '\\udcff', '']\ncontents\n".encode(), result
-    # Outside the working directory nothing is reachable.
     result = subprocess.run(["./prog", "../data file"], cwd=directory, capture_output=True, text=True)
     assert result.returncode == 1 and "Error" in result.stderr, result
-    # Without a working directory the mount fails or reaches nothing, and the
-    # program still runs.
     (directory / "gone").mkdir()
     (directory / "app.py").write_text("import sys\nprint(sys.argv[1:])\nopen('x')\n", encoding="utf-8")
     subprocess.run([str(ROOT / "bin" / "spyc"), "-o", "prog", "app.py"], cwd=directory, check=True)
@@ -356,7 +302,6 @@ with tempfile.TemporaryDirectory(prefix="spy executable ") as temp:
     assert result.returncode == 1 and result.stdout == "['arg']\n" and "Error: " in result.stderr, result
 print("Command line and working directory passed")
 
-# spyc -c writes only the source, named after the input, for a host's main.
 HOST = """#include "spy.h"
 #include <stdio.h>
 extern const char spy_hello_source[];
@@ -385,7 +330,6 @@ with tempfile.TemporaryDirectory(prefix="spy executable ") as temp:
     source.unlink()
     result = subprocess.run([str(binary)], check=True, capture_output=True, text=True, cwd=directory)
     assert result.stdout == "hosted 42\n", result
-    # The host registers what the program imports of the standard layer.
     source.write_text("import sys\n", encoding="utf-8")
     subprocess.run([str(ROOT / "bin" / "spyc"), "-c", "-o", str(generated), str(source)], check=True)
     assert "spy_std" not in generated.read_text(encoding="utf-8")
@@ -400,7 +344,6 @@ assert not repl.stderr, repl.stderr
 assert ">>> 42\n" in repl.stdout and ">>> 80\n" in repl.stdout, repl.stdout
 print("Interactive globals and multiline function definition passed")
 
-# The spy command's process status, reports, input(), -O, and usage, as python's.
 for args, stdin, status, stdout, stderr in [
     (["-c", "raise SystemExit(3)"], "", 3, "", ""),
     (["-c", "raise SystemExit('bye')"], "", 1, "", "bye\n"),
@@ -417,11 +360,9 @@ for args, stdin, status, stdout, stderr in [
     (["-c"], "", 2, "", "usage:"),
     (["-i", "x"], "", 2, "", "usage:"),
     (["--version", "x"], "", 2, "", "usage:"),
-    # The program's arguments follow it into sys.argv.
     (["-c", "import sys; print(sys.argv)", "a", "-b", "", "-c"], "", 0, "['-c', 'a', '-b', '', '-c']\n", ""),
     (["-", "q", "--version"], "import sys; print(sys.argv)", 0, "['-', 'q', '--version']\n", ""),
     ([], "import sys; print(sys.argv)", 0, "['']\n", ""),
-    # sys.orig_argv is the whole command line, options included.
     (["--mount", ".", "-OO", "-c", "import sys; print(sys.orig_argv[1:])", "a"], "", 0,
      "['--mount', '.', '-OO', '-c', 'import sys; print(sys.orig_argv[1:])', 'a']\n", ""),
     (["-", "q"], "import sys; print(sys.orig_argv[1:])", 0, "['-', 'q']\n", ""),
@@ -440,7 +381,6 @@ with tempfile.TemporaryDirectory(prefix="spy argv ") as temp:
     assert ">>> ['']\n" in shell.stdout, shell
 print("spy exit statuses, error reports, input, arguments, and usage passed")
 
-# spyc --analyze lists the output and each input with its size, largest first.
 with tempfile.TemporaryDirectory(prefix="spy executable ") as temp:
     source, helper = Path(temp) / "main.py", Path(temp) / "helper.py"
     source.write_text("import helper\n", encoding="utf-8")

@@ -94,7 +94,6 @@ def oracle_phase(path, fields, oracle):
         python = [str(oracle), "-s", *(flag for flag in flags if flag in ("-O", "-OO"))]
         runs = [[*python, "-m", module]] if module else [[*python, str(entry)]]
         runs += [[*python, name] for name in entries]
-        # A program the build rejects must fail on the oracle for the same reason.
         reason = fields.get("negative", "").partition("error: ")[2]
         for command in runs:
             code, output = run(command, directory, {"PYTHONPATH": os.pathsep.join(roots)} if roots else None)
@@ -164,7 +163,6 @@ def build_phase(path, fields, spyc, cc):
         if target.strip() != "program.c" or set(prerequisites.split()) != bundles:
             return False, f"dependency rule {target}:{prerequisites.strip()}, expected {sorted(bundles)}"
 
-        # The program runs from an empty directory, with no source to fall back on.
         sources = [directory / "program.c"]
         if "-c" in flags:
             names = [module] if module else [path.name] + entries

@@ -52,11 +52,9 @@ class Timeout(WorkerError, TimeoutError):
     terminated, which closes the runtime."""
 
 
-# Seconds past the timeout the worker has to stop the operation itself.
 _GRACE = 1.0
 
 
-# Engine exceptions that Python protocols expect as their own (Object operations).
 _PROTOCOL = {"TypeError": TypeError, "KeyError": KeyError, "IndexError": IndexError,
              "AttributeError": AttributeError, "StopIteration": StopIteration}
 
@@ -99,10 +97,10 @@ class Runtime:
         self._loader = loader
         self._policy = policy
         self._message_limit = message_limit
-        self._functions = {}      # function id -> callable
-        self._function_ids = {}   # id(callable) -> function id
-        self._released = []       # handle ids of collected Objects, sent with the next message
-        self._failure = None      # (token, exception) last raised into the engine
+        self._functions = {}
+        self._function_ids = {}
+        self._released = []
+        self._failure = None
         self._tokens = 0
         self._mutex = threading.Lock()
         self._owner = None
@@ -123,7 +121,6 @@ class Runtime:
                    "timeout": float(timeout or 0), "message_limit": message_limit}
         self.version = self._run(wire.INIT, options)
 
-    # Ownership: one thread at a time, and one top-level operation at a time.
 
     def _run(self, kind, *fields):
         if self._lost:
@@ -150,8 +147,6 @@ class Runtime:
         data = wire.message(kind, fields, self._reference)
         if len(data) - 4 > self._message_limit:
             raise ValueError("message exceeds the limit")
-        # Anything that interrupts the exchange before the reply has arrived
-        # (KeyboardInterrupt, a timeout) leaves the worker mid-turn: lose it.
         reader = None
         try:
             self._send(data)
@@ -176,12 +171,11 @@ class Runtime:
                 raise self._violation(f"unexpected message kind {kind:#x}")
             self._serve(kind, reader)
 
-    # The stream.
 
     def _send(self, data):
         if self._released:
             ids = []
-            while self._released:  # pop is atomic; Objects may be collected meanwhile
+            while self._released:
                 ids.append(self._released.pop())
             self._write(wire.message(wire.RELEASE, (tuple(ids),), self._reference))
         self._write(data)
@@ -237,7 +231,6 @@ class Runtime:
         reader.finish()
         return values
 
-    # Losing the worker (protocol.md 8).
 
     def _violation(self, what):
         return self._lose(WorkerError(f"the worker broke the protocol: {what}"))
@@ -266,7 +259,6 @@ class Runtime:
         self._failure = None
         self._output = self._loader = None
 
-    # Values.
 
     def _reference(self, value):
         if type(value) is Object:
@@ -291,7 +283,6 @@ class Runtime:
     def _obtain(self, id):
         return Object._new(self, id)
 
-    # Errors from the engine.
 
     def _check_error(self, error):
         keys = {"type": str, "message": str, "filename": str, "line": int, "exception": (Object, type(None)),
@@ -324,13 +315,11 @@ class Runtime:
             return KeyError(key)
         return cls(error.message) if error.message else cls()
 
-    # Host callbacks (worker requests).
 
     def _serve(self, kind, reader):
         try:
             self._dispatch(kind, reader)
         except _Unconvertible as e:
-            # The request was read whole; the engine gets the conversion error.
             self._send(wire.message(wire.RAISE, (self._failure_of(e.__cause__),), self._reference))
 
     def _dispatch(self, kind, reader):
@@ -394,7 +383,6 @@ class Runtime:
         return source
 
     def _write_output(self, text):
-        # A failure is reported here; the engine's print raises its own OSError.
         try:
             if self._output is not None:
                 self._output(text)
@@ -418,7 +406,6 @@ class Runtime:
         return {"classes": tuple(c.__name__ for c in type(exception).__mro__), "args": args,
                 "message": str(exception), "token": self._tokens}
 
-    # The public API.
 
     def _no_callback(self, what):
         if self._callbacks and self._owner == threading.get_ident():
@@ -556,7 +543,7 @@ class Object:
             runtime = object.__getattribute__(self, "_runtime")
             if not runtime.closed:
                 runtime._released.append(object.__getattribute__(self, "_id"))
-        except Exception:  # a half-built Object, or interpreter shutdown
+        except Exception:
             pass
 
     def _op(self, op, *operands, key=None):
@@ -694,7 +681,7 @@ def _peek(fd, write, deadline):
         try:
             if _winapi.PeekNamedPipe(handle, 0)[0]:
                 break
-        except OSError:  # the worker closed its end; the read reports it
+        except OSError:
             break
         if deadline is not None and time.monotonic() >= deadline:
             return False

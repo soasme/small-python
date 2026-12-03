@@ -230,7 +230,6 @@ def check(library):
     old = git("show", f"{tag}:spy.h")
     version = (ROOT / "VERSION").read_text().strip()
     problems = incompatibilities(old, header)
-    # A release before native modules has no table to keep.
     released = git("ls-tree", "--name-only", tag, "spy-module.h").strip()
     old_table = table(declarations(parse(old)), git("show", f"{tag}:spy-module.h")) if released else []
     if table(decls, module)[:len(old_table)] != old_table:

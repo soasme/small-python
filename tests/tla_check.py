@@ -27,7 +27,6 @@ ROOT = Path(__file__).resolve().parent.parent
 TLA = ROOT / "tests/tla"
 JAR = ROOT / ".obj/tla/tla2tools.jar"
 MARKER = "CASES = \"\"  # filled in by tests/tla_check.py, with walks() and states()\n"
-# Inserted after the cases: the walks and their states, decoded as needed.
 PRELUDE = '''
 
 def walks():
@@ -165,7 +164,6 @@ def parse_graph(path):
     for line in path.read_text(encoding="utf-8").splitlines():
         match = node.match(line)
         if match:
-            # Dot escapes each backslash and quote, and breaks lines with \n.
             label = re.sub(r"\\(.)", lambda m: "\n" if m.group(1) == "n" else m.group(1), match.group(2))
             nodes[match.group(1)] = parse_state(label)
             if "style = filled" in match.group(3):
@@ -214,7 +212,7 @@ def cases(nodes, edges, initial, nearby=2000):
         return None
 
     walks = []
-    for node in reversed(reached):     # deepest first, so prefixes take transitions too
+    for node in reversed(reached):
         while untaken[node]:
             walk = [node]
             while parent[walk[-1]] is not None:
@@ -258,12 +256,7 @@ def replay(name, all_cases, engine, oracle, directory):
     if template.count(MARKER) != 1:
         raise SystemExit(f"{name}.replay.py must contain the line {MARKER.strip()!r}")
     script = Path(directory) / f"{name}_replay.py"
-    # Replays reach host facilities through the spec harness's host.
     shutil.copy(ROOT / "tests/spec/harness.py", directory)
-    # All walks are one string, a state per line and a blank line between
-    # walks, which the script decodes as it goes, so the cases do not crowd
-    # the heap its collections scan. The script's FIELDS line names the
-    # state variables it reads.
     fields = re.search(r"^FIELDS = (\(.*\))$", template, re.M)
     fields = eval(fields.group(1)) if fields else None
     walks = ["\n".join(repr({k: v for k, v in state.items() if fields is None or k in fields}) for state in walk)
@@ -271,13 +264,9 @@ def replay(name, all_cases, engine, oracle, directory):
     walks = [walk + "\n" for walk in walks[:-1]] + walks[-1:]
     script.write_text(template.replace(MARKER, f"CASES = {chr(10).join(walks)!r}\n" + PRELUDE), encoding="utf-8")
     outcomes = {}
-    # PEP 765's warnings about return, break, and continue in finally go to
-    # stderr; the programs use those on purpose.
     fixtures = TLA / f"{name}.files"
     runs = [("oracle", [str(oracle), "-s", "-B", "-W", "ignore::SyntaxWarning", script.name])] if oracle else []
     for label, command in runs + [("engine", [str(engine), script.name])]:
-        # A NAME.files directory (modules and packages to import) is copied
-        # fresh next to the script for each run.
         for item in sorted(fixtures.iterdir()) if fixtures.is_dir() else ():
             target = Path(directory) / item.name
             if target.is_dir():
@@ -286,9 +275,6 @@ def replay(name, all_cases, engine, oracle, directory):
                 shutil.copytree(item, target)
             else:
                 shutil.copy(item, target)
-        # The environment is the whole of it. A pinned string hash: the
-        # oracle's dict probing may compare a key equal in hash again,
-        # depending on the randomized hash of a str.
         result = subprocess.run(command, cwd=directory, capture_output=True, text=True, timeout=600,
                                 env={"PATH": os.environ.get("PATH", ""), "PYTHONIOENCODING": "utf-8", "PYTHONHASHSEED": "0"})
         output = result.stdout.strip()

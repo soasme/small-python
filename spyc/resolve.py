@@ -11,7 +11,7 @@ import _spyc
 from . import scan
 
 MODULE, PACKAGE, NAMESPACE, EXTERNAL, NATIVE, STANDARD = "module", "package", "namespace", "external", "native", "standard"
-STANDARD_MODULES = ("sys",)   # the standard layer's modules (modules/)
+STANDARD_MODULES = ("sys",)
 
 
 def stderr(text):
@@ -21,12 +21,12 @@ def stderr(text):
 class Module:
     def __init__(self, name, path=None):
         self.name, self.path, self.kind, self.queued = name, path, None, False
-        self.locations = []   # where a package's submodules are searched; each ends in '/' or is ''
-        self.all = []         # a literal __all__
-        self.source = None    # read once queued; minified with --minify
-        self.bytes = 0        # the size of the file read
-        self.array = None     # the C array of its source in the output; a C module's init
-        self.imports = []     # (path, original, kind, flag): flag 1 external, 2 missing
+        self.locations = []
+        self.all = []
+        self.source = None
+        self.bytes = 0
+        self.array = None
+        self.imports = []
 
     def found(self):
         return self.kind in (MODULE, PACKAGE, NAMESPACE)
@@ -137,7 +137,6 @@ class Build:
             if kind != "maybe":
                 record(origin.owner, name, name, kind, 2)
         else:
-            # The first part that is missing, or that is a module and not a package.
             parts = name.split(".")
             for n in range(1, len(parts)):
                 prefix = ".".join(parts[:n])

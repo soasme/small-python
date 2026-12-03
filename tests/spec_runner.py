@@ -22,7 +22,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SPEC = ROOT / "tests/spec"
-# A sanitizer build runs several times slower; make sanitize raises this.
 TIMEOUT = float(os.environ.get("SPY_TEST_TIMEOUT", 60))
 
 
@@ -38,10 +37,6 @@ def metadata(path):
 
 
 def run(command, directory):
-    # A sanitizer build keeps its options; nothing else leaks into a test.
-    # The environment is the whole of it. A pinned string hash: the oracle's
-    # dict probing may compare a key equal in hash again, depending on the
-    # randomized hash of a str.
     env = {"PATH": os.environ.get("PATH", ""), "PYTHONIOENCODING": "utf-8", "PYTHONHASHSEED": "0"}
     env.update({name: value for name, value in os.environ.items() if name.endswith("SAN_OPTIONS")})
     try:

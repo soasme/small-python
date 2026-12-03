@@ -67,7 +67,6 @@ def main():
                      "#### 20.8.1 sentinel ( *name*, /, *, *repr*=None )", "### 17.5 Lazy imports", "## Annex B (normative) Host Hooks"):
         if required not in standard:
             raise ValueError(f"standard missing required content: {required}")
-    # Cross-references such as (13.10) or 16.4.3 name an existing clause.
     sections = set(re.findall(r"^#{2,5} ((?:\d+|[A-E])(?:\.\d+)*)\b", standard, flags=re.M))
     for number, line in enumerate(without_code(standard).splitlines(), 1):
         if line.startswith("#"):

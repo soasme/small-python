@@ -148,7 +148,6 @@ def generate(entries, table, inputs, loader, bare, standard, natives, optimize):
                    "    int status = spy_set_argv(c, (size_t)argc, (const char *const *)argv, (size_t)argc, (const char *const *)argv) ||\n"
                    f"        global(c, \"__file__\", {c_string(e.file)});\n")
         if e.package is not None:
-            # As python -m: the package is set, and imported first.
             out.append(f"    if (!status) status = global(c, \"__package__\", {c_string(e.package)});\n")
             if e.package:
                 imports = c_string("__import__('" + e.package + "')")

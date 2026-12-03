@@ -15,7 +15,6 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-# Each file spells the version as "X.Y.Z" exactly this many times.
 QUOTED = {
     "spy.h": 1,
     "docs/api.md": 1,
@@ -29,9 +28,7 @@ QUOTED = {
     "rust/small-python-sys/Cargo.toml": 1,
     "rust/small-python-worker/Cargo.toml": 1,
 }
-# Each Maven POM spells it as <version>X.Y.Z</version> once: its own or its parent's.
 POMS = ("java/pom.xml", "java/small-python/pom.xml", "java/small-python-worker/pom.xml")
-# The NuGet packages share it as <Version>X.Y.Z</Version>.
 PROPS = "dotnet/Directory.Build.props"
 LOCKS = ("python/uv.lock", "rust/Cargo.lock")
 RELEASE_FILES = ("VERSION", "docs/manual.md", *QUOTED, *POMS, PROPS, *LOCKS)
@@ -106,7 +103,6 @@ def main() -> None:
         )
         run_checked("uvx", "twine", "check", "--strict", *distributions, cwd=package)
         run_checked("make", "rust-vendor", cwd=clone)
-        # Dirty: the bump is not committed yet, and csrc/ is ignored by git.
         run_checked("cargo", "publish", "--workspace", "--dry-run", "--allow-dirty", cwd=clone / "rust")
         print("Release plan:", flush=True)
         run_checked("git", "diff", "--", *RELEASE_FILES, cwd=clone)

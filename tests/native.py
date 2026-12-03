@@ -69,8 +69,6 @@ with tempfile.TemporaryDirectory(prefix="spy native ") as temp:
     (LIB / ("bad" + SUFFIX)).write_text("not a library\n")
     library["bad"] = LIB / ("bad" + SUFFIX)
 
-    # A module calls the engine through the table its host set: the example
-    # imports, raises, and is cached under its name without a __file__.
     case("fib", {"fib" + SUFFIX: library["fib"]},
          "import fib, sys\n"
          "assert [fib.fib(n) for n in range(10)] == [0, 1, 1, 2, 3, 5, 8, 13, 21, 34]\n"
@@ -78,9 +76,6 @@ with tempfile.TemporaryDirectory(prefix="spy native ") as temp:
          "try:\n    fib.fib(-1)\nexcept ValueError as e:\n    assert str(e) == 'fib() argument must be in 0..92'\n"
          "else:\n    raise AssertionError\n")
 
-    # A library loads once: a second import is the cached module, and one
-    # after its removal runs the init again. Calls back into Python keep
-    # their arguments and exceptions.
     case("probe", {"probe" + SUFFIX: library["probe"]},
          "import sys, probe\n"
          "import probe as same\n"
@@ -93,11 +88,6 @@ with tempfile.TemporaryDirectory(prefix="spy native ") as temp:
          "try:\n    probe.call(boom)\nexcept KeyError as e:\n    assert e.args == ('k',)\n"
          "else:\n    raise AssertionError\n")
 
-    # NAME.so comes before NAME.py, as CPython's extension modules do; a
-    # directory named NAME.so is not a library. A package's submodule may be
-    # native, and a copy of a library elsewhere is another library, with
-    # state of its own. A package's __init__ is source, so pkg2 is a
-    # namespace package.
     case("search", {"probe" + SUFFIX: library["probe"], "probe.py": "raise AssertionError('source')\n",
                     "thing" + SUFFIX: None, "thing.py": "value = 1\n",
                     "pkg/__init__.py": "", "pkg/probe" + SUFFIX: library["probe"],
@@ -109,13 +99,10 @@ with tempfile.TemporaryDirectory(prefix="spy native ") as temp:
          "assert sub is not probe and sub.count() == 1\n"
          "assert pkg2.__file__ is None\n")
 
-    # -c and standard input search the working directory.
     files = {"probe" + SUFFIX: library["probe"]}
     assert case("command", files, "", "-c", "import probe; print(probe.count())") == "1\n"
     assert run(TEMP / "command", "-", stdin="import probe\nprint(probe.count())\n").stdout == "1\n"
 
-    # Each failure raises, leaves nothing in sys.modules, and is raised
-    # again by the next import: an init that failed runs again.
     failures = {
         "bad": (ImportError, "bad" + SUFFIX),
         "plain": (ImportError, "dynamic module does not define spy_module (build it with SPY_SHARED_MODULE)"),
@@ -142,12 +129,10 @@ with tempfile.TemporaryDirectory(prefix="spy native ") as temp:
     program += [f"fails({name!r}, {kind.__name__}, {text!r})" for name, (kind, text) in failures.items()]
     case("failures", {name + SUFFIX: library[name] for name in [*failures, "current", "failing"]},
          "\n".join(program) + "\n")
-    # Uncaught, the error is reported as any other.
     result = run(TEMP / "failures", "-c", "import misnamed")
     assert result.returncode == 1 and result.stderr.endswith(
         "ImportError: dynamic module does not define module export function (spy_init_misnamed)\n"), result
 
-    # Without SPY_SHARED_MODULE, fib.c is a C module a host links itself.
     host = TEMP / "host.c"
     host.write_text('#include "spy.h"\n#include <assert.h>\n'
                     "int spy_init_fib(SPYContext *, SPYValue *);\n"

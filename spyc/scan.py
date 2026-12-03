@@ -100,9 +100,6 @@ class Scanner:
         self.tokens, self.request, self.warn, self.resolve = tokens, request, warn, resolve
         self.stars = []
 
-    # A block's statements: ("simple", start, end, None) for a simple
-    # statement, ("compound", start, colon, body) for a clause, its body a
-    # list of statements, each a span of self.tokens.
     def block(self, i):
         tokens, statements = self.tokens, []
         while tokens[i].kind not in ("DEDENT", "ENDMARKER"):
@@ -129,7 +126,6 @@ class Scanner:
         if first.kind != "NAME":
             return None
         if first.text not in COMPOUND:
-            # match and case are soft keywords: a subject must follow.
             after = tokens[i + 1]
             if first.text not in ("match", "case") or after.kind == "NEWLINE" or (after.kind == "OP" and after.text not in "([{-~*"):
                 return None
@@ -289,11 +285,6 @@ def scan(source, path, request, warn, resolve):
     return names, scanner.stars
 
 
-# --minify: the tokens again, each on its line, with one space per
-# indentation level and between two tokens only where they would otherwise
-# lex as one. Comments go, except a #! line and those that name @license or
-# @preserve. The result is UTF-8, so it needs no coding declaration. None if
-# it does not lex to the same tokens.
 PAIRS = (b"==", b"!=", b"<>", b"<=", b">=", b"**", b"//", b"<<", b">>", b"+=", b"-=", b"*=", b"/=",
          b"%=", b"@=", b"&=", b"|=", b"^=", b":=", b"->", b"..")
 

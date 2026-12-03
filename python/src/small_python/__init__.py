@@ -20,12 +20,11 @@ __all__ = ["Error", "Object", "Runtime", "SPY_VERSION", "Timeout", "WorkerError"
 
 try:
     __version__ = _metadata.version("small-python")
-except _metadata.PackageNotFoundError:  # imported from a build tree, not installed
+except _metadata.PackageNotFoundError:
     __version__ = "0+unknown"
 
 
 def __getattr__(name):
-    # The engine version, asked of the bundled worker on first use.
     if name == "SPY_VERSION":
         import subprocess
         global SPY_VERSION

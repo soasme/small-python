@@ -278,7 +278,6 @@ class NativeTest(unittest.TestCase):
             self.assertEqual(cm.exception.type, "ModuleNotFoundError")
 
     def test_worker_refuses_null_characters(self):
-        # The worker's own check (protocol.md 7.1), for parents that send NUL.
         from small_python import _wire
         with Runtime() as rt:
             for name, path in [("fib\0", self.path), ("fib", self.path + "\0")]:

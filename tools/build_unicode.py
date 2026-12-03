@@ -52,7 +52,6 @@ def property_table(name, predicate):
             due = False
         value = runs[at]
         code += value + 1
-        # A due entry waits for a false run, so it does not pack two runs.
         if value < 8 and at + 1 < len(runs) and runs[at + 1] < 8 and not due:
             code += runs[at + 1] + 1
             data.append(value << 3 | runs[at + 1])

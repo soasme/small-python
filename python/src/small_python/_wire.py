@@ -34,7 +34,6 @@ def message(kind, fields, reference):
 
 
 def _encode(out, value, reference, depth):
-    # type() rather than isinstance(), which would ask a proxy for __class__.
     if depth > MAX_DEPTH:
         raise RecursionError("value is too deeply nested to convert")
     cls = type(value)
@@ -114,26 +113,26 @@ class Reader:
         if depth > MAX_DEPTH:
             raise Violation("value nested too deeply")
         tag = self.take(1)[0]
-        if tag == 0x4E:  # N
+        if tag == 0x4E:
             return None
-        if tag == 0x46 or tag == 0x54:  # F T
+        if tag == 0x46 or tag == 0x54:
             return tag == 0x54
-        if tag == 0x69:  # i
+        if tag == 0x69:
             return _I64.unpack(self.take(8))[0]
-        if tag == 0x49:  # I
+        if tag == 0x49:
             return self._big()
-        if tag == 0x66:  # f
+        if tag == 0x66:
             return _F64.unpack(self.take(8))[0]
-        if tag == 0x63:  # c
+        if tag == 0x63:
             return complex(*_C128.unpack(self.take(16)))
-        if tag == 0x73:  # s
+        if tag == 0x73:
             try:
                 return str(self.take(self.count(1)), "utf-8", "surrogatepass")
             except UnicodeDecodeError:
                 raise Violation("invalid UTF-8") from None
-        if tag == 0x62:  # b
+        if tag == 0x62:
             return bytes(self.take(self.count(1)))
-        if tag == 0x42:  # B
+        if tag == 0x42:
             return bytearray(self.take(self.count(1)))
         if tag in b"ltSz":
             items = [self.value(depth + 1) for _ in range(self.count(1))]
@@ -142,10 +141,10 @@ class Reader:
             if tag == 0x74:
                 return tuple(items)
             return self._build(set if tag == 0x53 else frozenset, items)
-        if tag == 0x64:  # d
+        if tag == 0x64:
             pairs = [(self.value(depth + 1), self.value(depth + 1)) for _ in range(self.count(2))]
             return self._build(dict, pairs)
-        if tag == 0x68:  # h
+        if tag == 0x68:
             return self.obtain(_U64.unpack(self.take(8))[0])
         raise Violation(f"unknown value tag {tag:#x}")
 

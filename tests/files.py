@@ -86,7 +86,6 @@ def main():
         actual = run([engine, '-c', BOUNDARY.replace('OUTSIDE', str(outside))], box)
         if actual.returncode or actual.stdout != BOUNDARY_EXPECTED or (outside / 'new.txt').exists():
             raise AssertionError(f'boundary:\n{actual.stdout}{actual.stderr}')
-        # --mount replaces the default and mounts each directory at its own path.
         actual = run([engine, '--mount', 'box/sub', '-c',
                       'print(open("in.txt").read())\n'
                       f'try: open({str(box / "ok.txt")!r})\n'
@@ -96,8 +95,6 @@ def main():
         actual = run([engine, '--mount', 'missing', '-c', '1'], root)
         if actual.returncode != 1 or 'cannot mount' not in actual.stderr:
             raise AssertionError(f'missing mount:\n{actual.stdout}{actual.stderr}')
-        # Without the default mount, as on a host without files, programs
-        # still run and open raises OSError.
         gone = root / 'gone'
         gone.mkdir()
         actual = run(['sh', '-c', 'cd gone && rmdir ../gone && exec "$0" -c "$1"', engine,

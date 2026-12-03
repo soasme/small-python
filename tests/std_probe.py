@@ -19,7 +19,6 @@ def calls(module, sources):
         show(source, lambda: eval(source, {module.__name__: module}))
 
 
-# Clause 2: no private names beyond CPython's.
 CPYTHON_PRIVATE = {"_base_executable", "_baserepl", "_clear_internal_caches", "_clear_type_cache",
                    "_current_exceptions", "_current_frames", "_debugmallocstats", "_dump_tracelets",
                    "_framework", "_get_cpu_count_config", "_getframe", "_getframemodulename", "_git", "_home",
@@ -27,7 +26,6 @@ CPYTHON_PRIVATE = {"_base_executable", "_baserepl", "_clear_internal_caches", "_
                    "_settraceallthreads", "_stdlib_dir", "_xoptions"}
 show("sys private", lambda: [n for n in dir(sys) if n[:1] == "_" and n[:2] != "__" and n not in CPYTHON_PRIVATE])
 
-# 5.1
 show("modules", lambda: (type(sys.modules).__name__, sys.modules["sys"] is sys, sys.modules["builtins"] is builtins))
 show("lazy_modules", lambda: type(sys.lazy_modules).__name__)
 show("stdlib_module_names", lambda: (type(sys.stdlib_module_names).__name__, sorted(sys.stdlib_module_names)))
@@ -35,7 +33,6 @@ show("pycache_prefix", lambda: sys.pycache_prefix)
 show("dont_write_bytecode", lambda: type(sys.dont_write_bytecode).__name__)
 show("import state", lambda: [type(getattr(sys, n)).__name__ for n in ("path", "meta_path", "path_hooks", "path_importer_cache")])
 
-# 5.2
 calls(sys, ["sys.exception()", "sys.exc_info()", "sys.exception(1)", "sys.exc_info(1)", "sys.exc_info(x=1)"])
 try:
     raise KeyError("k")
@@ -43,7 +40,6 @@ except KeyError as e:
     show("handled", lambda: (sys.exception() is e, sys.exc_info()[0] is KeyError, sys.exc_info()[1] is e,
                              sys.exc_info()[2] is e.__traceback__))
 
-# 5.3
 calls(sys, ["sys.getrecursionlimit()", "sys.setrecursionlimit(0)", "sys.setrecursionlimit(-5)",
             "sys.setrecursionlimit(2**70)", "sys.setrecursionlimit(1.5)", "sys.setrecursionlimit()",
             "sys.get_int_max_str_digits()", "sys.set_int_max_str_digits(100)", "sys.set_int_max_str_digits(-1)",
@@ -61,7 +57,6 @@ def deep(n):
 
 show("limit too low", lambda: deep(20))
 
-# 5.4
 def frames():
     return (sys._getframe().f_code.co_name, sys._getframe(-1).f_code.co_name, sys._getframe(1).f_code.co_name,
             sys._getframemodulename(), sys._getframemodulename(1000))
@@ -70,18 +65,15 @@ def frames():
 show("frames", frames)
 calls(sys, ["sys._getframe(1000)", "sys._getframe('x')"])
 
-# 5.5
 show("streams", lambda: (sys.__stdout__ is sys.stdout, sys.__stderr__ is sys.stderr,
                          callable(sys.stdout.write), callable(sys.stdout.flush)))
 
-# 5.6
 show("display None", lambda: sys.displayhook(None))
 builtins._ = "unchanged"
 show("display 7", lambda: (sys.displayhook(7), builtins._))
 calls(sys, ["sys.displayhook()", "sys.displayhook(1, 2)", "sys.displayhook(object=1)"])
 show("hook defaults", lambda: [getattr(sys, n) is getattr(sys, f"__{n}__") for n in ("displayhook", "breakpointhook")])
 
-# 5.7
 for args in [(), (None,), (0,), (3,), ("bye",)]:
     try:
         sys.exit(*args)
@@ -89,8 +81,6 @@ for args in [(), (None,), (0,), (3,), ("bye",)]:
         print(f"exit{args}: {e.args!r} {str(e)!r} {e.code!r}")
 calls(sys, ["sys.exit(1, 2)", "sys.exit(status=1)", "sys.is_finalizing()", "sys.is_finalizing(1)"])
 
-# 5.9
-# The oracle may be a later 3.15 release than the 3.15.2 baseline: micro is not compared.
 show("version_info", lambda: (type(sys.version_info).__name__, sys.version_info[:2], sys.version_info >= (3, 15),
                               sys.version_info.major, sys.version_info.releaselevel, sys.version_info.serial))
 show("version", lambda: (hex(sys.hexversion & ~0xFF00), sys.api_version, sys.version.startswith("3.15.")))
@@ -110,7 +100,6 @@ for name in ("version_info", "flags", "float_info", "int_info", "hash_info"):
     show(f"{name}((1,))", lambda: structseq((1,)))
     show(f"{name}(itself)", lambda: structseq(tuple(getattr(sys, name))) == getattr(sys, name))
 
-# 5.10
 show("intern", lambda: sys.intern("".join(["a", "b"])) is sys.intern("ab"))
 calls(sys, ["sys.intern(1)", "sys.intern()", "sys.intern(string='a')", "sys.getdefaultencoding()",
             "sys.getdefaultencoding(1)", "sys.getfilesystemencoding()", "sys.getfilesystemencodeerrors()",
@@ -118,7 +107,6 @@ calls(sys, ["sys.intern(1)", "sys.intern()", "sys.intern(string='a')", "sys.getd
 show("intern subclass", lambda: sys.intern(type("S", (str,), {})("a")))
 
 
-# 5.11
 class Size:
     def __init__(self, result):
         self.result = result
@@ -137,7 +125,6 @@ for result in (TypeError("t"), ValueError("v"), -1, "x", 2**70):
     show(f"getsizeof {result!r}", lambda: sys.getsizeof(Size(result)))
     show(f"getsizeof {result!r}, 7", lambda: sys.getsizeof(Size(result), 7))
 
-# 5.1.3, 5.1.4
 calls(sys, ["sys.get_lazy_imports()", "sys.get_lazy_imports(1)", "sys.set_lazy_imports('x')",
             "sys.set_lazy_imports(1)", "sys.set_lazy_imports()", "sys.set_lazy_imports('all', 1)",
             "sys.get_lazy_imports_filter()", "sys.get_lazy_imports_filter(1)", "sys.set_lazy_imports_filter(1)",
@@ -166,7 +153,6 @@ sys.set_lazy_imports("normal")
 sys.set_lazy_imports_filter(None)
 del _probe_lazy, name
 
-# 5.8
 calls(sys, ["sys.get_asyncgen_hooks()", "sys.get_asyncgen_hooks(1)", "sys.set_asyncgen_hooks(1)",
             "sys.set_asyncgen_hooks(None, 1)", "sys.set_asyncgen_hooks(1, 2, 3)", "sys.set_asyncgen_hooks(x=1)",
             "type(sys.get_asyncgen_hooks())((1,))", "type(sys.get_asyncgen_hooks())((1, 2))",
@@ -210,13 +196,11 @@ made = make_coroutine()
 show("cr_origin off", lambda: (made.cr_origin, sys.get_coroutine_origin_tracking_depth()))
 made.close()
 
-# 5.9.3, 5.12
 show("thread_info", lambda: (type(sys.thread_info).n_fields, type(sys.thread_info)((1, 2, 3))))
 calls(sys, ["sys.call_tracing(len, ([1],))", "sys.call_tracing(len, [1])", "sys.call_tracing(len)",
             "sys.call_tracing(f=len, args=())", "type(sys.is_remote_debug_enabled())",
             "sys.is_remote_debug_enabled(1)"])
 
-# 5.6.2, 5.6.3
 calls(sys, ["sys.excepthook()", "sys.excepthook(1, 2)", "sys.excepthook(1, 2, 3, 4)", "sys.unraisablehook()",
             "sys.unraisablehook(1)", "sys.__excepthook__ is sys.excepthook",
             "sys.__unraisablehook__ is sys.unraisablehook"])
@@ -297,7 +281,6 @@ show("failing unraisablehook", lambda: captured(drop_failing).splitlines()[0].sp
 sys.unraisablehook = sys.__unraisablehook__
 show("default unraisablehook", lambda: captured(drop_failing).splitlines()[0].split("<")[0])
 
-# 5.12
 calls(sys, ["sys.settrace()", "sys.settrace(f=1)", "sys.gettrace()", "sys.setprofile()", "sys.getprofile()"])
 traced = []
 

@@ -171,7 +171,6 @@ class LimitTest(unittest.TestCase):
             with self.assertRaises(Error) as cm:
                 rt.exec("x = 'a' * (64 << 20)")
             self.assertEqual(cm.exception.type, "MemoryError")
-            # The limit stops the operation; no handler runs, and the runtime goes on.
             with self.assertRaises(Error) as cm:
                 rt.exec("caught = False\ntry:\n    chunks = [bytes(1 << 20) for _ in range(100)]\nexcept MemoryError:\n    caught = True")
             self.assertEqual(cm.exception.type, "MemoryError")
@@ -356,7 +355,7 @@ def exits(pid, seconds=5):
     if sys.platform == "win32":
         import _winapi
         try:
-            handle = _winapi.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
+            handle = _winapi.OpenProcess(0x00100000, False, pid)
         except OSError:
             return True
         try:
@@ -368,7 +367,6 @@ def exits(pid, seconds=5):
             os.kill(pid, 0)
         except ProcessLookupError:
             return True
-        # An orphan ends as a zombie when no init reaps it, as in a container.
         try:
             with open(f"/proc/{pid}/stat") as stat:
                 if stat.read().rsplit(")", 1)[1].split()[0] == "Z":

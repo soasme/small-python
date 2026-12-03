@@ -91,8 +91,6 @@ def discover_dynamic(path):
 
 
 def dynamic_groups(path, timeout):
-    # Module-level test code runs outside the source tree. Failed discovery
-    # remains visible and cannot turn an unexamined dynamic suite into a pass.
     try:
         with tempfile.TemporaryDirectory(prefix="spy-cython-discovery-") as work:
             run = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--discover", str(path.resolve())],
@@ -150,8 +148,6 @@ def check_example(example, reply):
         if flags & doctest.IGNORE_EXCEPTION_DETAIL:
             actual, expected = actual.split(":", 1)[0].strip(), expected.split(":", 1)[0].strip()
         return not reply["ok"] and checker.check_output(expected, actual, flags)
-    # Match doctest._SpoofOut.getvalue(): expected output cannot express a
-    # missing trailing newline. Keep the raw capture unchanged in reports.
     output = reply["output"]
     if output and not output.endswith("\n"):
         output += "\n"
@@ -159,8 +155,6 @@ def check_example(example, reply):
 
 
 def main():
-    # Apply this in discovery workers too; their script directory is otherwise
-    # searched before CPython's standard library.
     sys.path[:] = [entry for entry in sys.path if Path(entry).resolve() != ROOT / 'tests']
     if len(sys.argv) == 3 and sys.argv[1] == "--discover":
         discover_dynamic(Path(sys.argv[2]))
@@ -204,8 +198,6 @@ def main():
             for group in discovery.pop("groups", []):
                 examples = doctest.DocTestParser().get_examples(group["docstring"], group["name"])
                 if known.get(group["name"]) != example_signature(examples):
-                    # Retain a differing static group as well: runtime mutation
-                    # is not permission to silently remove a source test.
                     tests.append((group["name"], group["line"], examples))
         if not tests:
             files.append({"file": relative, "status": "adapter-ineligible", "reason": "no discovered doctests; unittest/build tests need another adapter", "dynamic_discovery": discovery})

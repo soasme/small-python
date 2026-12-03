@@ -33,7 +33,7 @@ INTRO = 10
 def headings():
     """The standard's sections, in order, as [path, own text lines, subsection paths, title]."""
     sections = []
-    stack = []      # (level, section) of the enclosing headings
+    stack = []
     used = set()
     fenced = False
     for line in STANDARD.read_text(encoding="utf-8").splitlines():

@@ -29,7 +29,6 @@ def run(command, path):
     _, status, usage = os.wait4(child.pid, 0)
     elapsed = time.perf_counter() - begin
     child.stdout.close()
-    # macOS reports ru_maxrss in bytes, Linux in kilobytes.
     rss = usage.ru_maxrss if sys.platform == "darwin" else usage.ru_maxrss * 1024
     return os.waitstatus_to_exitcode(status), output, elapsed, rss
 

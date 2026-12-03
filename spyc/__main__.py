@@ -6,7 +6,7 @@ _spyc for the host services, built into one executable by the previous
 release's spyc (docs/build.md 9).
 """
 
-import _spyc   # first: it registers _spy
+import _spyc
 import _spy
 from . import output, scan
 from .resolve import MODULE, PACKAGE, NAMESPACE, NATIVE, STANDARD, Build, Module, Origin, stderr
@@ -22,7 +22,7 @@ usage: spyc [build] [options] [-o program] (input.py | -m module) [module.c | li
 options: -I dir, -x module, -D module[.*], -N name, --alias name=target,
          -O, -OO, --minify, --metafile file, --deps file, --analyze, -Werror, -v
 """
-CACHE = "__pycache__/spyc"   # spyc run and spyc test build here (docs/build.md 2.3)
+CACHE = "__pycache__/spyc"
 TAKES = ("-o", "-m", "-I", "-x", "-D", "-N", "--alias", "--metafile", "--deps")
 
 
@@ -61,8 +61,8 @@ class Entry:
 
 class Options:
     def __init__(self, args, cached):
-        self.files, self.mains, self.includes, self.more = [], [], [], []   # more: cc's arguments
-        self.roots, self.externals, self.natives, self.aliases = [], [], {}, {}   # natives: name to file
+        self.files, self.mains, self.includes, self.more = [], [], [], []
+        self.roots, self.externals, self.natives, self.aliases = [], [], {}, {}
         self.output = self.metafile = self.deps = self.loader = None
         self.bare = self.with_main = self.verbose = self.analyze = self.werror = self.minify = False
         self.optimize, self.passed, self.rest = 0, False, len(args)
@@ -77,7 +77,6 @@ class Options:
                 self.passed = True
                 continue
             if len(a) > 2 and a[-2:] in (".c", ".a"):
-                # A C module, NAME.c or the archive libNAME.a, exporting spy_init_NAME.
                 base = a.rpartition("/")[2]
                 skip = 3 if a[-1] == "a" else 0
                 name = base[skip:-2]
@@ -167,7 +166,6 @@ def build(self, args, cached=False):
 
 
 def compose(self, args, o, cached):
-    # The first root is the entry's directory, or the working directory for -m.
     first = o.files[0].rpartition("/")[0] + "/" if o.files and "/" in o.files[0] else ""
     b = Build([first] + o.roots, o.externals, o.natives, o.aliases, o.minify, o.bare)
     entries = []
@@ -178,7 +176,6 @@ def compose(self, args, o, cached):
         if b.errors:
             break
     for name in o.mains if not b.errors else []:
-        # -m runs MODULE, or a package's __main__, with its package set.
         m = b.find(name)
         run = name + ".__main__" if m.kind == PACKAGE else name
         target = b.find(run)
@@ -211,9 +208,6 @@ def compose(self, args, o, cached):
     if b.errors:
         return 1, None
 
-    # The modules the program registers: the standard ones it imports, and
-    # the C modules, those named first, then those found, by name. Each C
-    # module's init is spy_init_ and its last name.
     reached = sorted((m for m in b.modules.values() if m.queued), key=lambda m: m.name)
     o.standard = [m.name for m in reached if m.kind == STANDARD]
     natives = [b.find(name) for name in o.natives] + [m for m in reached if m.kind == NATIVE and m.name not in o.natives]
@@ -226,9 +220,6 @@ def compose(self, args, o, cached):
         inits[m.array] = m
     o.natives = natives
 
-    # The table, sorted by the keys the loader answers; the inputs, the
-    # entries and then the table's other files, each with the C array
-    # holding its source. A module that is also an entry shares its array.
     table = sorted((m for m in b.modules.values() if m.queued and m.found()), key=Module.key)
     inputs = []
     for e in entries:
@@ -265,7 +256,6 @@ def compose(self, args, o, cached):
         error(f"cannot write {o.deps}")
         return 1, None
     if o.analyze:
-        # The inputs, largest in the output first.
         stderr(f"  {o.output}  {len(code)} bytes")
         for m in sorted(inputs, key=lambda m: (-len(m.source), m.path)):
             stderr(f"    {m.path}  {len(m.source)}")
@@ -301,7 +291,7 @@ def cache(self, words, code, o):
     A name that exists is complete: the compiler writes beside it, and the
     file is renamed into place. The build then removes its slot's other
     stamps. The executable, or None."""
-    basis = 0xcbf29ce484222325 - (1 << 64)   # FNV-1a's offset basis, as a signed 64-bit int
+    basis = 0xcbf29ce484222325 - (1 << 64)
     slot, stamp = basis, fnv(basis, (_spyc.cc + "\0").encode("utf-8"))
     for word in words:
         slot = fnv(slot, (word + "\0").encode("utf-8"))
@@ -420,7 +410,6 @@ def main(argv):
     status, program, rest = build(self, args, True)
     if status:
         return status
-    # The program's arguments: the entry as given, then the rest.
     try:
         _spyc.exec(program, command(args[rest - 1:]))
     except OSError as e:
