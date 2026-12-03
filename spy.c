@@ -86,7 +86,7 @@ typedef struct { const char *name, *spelling; int kind, constraints; Scope *boun
 typedef struct { const char *name, *bind; int as; } ImportItem;
 typedef struct ImportRecord { struct ImportRecord *next; const char *module; int from, level, lazy, compat; size_t count; ImportItem items[]; } ImportRecord;
 #define NO_STEP UINT32_MAX
-typedef struct { Program *program; Node *head, *done, *todo; size_t depth; int holds, docs, tries, begun, pending; size_t first_line, doc_pass; } Body;
+typedef struct { Program *program; size_t depth; int holds, docs, tries, begun; size_t first_line, doc_pass; } Body;
 typedef struct { Node *node; size_t line; const char *start, *end; } Site;
 typedef struct { char type[64]; char *message; size_t line; const char *start, *end; Node *open; } Analysis;
 enum { EV_BIND, EV_ADD, EV_MARK, EV_LATER, EV_ANNOTATED, EV_ANNOTATION, EV_TYPEPARAM, EV_NODES, EV_ERROR, EV_USE, EV_ENTER, EV_LEAVE, EV_STATIC, EV_CHECK, EV_WITHIN, EV_UNWITHIN, EV_ANNOTATE, EV_NAMED, EV_ITERABLE, EV_CLAUSE, EV_TARGET };
@@ -3973,7 +3973,6 @@ typedef struct Parser {
     Emitted decorated;
     Body body;
     size_t top_statements;
-    Node *analysed;
     Analysis symbols;
     Events events;
     Event *spare;
@@ -3983,10 +3982,10 @@ typedef struct Parser {
     Scope *resolved_child;
     Analysis resolved, returns;
     size_t line_mark;
-    Node *last_statement;
-    int module_begun;
+    size_t last_line;
+    int module_begun, last_value, module;
     int unevaluated;
-    Node *module, *annotate;
+    Node *annotate;
 } Parser;
 static Node *emit_parsed(Parser *, Node *, size_t);
 static int event_into(SPYContext *, Events *, int, unsigned, Scope *);
@@ -4779,11 +4778,10 @@ static int comprehension_if(Parser *, Node *, Emitted);
 static int comprehension_close(Parser *, Node *, Program *, Emitted, Emitted, Mark);
 static Program *comprehension_opened(Parser *, Node *, Emitted);
 static void compile_comprehension_item(SPYContext *, Program *, Node *);
-static Node *statements(Parser *);
-static Node *suite_after(Parser *, const char *, size_t);
+static int statements(Parser *);
+static int suite_after(Parser *, const char *, size_t);
 static Body body_begin(Parser *, Node *, size_t);
-static int body_end(Parser *, Node *, Body);
-static int body_statements(Parser *, Node *, Node *);
+static int body_end(Parser *, int, Body);
 static size_t if_else(SPYContext *, Program *, size_t);
 static int compile_generator(SPYContext *, Node *);
 static Scope *body_scope(SPYContext *, Node *);
@@ -6521,11 +6519,8 @@ static Try try_shape(Parser *p) {
 }
 static int at_body(Parser *p) { return p->body.program && p->depth == p->body.depth; }
 static int analyse_statements(Parser *, Node *);
-static int header_ready(Parser *p) {
-    return body_statements(p, p->body.head, NULL);
-}
 static int header_emit(Parser *p, Emitted *from) {
-    if (body_statements(p, p->body.head, NULL)) return -1;
+    if (p->ctx->error_type[0]) return -1;
     p->emitting = p->body.program; *from = emit_mark(p);
     return 0;
 }
@@ -6545,14 +6540,13 @@ static int header_kept(Parser *p, Node *n, Emitted from) {
     p->emitting = NULL;
     return n != NULL;
 }
-static Node *suite_of(Parser *p, const char *what, size_t line, int emits) {
+static int suite_of(Parser *p, const char *what, size_t line, int emits) {
     if (!emits) return suite_after(p, what, line);
     Body outer = p->body;
-    p->body = (Body){outer.program, NULL, NULL, NULL, p->depth + 1, 0, 0, outer.tries, 0, 0, 0, 0};
-    Node *body = suite_after(p, what, line);
-    int failed = !body || body_statements(p, body, NULL);
+    p->body = (Body){outer.program, p->depth + 1, 0, 0, outer.tries, 0, 0, 0};
+    int body = suite_after(p, what, line) && !p->ctx->error_type[0];
     p->body = outer;
-    return failed ? NULL : body;
+    return body;
 }
 static Node *if_statement(Parser *p, int emits) {
     Node *first = NULL;
@@ -6568,7 +6562,7 @@ static Node *if_statement(Parser *p, int emits) {
         n->a = expression(p, 0);
         if (emits) header_kept(p, n->a, from);
         if (n->a && at(p, '=')) { condition_equals_error(p, condition); goto failed; }
-        if (!n->a || parse_children(p, n) || analyse_statements(p, n) || (emits && header_ready(p))) goto failed;
+        if (!n->a || parse_children(p, n) || analyse_statements(p, n) || (emits && p->ctx->error_type[0])) goto failed;
         if (emits) branch = branch_parsed(p->ctx, p->body.program, n->a, n);
         if (!suite_of(p, what, line, emits)) goto failed;
         if (emits) {
@@ -7309,7 +7303,7 @@ static Node *match_statement(Parser *p) {
     if (emits && header_emit(p, &from)) return NULL;
     n->a = expression_items(p, 0, 1);
     if (emits) header_kept(p, n->a, from);
-    if (!n->a || parse_children(p, n) || analyse_statements(p, n) || (emits && header_ready(p))) return NULL;
+    if (!n->a || parse_children(p, n) || analyse_statements(p, n) || (emits && p->ctx->error_type[0])) return NULL;
     if (!expect(p, ':', at(p, T_NL) ? "expected ':'" : "invalid syntax") || !expect(p, T_NL, "invalid syntax")) return NULL;
     while (take(p, T_NL)) {}
     if (!take(p, T_INDENT)) return missing_block(p, "'match' statement", line);
@@ -7329,7 +7323,7 @@ static Node *match_statement(Parser *p) {
         int deferred = p->deferred != NULL;
         size_t before = p->unit->as.unit.serials; Node *item = case_header(p, emits ? &guard : NULL);
         p->matching = 0;
-        if (!item || case_recorded(p, item, recorded) || analyse_statements(p, item) || (emits && header_ready(p)) ||
+        if (!item || case_recorded(p, item, recorded) || analyse_statements(p, item) || (emits && p->ctx->error_type[0]) ||
             case_check(item, &checked, deferred)) { free_program(guard); goto failed; }
         pending = 1;
         if (emits) case_begin(p, p->body.program, item, &k, guard, &checked.allowed);
@@ -7497,11 +7491,12 @@ static Node *statement(Parser *p) {
     if (n && emits) {
         int doc = docstring_at(p, n) && docstring_passes(p, n);
         if (doc && docstring_pass(p, n)) return NULL;
-        if (!(n->flags & F_EMITTED) && n->kind != N_EXPR && !p->body.pending) {
+        if (!p->body.begun && p->body.docs && p->scope && !p->scope->doc && !(p->scope->doc = docstring(p->ctx, n)) && p->ctx->error_type[0]) return NULL;
+        if (!(n->flags & F_EMITTED)) {
             compile_statement(p->ctx, p->body.program, n);
             n->flags |= F_EMITTED;
             if (doc) p->body.doc_pass = program_len(p->body.program);
-        } else if (!(n->flags & F_EMITTED)) p->body.pending = 1;
+        }
         if (p->ctx->error_type[0]) return NULL;
     }
     if (n && (n->flags & F_EMITTED) && !(n->flags & F_STRING)) release_links(p, n, NULL);
@@ -7598,7 +7593,7 @@ static Node *statement_body(Parser *p, int emits) {
         } while (!grouped || !at(p, ')'));
         if (grouped && !expect(p, ')', "invalid syntax")) return NULL;
         if (emits) p->emitting = NULL;
-        if (parse_children(p, n) || analyse_statements(p, n) || (emits && header_ready(p))) return NULL;
+        if (parse_children(p, n) || analyse_statements(p, n) || (emits && p->ctx->error_type[0])) return NULL;
         if (!suite_of(p, "'with' statement", n->line, emits)) return NULL;
         if (emits) { with_end(p->ctx, p->body.program, last, n->op); n->flags |= F_EMITTED; }
         return n;
@@ -7647,7 +7642,7 @@ static Node *statement_body(Parser *p, int emits) {
         p->definition = n;
         Body enclosing = body_begin(p, n, p->depth + 1);
         p->scope = n->scope;
-        Node *body = p->body.program ? suite_after(p, "class definition", n->line) : NULL;
+        int body = p->body.program && suite_after(p, "class definition", n->line);
         p->definition = definition; p->returned = returned; p->scope = scope;
         if (body_end(p, body, enclosing) || collect_end(p, n, &n->annotate, annotations)) return NULL;
         if (n->scope) scope_define(n);
@@ -7668,7 +7663,7 @@ static Node *statement_body(Parser *p, int emits) {
         Program *program = p->body.program;
         Try t = emits ? try_shape(p) : (Try){0};
         n = node(p, N_TRY);
-        if (!n || parse_children(p, n) || analyse_statements(p, n) || (emits && header_ready(p))) return NULL;
+        if (!n || parse_children(p, n) || analyse_statements(p, n) || (emits && p->ctx->error_type[0])) return NULL;
         if (emits) try_begin(p->ctx, program, n, &t);
         p->body.tries++;
         if (!suite_of(p, "'try' statement", line, emits)) return NULL;
@@ -7740,12 +7735,12 @@ static Node *statement_body(Parser *p, int emits) {
             if (emits) header_kept(p, handler->a, from);
             int saved = p->star;
             size_t match = 0, final = 0;
-            if (parse_children(p, handler) || analyse_statements(p, handler) || (emits && header_ready(p))) return NULL;
+            if (parse_children(p, handler) || analyse_statements(p, handler) || (emits && p->ctx->error_type[0])) return NULL;
             if (emits) match = except_begin(p->ctx, program, handler, &t, &final);
             if (is_star) p->star = p->loops + 1;
             Node *name = handler->c;
             if (name) name->flags |= F_KEEP;
-            Node *body = suite_of(p, is_star ? "'except*' statement" : "'except' statement", except_line, emits);
+            int body = suite_of(p, is_star ? "'except*' statement" : "'except' statement", except_line, emits);
             p->star = saved;
             if (!body) return NULL;
             if (emits) except_end(p->ctx, program, handler, name, &t, match, final);
@@ -7804,10 +7799,10 @@ static Node *statement_body(Parser *p, int emits) {
         if (is_for && n->a->kind == N_STAR) defer_node(p, n->a, "can't use starred expression here");
         if (is_for) target(p, n->args, TARGETS_FOR);
         if (!is_for && at(p, '=')) return condition_equals_error(p, condition);
-        if (parse_children(p, n) || analyse_statements(p, n) || (emits && header_ready(p))) return NULL;
+        if (parse_children(p, n) || analyse_statements(p, n) || (emits && p->ctx->error_type[0])) return NULL;
         if (emits && !is_for) branch = branch_parsed(p->ctx, p->body.program, n->a, n);
         else if (emits) branch = loop_begin(p, p->body.program, n, &loop);
-        p->loops++; Node *body = suite_of(p, is_for ? "'for' statement" : "'while' statement", line, emits); p->loops--;
+        p->loops++; int body = suite_of(p, is_for ? "'for' statement" : "'while' statement", line, emits); p->loops--;
         if (!body) return NULL;
         if (emits) loop_else(p->ctx, p->body.program, n, loop, branch);
         if (take_word(p, "else") && !suite_of(p, "'else' statement", keyword_line(p), emits)) return NULL;
@@ -7850,7 +7845,7 @@ static Node *statement_body(Parser *p, int emits) {
         Scope *scope = p->scope;
         Body enclosing = body_begin(p, n, p->depth + 1);
         p->scope = n->scope;
-        Node *body = p->body.program ? suite_after(p, "function definition", n->line) : NULL;
+        int body = p->body.program && suite_after(p, "function definition", n->line);
         Site first_return = p->returned;
         p->definition = definition; p->returned = returned; p->collecting = collecting; p->scope = scope;
         p->functions--; p->loops = loops; p->async_function = async_function; p->star = star;
@@ -8011,7 +8006,7 @@ static int docstring_pass(Parser *p, Node *n) {
     return 0;
 }
 static Node *emitted_statement(Parser *p, Node *n, Node *(*rest)(Parser *, Node *)) {
-    if (body_statements(p, p->body.head, NULL)) return NULL;
+    if (p->ctx->error_type[0]) return NULL;
     Program *program = p->body.program;
     p->emitting_from = p->assigned = emitted(program);
     p->emitting = program;
@@ -8226,50 +8221,44 @@ static Node *missing_block(Parser *p, const char *what, size_t line) {
     spy_error(p->ctx, "IndentationError", message);
     return NULL;
 }
-static Node *inline_statements(Parser *p) {
+static int inline_statements(Parser *p) {
     if (!p->body.program || p->body.depth != p->depth + 1) {
         Node *body = line_statements(p, 0);
-        return body && analyse_statements(p, body) ? NULL : body;
+        return body && !analyse_statements(p, body);
     }
-    Node *head = NULL, **tail = &head;
     int failed = 0;
     p->depth++;
     do {
         Node *n = line_statements(p, 1);
         failed = !n || p->ctx->error_type[0] || analyse_statements(p, n);
-        if (!failed) {
-            for (*tail = n; *tail; tail = &(*tail)->next) {}
-            p->body.head = head;
-            failed = body_statements(p, head, NULL);
-        }
     } while (!failed && p->line_open);
     p->depth--;
-    return failed ? NULL : head;
+    return !failed;
 }
-static Node *suite_after(Parser *p, const char *what, size_t line) {
+static int suite_after(Parser *p, const char *what, size_t line) {
     int forced = !strcmp(what, "'else' statement") || !strcmp(what, "'try' statement") ||
                  !strcmp(what, "'finally' statement") || !strcmp(what, "function definition");
-    if (!expect(p, ':', forced || at(p, T_NL) ? "expected ':'" : "invalid syntax")) return NULL;
-    Node *body;
+    if (!expect(p, ':', forced || at(p, T_NL) ? "expected ':'" : "invalid syntax")) return 0;
+    int body;
     int compound = strcmp(what, "class definition") && strcmp(what, "function definition");
     p->conditional += compound;
     if (!take(p, T_NL)) {
         p->inline_suite = 1;
         body = inline_statements(p);
         p->inline_suite = 0;
-        if (!body) return NULL;
+        if (!body) return 0;
     }
     else {
         while (take(p, T_NL)) {}
-        if (!take(p, T_INDENT)) return missing_block(p, what, line);
+        if (!take(p, T_INDENT)) { missing_block(p, what, line); return 0; }
         p->depth++;
         body = statements(p);
         p->depth--;
-        if (!body || !expect(p, T_DEDENT, "invalid syntax")) return NULL;
+        if (!body || !expect(p, T_DEDENT, "invalid syntax")) return 0;
     }
     p->conditional -= compound;
-    if (body && !strcmp(what, "'else' statement") && keyword(p, "elif")) return syntax(p, "'elif' block follows an 'else' block");
-    return body;
+    if (!strcmp(what, "'else' statement") && keyword(p, "elif")) { syntax(p, "'elif' block follows an 'else' block"); return 0; }
+    return 1;
 }
 static size_t keyword_line(Parser *p) { return p->tokens[p->pos - 1].line; }
 static SPYValue *unary(SPYContext *, int, SPYValue *);
@@ -8349,7 +8338,7 @@ static int list_parts(Parser *, Node *);
 static int definition_head(SPYContext *, Node *);
 static int operation_of(Node *);
 static int node_retires(Parser *p, Node *n) {
-    return !(n->flags & F_KEEP) && n != p->body.head && !node_root(p->unit, n->scope);
+    return !(n->flags & F_KEEP) && !node_root(p->unit, n->scope);
 }
 static void release_links(Parser *p, Node *n, Node *completing) {
     Node *parts[3] = {n->a, n->b, n->c};
@@ -9103,47 +9092,44 @@ static void free_parsed(Parser *p, Node *n) {
     if (n->allocated) n->allocated->newer = n->newer;
     free_node(n);
 }
-static void free_line(Parser *p, size_t start) {
-    free_since(p, start);
-    p->body.head->next = NULL;
-    p->body.done = p->body.head;
-}
 static void free_since(Parser *p, size_t start) {
     for (Node *n = p->unit->as.unit.nodes, *next; n && n->serial > start; n = next) {
         next = n->allocated;
-        if (!(n->flags & F_KEEP) && n != p->body.head && !node_root(p->unit, n->scope)) free_parsed(p, n);
+        if (!(n->flags & F_KEEP) && !node_root(p->unit, n->scope)) free_parsed(p, n);
     }
 }
-static void module_first(Parser *p, Node *head) {
+static int module_first(Parser *p, Node *head) {
     SPYContext *c = p->ctx;
-    SPYValue *unit = p->unit;
-    Scope *module = unit->as.unit.scope;
-    if (p->module_begun || !module || !head) return;
+    if (p->module_begun) return 0;
+    Scope *module = parse_scope(p);
+    if (!module) return -1;
     p->module_begun = 1;
     if (c->optimize > 1) drop_docstring(head);
     module->line = head->line;
-    if (!unit->as.unit.expression) module->doc = docstring(c, head);
-    head->flags |= F_KEEP;
+    if (!p->unit->as.unit.expression) module->doc = docstring(c, head);
+    return c->error_type[0] ? -1 : 0;
 }
-static Node *statements(Parser *p) {
-    Node *head = NULL, **tail = &head, *last = NULL;
-    int body = p->body.program && p->depth == p->body.depth;
+static int statements(Parser *p) {
+    int body = p->body.program && p->depth == p->body.depth, parsed = 0;
     while (!at(p, T_END) && !at(p, T_DEDENT)) {
         if (take(p, T_NL)) continue;
         int line = !p->line_open;
-        size_t start = p->unit->as.unit.serials; Node *n = line_statements(p, 1);
-        if (!n || p->ctx->error_type[0]) return NULL;
+        size_t start = p->unit->as.unit.serials; Node *n = line_statements(p, 1), *last = n;
+        if (!n || p->ctx->error_type[0]) return 0;
         if (!p->depth && line) p->unit->as.unit.statements++;
-        *tail = n;
-        while (*tail) { last = *tail; tail = &(*tail)->next; }
-        if (analyse_statements(p, n) || (!p->depth && resolve_statements(p))) return NULL;
-        if (!p->depth) { p->analysed = p->last_statement = last; module_first(p, head); p->events.len = p->events.texts_len = 0; }
-        if (body) p->body.head = head;
-        if (body && body_statements(p, head, p->body.holds ? last : NULL)) return NULL;
-        if (!p->depth && body && !p->ctx->error_type[0]) free_lines(p, start);
-        else if (body && !p->body.holds && !p->ctx->error_type[0]) { free_line(p, start); tail = &head->next; last = head; }
+        while (last->next) last = last->next;
+        if (analyse_statements(p, n) || (!p->depth && resolve_statements(p))) return 0;
+        if (!p->depth) {
+            if (module_first(p, n)) return 0;
+            p->last_line = last->line; p->last_value = last->kind == N_EXPR;
+            p->events.len = p->events.texts_len = 0;
+        }
+        parsed = 1;
+        if (body && p->ctx->error_type[0]) return 0;
+        if (!p->depth && body) free_lines(p, start);
+        else if (body && !p->body.holds) free_since(p, start);
     }
-    return head;
+    return parsed;
 }
 static SPYValue *literal_value(SPYContext *c, Node *n) {
     if (n->constant) return n->constant;
@@ -9714,7 +9700,7 @@ static SPYValue *parse_normalized(SPYContext *c, const char *source, const char 
         size_t failures = c->allocation_failures;
         Annotations annotations = collect_begin(&p, 1, 1);
         body_begin(&p, NULL, 0);
-        p.module = p.body.program ? statements(&p) : NULL;
+        p.module = p.body.program && statements(&p);
         Body module = p.body;
         p.body = (Body){0};
         if (c->allocation_failures != failures && !error_is(c, "MemoryError")) {
@@ -9755,8 +9741,7 @@ static SPYValue *parse_normalized(SPYContext *c, const char *source, const char 
             for (size_t i = p.pos; i < p.len; i++) if (p.tokens[i].kind != T_DEDENT && p.tokens[i].kind != T_END) at_end = 0;
         }
         if (c->error_type[0]) invalid_expression_error(&p);
-        Node *body = p.module;
-        if (!c->error_type[0] && c->eval_input && !body) {
+        if (!c->error_type[0] && c->eval_input && !p.module) {
             const char *last = source;
             c->line = 0;
             for (const char *ch = source; *ch; ch++)
@@ -9766,7 +9751,7 @@ static SPYValue *parse_normalized(SPYContext *c, const char *source, const char 
         }
         int semicolon = 0;
         for (size_t i = 0; c->eval_input == 1 && i < p.len; i++) semicolon |= p.tokens[i].kind == ';';
-        if (!c->error_type[0] && c->eval_input == 1 && (body->kind != N_EXPR || body->next || semicolon)) {
+        if (!c->error_type[0] && c->eval_input == 1 && (!p.last_value || unit->as.unit.statements > 1 || semicolon)) {
             p.pos = 0;
             if (expression_list(&p, 0)) {
                 while (at(&p, T_NL)) p.pos++;
@@ -9790,9 +9775,6 @@ static SPYValue *parse_normalized(SPYContext *c, const char *source, const char 
         unit->as.unit.string_source = c->string_source != 0;
         c->node_start = c->node_end = NULL;
         if (!c->error_type[0]) collect_end(&p, NULL, &p.annotate, annotations);
-        if (c->optimize > 1 && !p.module_begun) drop_docstring(p.module);
-        Node *rest = p.analysed ? p.analysed->next : p.module;
-        if (!c->error_type[0] && rest && analyse_statements(&p, rest)) {}
         if (!c->error_type[0] && p.future_error) {
             spy_error(c, "SyntaxError", p.future_error);
             c->line = p.future_line; c->node_start = p.future_start; c->node_end = p.future_end;
@@ -9800,13 +9782,7 @@ static SPYValue *parse_normalized(SPYContext *c, const char *source, const char 
         analysis_raise(c, &p.symbols);
         mem_free(p.symbols.message);
         if (!c->error_type[0] && !unit->as.unit.scope) unit->as.unit.scope = scope_new(c, NULL, S_MODULE);
-        if (!c->error_type[0]) {
-            if (!p.module_begun) {
-                if (unit->as.unit.scope && p.module) unit->as.unit.scope->line = p.module->line;
-                if (unit->as.unit.scope && !unit->as.unit.expression) unit->as.unit.scope->doc = docstring(c, p.module);
-            }
-            if (unit->as.unit.scope) scope_resolve(c, unit->as.unit.scope);
-        }
+        if (!c->error_type[0] && unit->as.unit.scope) scope_resolve(c, unit->as.unit.scope);
         if (!c->error_type[0] && unit->as.unit.scope && !resolve_new(&p)) { analysis_raise(c, &p.resolved); analysis_raise(c, &p.returns); }
         mem_free(p.resolved.message); mem_free(p.returns.message);
         if (!c->error_type[0] && p.deferred) {
@@ -17882,24 +17858,12 @@ static void compile_statement(SPYContext *c, Program *p, Node *n) {
     }
     }
 }
-static int body_statements(Parser *p, Node *head, Node *stop) {
-    SPYContext *c = p->ctx;
-    Node *s = p->body.todo ? p->body.todo : p->body.done ? p->body.done->next : head;
-    for (; s != stop && !c->error_type[0]; s = s->next) {
-        if (s == head && p->body.docs && p->scope && !p->scope->doc && !(p->scope->doc = docstring(c, s)) && c->error_type[0]) return -1;
-        if (!(s->flags & F_EMITTED)) compile_statement(c, p->body.program, s);
-        p->body.done = s;
-    }
-    p->body.todo = s;
-    p->body.pending = s && !(s->flags & F_EMITTED);
-    return c->error_type[0] ? -1 : 0;
-}
 static Body body_begin(Parser *p, Node *n, size_t depth) {
     SPYContext *c = p->ctx;
     Body enclosing = p->body;
     Program *program = n && !body_scope(c, n) ? NULL : allocate(c, sizeof(*program));
     size_t first_line = n && n->kind == N_DEF ? n->decorators ? n->decorators->line : n->line : 0;
-    p->body = (Body){program, NULL, NULL, NULL, depth, !n, 1, 0, 0, 0, first_line, 0};
+    p->body = (Body){program, depth, !n, 1, 0, 0, first_line, 0};
     if (!program) return enclosing;
     program->namespace = n && n->kind == N_CLASS;
     program->unbinds = !n || program->namespace;
@@ -17911,26 +17875,21 @@ static Body body_begin(Parser *p, Node *n, size_t depth) {
     if (!n) { emit(c, program, BC_CLASS, NULL, 17); emit(c, program, BC_POP, NULL, 0); }
     return enclosing;
 }
-static int body_end(Parser *p, Node *head, Body enclosing) {
-    int failed = !head || body_statements(p, head, NULL);
+static int body_end(Parser *p, int parsed, Body enclosing) {
+    int failed = !parsed || p->ctx->error_type[0];
     p->body = enclosing;
     return failed;
 }
 static int module_body_finish(Parser *p, SPYValue *unit) {
     SPYContext *c = p->ctx;
     Program *program = p->body.program;
-    Node *body = p->module, *last = p->last_statement ? p->last_statement : body;
-    while (last->next) last = last->next;
     if (!p->annotate && !unit->as.unit.conditional_annotations) program->entry = 2;
-    if (body_statements(p, body, last)) return -1;
-    if (last->kind == N_EXPR && !program->display) {
-        if ((last->flags & F_EMITTED) && program->items[program->len - 1].op == BC_POP) program->len--;
-        emit(c, program, BC_FLOW, last, FLOW_RETURN);
+    if (c->error_type[0]) return -1;
+    if (p->last_value && !program->display) {
+        if (program->items[program->len - 1].op == BC_POP) program->len--;
+        emit_line(c, program, BC_FLOW, NULL, p->last_line, FLOW_RETURN);
     }
-    else {
-        if (!(last->flags & F_EMITTED)) compile_statement(c, program, last);
-        emit(c, program, BC_NONE, NULL, 0); emit(c, program, BC_FLOW, NULL, FLOW_RETURN);
-    }
+    else { emit(c, program, BC_NONE, NULL, 0); emit(c, program, BC_FLOW, NULL, FLOW_RETURN); }
     return c->error_type[0] ? -1 : 0;
 }
 static Parameter *definition_signature(SPYContext *c, Node *n) {
