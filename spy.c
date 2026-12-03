@@ -29354,6 +29354,13 @@ static SPYValue *slice_copied(SPYContext *, Machine *, SPYValue *, SPYValue *);
 static int slice_source(SPYContext *, SPYValue *, SPYValue *, SPYValue *);
 static int slice_plain(SPYValue *);
 static SPYValue *comparek(SPYContext *, Machine *, SPYValue *, SPYValue *, int, Continuation, SPYValue *);
+static SPYValue *index_argk(SPYContext *c, Machine *m, SPYValue *callee, int method, SPYValue *name, SPYValue *args, int64_t i,
+                           unsigned mask, SPYValue *function, SPYValue *self) {
+    SPYValue *parts[] = {callee, int_value(c, method), name, args, int_value(c, i), int_value(c, mask)};
+    SPYValue *state = parts[1] && parts[4] && parts[5] ? spy_tuple(c, 6, parts) : NULL;
+    release_all(3, (SPYValue *[]){parts[1], parts[4], parts[5]});
+    return state ? special_callk(c, m, function, self, 0, NULL, NULL, index_argued, state) : NULL;
+}
 static NO_INLINE SPYValue *slice_key_from(SPYContext *c, Machine *m, SPYValue *callee, int method, SPYValue *name, SPYValue *args, unsigned mask) {
     size_t at = callee->type != SPY_METHOD, n = args->as.seq.len;
     SPYValue **items = args->as.seq.items, *again;
@@ -29368,10 +29375,7 @@ static NO_INLINE SPYValue *slice_key_from(SPYContext *c, Machine *m, SPYValue *c
     }
     SPYValue *part = slice_part(c, items[at]);
     if (part) {
-        SPYValue *parts[] = {callee, int_value(c, method), name, args, int_value(c, (int64_t)n + 1), int_value(c, mask)};
-        SPYValue *state = parts[1] && parts[4] && parts[5] ? spy_tuple(c, 6, parts) : NULL;
-        release_all(3, (SPYValue *[]){parts[1], parts[4], parts[5]});
-        return state ? special_callk(c, m, index_special(c, part), part, 0, NULL, NULL, index_argued, state) : NULL;
+        return index_argk(c, m, callee, method, name, args, (int64_t)n + 1, mask, index_special(c, part), part);
     }
     if (c->error_type[0]) return NULL;
     size_t given = mask & INDEX_TWICE ? n - 1 : n;
@@ -29404,10 +29408,7 @@ static SPYValue *index_from(SPYContext *c, Machine *m, SPYValue *callee, int met
     for (; i < args->as.seq.len; i++) {
         SPYValue *item = args->as.seq.items[i], *function = index_marked(mask, i) ? index_special(c, item) : NULL;
         if (function) {
-            SPYValue *parts[] = {callee, int_value(c, method), name, args, int_value(c, (int64_t)i), int_value(c, mask)};
-            SPYValue *state = parts[1] && parts[4] && parts[5] ? spy_tuple(c, 6, parts) : NULL;
-            release_all(3, (SPYValue *[]){parts[1], parts[4], parts[5]});
-            return state ? special_callk(c, m, function, item, 0, NULL, NULL, index_argued, state) : NULL;
+            return index_argk(c, m, callee, method, name, args, (int64_t)i, mask, function, item);
         }
         if (index_marked(mask, i) && !builtin_value(c, item, SPY_INT) && (item->type != SPY_NONE || !searches(callee))) break;
     }
@@ -29415,20 +29416,13 @@ static SPYValue *index_from(SPYContext *c, Machine *m, SPYValue *callee, int met
         size_t at = 0;
         while (!index_marked(mask, at + 1)) at++;
         SPYValue *item = args->as.seq.items[at], *function = index_special(c, item);
-        SPYValue *parts[] = {callee, int_value(c, method), name, args, int_value(c, (int64_t)at), int_value(c, mask & ~(unsigned)INDEX_NEEDLE)};
-        SPYValue *state = function && parts[1] && parts[4] && parts[5] ? spy_tuple(c, 6, parts) : NULL;
-        release_all(3, (SPYValue *[]){parts[1], parts[4], parts[5]});
-        if (state) return special_callk(c, m, function, item, 0, NULL, NULL, index_argued, state);
-        if (function) return NULL;
+        if (function) return index_argk(c, m, callee, method, name, args, (int64_t)at, mask & ~(unsigned)INDEX_NEEDLE, function, item);
     }
     if (i == args->as.seq.len && mask & INDEX_SLICE) return slice_key_from(c, m, callee, method, name, args, mask);
     SPYValue *part = i == args->as.seq.len && mask & INDEX_PARTS && integer_sign(builtin_value(c, args->as.seq.items[0], SPY_INT)) >= 0 ?
                      slice_part(c, callee) : NULL;
     if (part) {
-        SPYValue *parts[] = {callee, int_value(c, method), name, args, int_value(c, (int64_t)i), int_value(c, mask)};
-        SPYValue *state = parts[1] && parts[4] && parts[5] ? spy_tuple(c, 6, parts) : NULL;
-        release_all(3, (SPYValue *[]){parts[1], parts[4], parts[5]});
-        return state ? special_callk(c, m, index_special(c, part), part, 0, NULL, NULL, index_argued, state) : NULL;
+        return index_argk(c, m, callee, method, name, args, (int64_t)i, mask, index_special(c, part), part);
     }
     if (method < 0 && callee->type == SPY_CLASS && adapter_iterates(c, callee, args->as.seq.len, args->as.seq.items)) {
         for (size_t k = 0; k < args->as.seq.len; k++) spy_retain(args->as.seq.items[k]);
