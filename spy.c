@@ -80,7 +80,6 @@ typedef struct { size_t at; Operand *last; } Mark;
 typedef struct { Mark mark; size_t values, tested, split; } Emitted;
 static Emitted emitted(Program *);
 static void emit_undo(Program *, Emitted);
-typedef struct { Emitted steps; size_t nodes; } EmitMark;
 typedef struct Scope Scope;
 typedef struct { char *name, *local; int kind, defaulted; } Parameter;
 typedef struct { const char *name, *spelling; int kind, constraints; Scope *bound, *fallback; } TypeParameter;
@@ -187,7 +186,6 @@ struct Node {
     uint32_t steps_at, steps_end;
     uint32_t object_end;
     uint32_t events_at, events_end;
-    uint32_t emitted_at;
     struct { char *text; } name;
     char *original;
     char *unparsed;
@@ -3970,11 +3968,11 @@ typedef struct Parser {
     int inline_suite;
     int line_open;
     char *literal_error; size_t literal_line;
-    Program *emitting; Node **emitted; size_t emitted_len, emitted_cap; int emits;
+    Program *emitting; int emits;
     Node **finishing; size_t finishing_len, finishing_cap;
-    EmitMark emitting_from;
-    EmitMark assigned;
-    EmitMark decorated;
+    Emitted emitting_from;
+    Emitted assigned;
+    Emitted decorated;
     Body body;
     size_t top_statements;
     Node *analysed;
@@ -4021,20 +4019,20 @@ static Node *call_end(Parser *, Node *);
 static size_t emit_display(Parser *, Node *);
 static size_t display_item(Parser *, Node *, size_t, size_t);
 static Node *display_end(Parser *, Node *, size_t);
-static size_t cond_test(Parser *, Node *, EmitMark, EmitMark);
+static size_t cond_test(Parser *, Node *, Emitted, Emitted);
 static size_t branch_parsed(SPYContext *, Program *, Node *, Node *);
 static size_t loop_open(SPYContext *, Program *, Node *);
-static Node *cond_end(Parser *, Node *, size_t, EmitMark);
+static Node *cond_end(Parser *, Node *, size_t, Emitted);
 typedef struct { size_t start, at; int done; } SliceSteps;
 static int slice_lay(Parser *, Node *, int, SliceSteps *);
 static Node *slice_end(Parser *, Node *, size_t);
 static int chain_parsed(Parser *, Node *, Node *, size_t, int);
-static int stand_parsed(Parser *, Node *);
+static void stand_parsed(Node *);
 static Node *chain_end(Parser *, Node *);
 static int emit_default(Parser *, Node *);
-static EmitMark lambda_body(Parser *, Node *);
+static Emitted lambda_body(Parser *, Node *);
 static void compile_statement(SPYContext *, Program *, Node *);
-static void lambda_kept(Parser *, Node *, EmitMark);
+static void lambda_kept(Parser *, Node *, Emitted);
 static int augmented_target(Parser *, Node *);
 static int yield_kept(Parser *, Node *);
 static void debug_text(Parser *, Node *, Node *);
@@ -4047,8 +4045,8 @@ static Node *parsed_steps(Parser *, Node *, size_t);
 static size_t short_begin(Parser *, Node *);
 static Node *short_end(Parser *, Node *, size_t);
 static int emitted_operands(Program *, Node *[3], Node *);
-static EmitMark emit_mark(Parser *);
-static void emit_back(Parser *, EmitMark);
+static Emitted emit_mark(Parser *);
+static void emit_back(Parser *, Emitted);
 static Scope *scope_new(SPYContext *, Scope *, int);
 static int token_add(Parser *p, int kind, const char *s, size_t n, size_t line) {
     if (grow(p->ctx, (void **)&p->tokens, &p->cap, p->len + 1, sizeof(Token))) return -1;
@@ -4777,19 +4775,19 @@ static void star_expression_error(Parser *, size_t);
 static Node *group_star_error(Parser *, size_t, int);
 static int named_equals_error(Parser *, size_t);
 static const char *expression_name(Node *);
-static Node *comprehension(Parser *, Node *, int, EmitMark, Program *);
+static Node *comprehension(Parser *, Node *, int, Emitted, Program *);
 static Node *comprehension_items_error(Parser *, Node *, Token *);
 static int clause_ahead(Parser *);
 static int word_at(Parser *, size_t, const char *);
 static Program *comprehension_apart(Parser *, Node *);
 static int comprehension_ahead(Parser *);
 static Mark mark(Program *);
-static void comprehension_apart_undo(Parser *, Node *, EmitMark, Program *);
-static Program *comprehension_begin(Parser *, Node *, EmitMark);
-static int comprehension_for(Parser *, Node *, EmitMark, EmitMark, int);
-static int comprehension_if(Parser *, Node *, EmitMark);
-static int comprehension_close(Parser *, Node *, Program *, EmitMark, EmitMark, Mark);
-static Program *comprehension_opened(Parser *, Node *, EmitMark);
+static void comprehension_apart_undo(Parser *, Node *, Emitted, Program *);
+static Program *comprehension_begin(Parser *, Node *, Emitted);
+static int comprehension_for(Parser *, Node *, Emitted, Emitted, int);
+static int comprehension_if(Parser *, Node *, Emitted);
+static int comprehension_close(Parser *, Node *, Program *, Emitted, Emitted, Mark);
+static Program *comprehension_opened(Parser *, Node *, Emitted);
 static void compile_comprehension_item(SPYContext *, Program *, Node *);
 static Node *statements(Parser *);
 static Node *suite_after(Parser *, const char *, size_t);
@@ -5323,7 +5321,7 @@ static Node *field_expression(Parser *p, const char *start, const char *end, int
     Parser inner = {.ctx = p->ctx, .unit = p->unit, .definition = p->definition, .private_name = p->private_name,
                     .functions = p->functions, .loops = p->loops, .async_function = p->async_function, .depth = p->depth + 1,
                     .future_annotations = p->future_annotations, .unevaluated = p->unevaluated};
-    if (!failed) { inner.emitting = p->emitting; inner.emitted = p->emitted; inner.emitted_len = p->emitted_len; inner.emitted_cap = p->emitted_cap; }
+    if (!failed) inner.emitting = p->emitting;
     inner.events = p->events; inner.spare = p->spare; inner.spare_cap = p->spare_cap;
     inner.finishing = p->finishing; inner.finishing_len = p->finishing_len; inner.finishing_cap = p->finishing_cap;
     Node *result = NULL;
@@ -5367,7 +5365,6 @@ static Node *field_expression(Parser *p, const char *start, const char *end, int
         p->error_start = inner.error_start; p->error_end = inner.error_end;
         p->error_trim_line = inner.error_trim_line; p->error_end_zero = inner.error_end_zero;
     }
-    if (!failed) { p->emitted = inner.emitted; p->emitted_len = inner.emitted_len; p->emitted_cap = inner.emitted_cap; }
     p->events = inner.events; p->spare = inner.spare; p->spare_cap = inner.spare_cap;
     p->finishing = inner.finishing; p->finishing_len = inner.finishing_len; p->finishing_cap = inner.finishing_cap;
     mem_free(inner.tokens); mem_free(inner.literal_error); mem_free(text.data);
@@ -5600,7 +5597,7 @@ static Node *atom_node(Parser *p) {
         do {
             Node *item;
             size_t item_at = p->pos;
-            EmitMark element = emit_mark(p);
+            Emitted element = emit_mark(p);
             Program *apart = !n->args ? comprehension_apart(p, n) : NULL;
             if (p->ctx->error_type[0]) return NULL;
             if (apart) element = emit_mark(p);
@@ -5774,7 +5771,7 @@ static int call_arguments(Parser *p, Node *n) {
         Node *arg;
         size_t first = p->pos;
         int awaits = p->awaits;
-        EmitMark before = emit_mark(p), element = before;
+        Emitted before = emit_mark(p), element = before;
         Node *generator = NULL;
         Program *apart = NULL;
         int named = at(p, T_NAME) && !reserved(peek(p)) && first + 1 < p->len && p->tokens[first + 1].kind == '=';
@@ -5889,7 +5886,7 @@ static int call_arguments(Parser *p, Node *n) {
         }
         *tail = arg; tail = &arg->next;
         if (stream && n->kind == N_CALL) expands(arg, 0), expands(arg, modes(p->emitting));
-        if (stream && !(stream = call_stream(p, n, arg, before.steps.mark, stream, &pending)) && p->ctx->error_type[0]) return -1;
+        if (stream && !(stream = call_stream(p, n, arg, before.mark, stream, &pending)) && p->ctx->error_type[0]) return -1;
         if (stream == CALL_GENERAL && n->kind == N_CALL && items_add(p, n, arg, 1)) return -1;
         if (!take(p, ',')) break;
     } while (!at(p, ')'));
@@ -5904,7 +5901,7 @@ static Node *expression_inner(Parser *p, int min, int named) {
     p->not_after = 0;
     int target = 0;
     size_t first = p->pos;
-    EmitMark value = min == 0 ? emit_mark(p) : (EmitMark){0};
+    Emitted value = min == 0 ? emit_mark(p) : (Emitted){0};
     if (keyword(p, "lambda")) {
         if (min) return syntax(p, "invalid syntax");
         p->pos++;
@@ -5918,7 +5915,7 @@ static Node *expression_inner(Parser *p, int min, int named) {
         int async_function = p->async_function; p->async_function = 0; p->functions++;
         Node *definition = p->definition; p->definition = left;
         Program *emitting = p->emitting;
-        EmitMark from = lambda_body(p, left);
+        Emitted from = lambda_body(p, left);
         left->b->a = plain_expression(p, 0);
         lambda_kept(p, left, from);
         p->emitting = emitting; p->definition = definition;
@@ -6048,7 +6045,7 @@ static Node *expression_inner(Parser *p, int min, int named) {
     if (min == 0 && take_word(p, "if")) {
         Node *n = node(p, N_COND);
         if (!n) return NULL;
-        EmitMark test = emit_mark(p);
+        Emitted test = emit_mark(p);
         n->a = left; n->b = expression(p, 1);
         if (!n->b) return NULL;
         size_t jump = cond_test(p, n, value, test);
@@ -6450,7 +6447,7 @@ static Node *comprehension_items_error(Parser *p, Node *n, Token *comma) {
     p->error_end = first == last && comma ? comma->start + comma->len : last->end;
     return NULL;
 }
-static Node *comprehension(Parser *p, Node *n, int awaits, EmitMark element, Program *enclosing) {
+static Node *comprehension(Parser *p, Node *n, int awaits, Emitted element, Program *enclosing) {
     if (n->args->next) return comprehension_items_error(p, n, NULL);
     n->op = n->kind; n->kind = N_COMPREHENSION;
     if (finish_later(p, n)) return NULL;
@@ -6461,7 +6458,7 @@ static Node *comprehension(Parser *p, Node *n, int awaits, EmitMark element, Pro
     if (!body && enclosing) { free_program(n->scope->code); n->scope->code = NULL; }
     if (p->ctx->error_type[0]) return NULL;
     Mark opening = body && enclosing ? mark(body) : (Mark){0, NULL};
-    EmitMark iterable = {0};
+    Emitted iterable = {0};
     Node **tail = &n->a;
     size_t clauses = 0;
     int outer = 0, streams;
@@ -6471,14 +6468,14 @@ static Node *comprehension(Parser *p, Node *n, int awaits, EmitMark element, Pro
         if (++clauses > 128) return p->emitting = emitting, syntax(p, "too many comprehension clauses");
         Node *loop = node(p, N_FOR);
         p->emitting = body;
-        EmitMark target_at = emit_mark(p);
+        Emitted target_at = emit_mark(p);
         if (!loop || !(loop->args = clause_target(p))) return p->emitting = emitting, NULL;
         loop->op = asynchronous; p->awaits += asynchronous;
         target(p, loop->args, TARGETS_FOR);
         p->pos++;
         int before = p->awaits, first = tail == &n->a;
         p->emitting = first ? emitting : body;
-        EmitMark at = emit_mark(p);
+        Emitted at = emit_mark(p);
         if (first) iterable = at;
         loop->a = expression(p, 1);
         p->emitting = NULL;
@@ -6539,25 +6536,25 @@ static int analyse_statements(Parser *, Node *);
 static int header_ready(Parser *p, size_t start) {
     return nodes_finish(p, start) || body_statements(p, p->body.head, NULL);
 }
-static int header_emit(Parser *p, EmitMark *from) {
+static int header_emit(Parser *p, Emitted *from) {
     if (body_statements(p, p->body.head, NULL)) return -1;
     p->emitting = p->body.program; *from = emit_mark(p);
     return 0;
 }
-static int class_header(Parser *, Node *, EmitMark);
+static int class_header(Parser *, Node *, Emitted);
 static int class_arguments(Parser *, Node *);
 static int generic_header(Parser *, Node *);
 static int generic_header_end(Parser *, Node *, Program *);
-static int with_item(Parser *, Node *, EmitMark, int, uint32_t *);
+static int with_item(Parser *, Node *, Emitted, int, uint32_t *);
 enum { TARGET_STORE, TARGET_DELETE, TARGET_CHECK };
 static size_t target_steps(SPYContext *, Program *, Node *, size_t, Node *, int, int);
 static int annotated_parsed(Parser *, Node *);
 static void emit_annotation(SPYContext *, Program *, Node *);
-static int with_target(Parser *, Node *, EmitMark);
+static int with_target(Parser *, Node *, Emitted);
 static int emit_pop(Parser *, Node *);
-static int header_kept(Parser *p, Node *n, EmitMark from) {
+static int header_kept(Parser *p, Node *n, Emitted from) {
     if (!n) emit_back(p, from);
-    p->emitting = NULL; p->emitted_len = 0;
+    p->emitting = NULL;
     return n != NULL;
 }
 static Node *suite_of(Parser *p, const char *what, size_t line, int emits) {
@@ -6579,7 +6576,7 @@ static Node *if_statement(Parser *p, int emits) {
         if (!n) goto failed;
         if (!first) first = n;
         size_t line = keyword_line(p), branch = 0, condition = p->pos;
-        EmitMark from = {0};
+        Emitted from = {0};
         if (emits && header_emit(p, &from)) goto failed;
         n->a = expression(p, 0);
         if (emits) header_kept(p, n->a, from);
@@ -6803,8 +6800,8 @@ static int unparse_node(Buffer *b, Node *n, int level) {
                (n->c && (puts_buffer(b, ":") || unparse(b, n->c, PR_TEST)));
     }
 }
-static EmitMark apart_begin(Parser *, Program **, Program *);
-static int apart_end(Parser *, Node *, Program *, EmitMark);
+static Emitted apart_begin(Parser *, Program **, Program *);
+static int apart_end(Parser *, Node *, Program *, Emitted);
 static Node *annotation_string(Parser *p, Node *annotation) {
     Buffer text = {.ctx = p->ctx};
     Node *n = node(p, N_STRING);
@@ -6814,20 +6811,20 @@ static Node *annotation_string(Parser *p, Node *annotation) {
     n->op = (int)text.len;
     if (!n->name.text) return NULL;
     Program *emitting;
-    EmitMark from = apart_begin(p, &emitting, NULL);
+    Emitted from = apart_begin(p, &emitting, NULL);
     Node *kept = p->emitting ? emit_parsed(p, n, 0) : NULL;
     return apart_end(p, kept, emitting, from) ? NULL : n;
 }
 static Node *apart_expression(Parser *p, Node *(*parse)(Parser *, int), int min) {
     Program *emitting;
-    EmitMark from = apart_begin(p, &emitting, NULL);
+    Emitted from = apart_begin(p, &emitting, NULL);
     Node *value = parse(p, min);
     return apart_end(p, value, emitting, from) ? NULL : value;
 }
 static Node *loop_target(Parser *p, int emits) {
     if (!emits) return expression_list(p, 4);
     Program *emitting;
-    EmitMark from = apart_begin(p, &emitting, p->body.program);
+    Emitted from = apart_begin(p, &emitting, p->body.program);
     Node *t = expression_list(p, 4);
     Node *kept = t && p->emitting && target_steps(p->ctx, p->emitting, t, 0, NULL, 0, TARGET_CHECK) ? t : NULL;
     return apart_end(p, kept, emitting, from) ? NULL : t;
@@ -6954,7 +6951,7 @@ static SPYValue *binary(SPYContext *, int, SPYValue *, SPYValue *);
 static Node *pattern_apart(Parser *p, Node *(*parse)(Parser *)) {
     if (!p->matching) return parse(p);
     Program *emitting;
-    EmitMark from = apart_begin(p, &emitting, p->body.program);
+    Emitted from = apart_begin(p, &emitting, p->body.program);
     Node *n = parse(p);
     return apart_end(p, n ? n->a : NULL, emitting, from) || !n ? NULL : n;
 }
@@ -7309,7 +7306,7 @@ static Node *case_header(Parser *p, Program **guard) {
     if (!take_word(p, "if")) return item;
     if (guard && !(*guard = guard_program(p))) return NULL;
     p->emitting = guard ? *guard : NULL;
-    EmitMark from = emit_mark(p);
+    Emitted from = emit_mark(p);
     item->b = expression(p, 0);
     if (guard && !header_kept(p, item->b, from)) { free_program(*guard); *guard = NULL; }
     return item->b ? item : NULL;
@@ -7321,7 +7318,7 @@ static Node *match_statement(Parser *p) {
     if (!n) return NULL;
     p->pos++;
     size_t line = keyword_line(p);
-    EmitMark from = {0};
+    Emitted from = {0};
     if (emits && header_emit(p, &from)) return NULL;
     n->a = expression_items(p, 0, 1);
     if (emits) header_kept(p, n->a, from);
@@ -7531,7 +7528,7 @@ static Node *statement(Parser *p) {
 static Node *statement_body(Parser *p, int emits) {
     if (at(p, '@')) {
         Node *decorators = NULL, **tail = &decorators;
-        EmitMark from = {0};
+        Emitted from = {0};
         if (at_body(p) && header_emit(p, &from)) return NULL;
         while (take(p, '@')) {
             Node *expr = expression(p, 0);
@@ -7576,12 +7573,12 @@ static Node *statement_body(Parser *p, int emits) {
             }
             if (grouped) p->pos++;
         }
-        EmitMark from = {0};
+        Emitted from = {0};
         uint32_t last = NO_STEP;
         if (emits && header_emit(p, &from)) return NULL;
         do {
             Node *item = node(p, N_ASSIGN);
-            EmitMark before = emit_mark(p);
+            Emitted before = emit_mark(p);
             if (!item || !(item->a = expression(p, 0))) return NULL;
             if (emits && with_item(p, item, before, asynchronous, &last)) return NULL;
             if (take_word(p, "as")) {
@@ -7614,7 +7611,7 @@ static Node *statement_body(Parser *p, int emits) {
             if (!grouped && at(p, ':')) { p->pos--; return syntax(p, "the last 'with' item has a trailing comma"); }
         } while (!grouped || !at(p, ')'));
         if (grouped && !expect(p, ')', "invalid syntax")) return NULL;
-        if (emits) { p->emitting = NULL; p->emitted_len = 0; }
+        if (emits) p->emitting = NULL;
         if (parse_children(p, n) || analyse_statements(p, n) || (emits && header_ready(p, start))) return NULL;
         if (!suite_of(p, "'with' statement", n->line, emits)) return NULL;
         if (emits) { with_end(p->ctx, p->body.program, last, n->op); n->flags |= F_EMITTED; }
@@ -7629,7 +7626,7 @@ static Node *statement_body(Parser *p, int emits) {
         n = node(p, N_CLASS);
         if (!n) return NULL;
         n->decorators = p->decorators; p->decorators = NULL;
-        EmitMark from = p->decorated;
+        Emitted from = p->decorated;
         int emits = at_body(p);
         if (emits && !n->decorators && header_emit(p, &from)) return NULL;
         Program *emitting = p->emitting; p->emitting = NULL;
@@ -7646,7 +7643,7 @@ static Node *statement_body(Parser *p, int emits) {
             if (generic) n->flags |= emitted;
         }
         if (emits && !(n->flags & F_HEADER)) emit_back(p, from);
-        if (emits) { p->emitting = NULL; p->emitted_len = 0; }
+        if (emits) p->emitting = NULL;
         int loops = p->loops, functions = p->functions, async_function = p->async_function, star = p->star;
         Node *definition = p->definition;
         Site returned = p->returned;
@@ -7714,7 +7711,7 @@ static Node *statement_body(Parser *p, int emits) {
             if (!handler) return NULL;
             if (is_star && (at(p, ':') || at(p, T_NL))) return syntax(p, "expected one or more exception types");
             if (at(p, T_NL)) return syntax(p, "expected ':'");
-            EmitMark from = {0};
+            Emitted from = {0};
             if (emits && header_emit(p, &from)) return NULL;
             if (!at(p, ':')) {
                 size_t first = p->pos;
@@ -7815,7 +7812,7 @@ static Node *statement_body(Parser *p, int emits) {
             p->pos++;
         }
         size_t condition = p->pos;
-        EmitMark from = {0};
+        Emitted from = {0};
         if (emits && header_emit(p, &from)) return NULL;
         if (emits && !is_for) { loop = loop_open(p->ctx, p->body.program, n); from = emit_mark(p); }
         n->a = is_for ? expression_list(p, 0) : expression(p, 0);
@@ -7838,7 +7835,7 @@ static Node *statement_body(Parser *p, int emits) {
         n = node(p, N_DEF);
         if (!n) return NULL;
         n->decorators = p->decorators; p->decorators = NULL;
-        EmitMark from = p->decorated;
+        Emitted from = p->decorated;
         int emits = at_body(p);
         if (emits && !n->decorators && header_emit(p, &from)) return NULL;
         Program *emitting = p->emitting; p->emitting = NULL;
@@ -7856,7 +7853,7 @@ static Node *statement_body(Parser *p, int emits) {
         if (!expect(p, '(', "expected '('")) return NULL;
         n->op = asynchronous;
         if (parameters(p, n, ')')) return NULL;
-        if (emits) p->emitting = NULL, p->emitted_len = 0;
+        if (emits) p->emitting = NULL;
         if (take(p, T_ARROW) && !(n->c = annotation_expression(p, expression, 0))) return NULL;
         if (function_annotations(p, n) || parse_children(p, n) || analyse_statements(p, n)) return NULL;
         if (emits) { compile_statement(p->ctx, p->body.program, n); n->flags |= F_EMITTED; }
@@ -8034,7 +8031,7 @@ static int docstring_pass(Parser *p, Node *n) {
 static Node *emitted_statement(Parser *p, Node *n, Node *(*rest)(Parser *, Node *)) {
     if (body_statements(p, p->body.head, NULL)) return NULL;
     Program *program = p->body.program;
-    p->emitting_from = p->assigned = (EmitMark){emitted(program), 0};
+    p->emitting_from = p->assigned = emitted(program);
     p->emitting = program;
     Node *statement = rest(p, n), *first = NULL, *last = NULL;
     int kind = statement ? statement->kind : N_PASS;
@@ -8043,14 +8040,14 @@ static Node *emitted_statement(Parser *p, Node *n, Node *(*rest)(Parser *, Node 
     else if (kind == N_ASSIGN)
         first = statement->op == '=' ? statement->b : statement->a, last = statement->b;
     else if (kind == N_RAISE) first = statement->a, last = statement->b ? statement->b : first;
-    int kept = first && (first->flags & F_EMITTED) && (last->flags & F_EMITTED) && first->steps_at == p->emitting_from.steps.mark.at &&
+    int kept = first && (first->flags & F_EMITTED) && (last->flags & F_EMITTED) && first->steps_at == p->emitting_from.mark.at &&
                (first == last || first->steps_end == last->steps_at) && last->steps_end == program_len(program);
     if (yields) kept = yield_kept(p, statement->a);
     if (kind == N_DELETE) kept = deletion_parsed(p, statement);
     if (kind == N_ASSERT) kept = (statement->flags & F_EMITTED) != 0;
     if (kind == N_ANNASSIGN) kept = annotated_parsed(p, statement);
     if (kind == N_ASSIGN && statement->op == '=')
-        kept = !p->ctx->error_type[0] && (last->flags & F_EMITTED) && last->steps_at == p->assigned.steps.mark.at && last->steps_end == program_len(program) &&
+        kept = !p->ctx->error_type[0] && (last->flags & F_EMITTED) && last->steps_at == p->assigned.mark.at && last->steps_end == program_len(program) &&
                assignment_parsed(p, statement);
     if (!kept || (docstring_at(p, statement) && docstring_passes(p, statement))) emitted_drop(p);
     else if (yields) statement->flags |= F_EMITTED;
@@ -8058,16 +8055,13 @@ static Node *emitted_statement(Parser *p, Node *n, Node *(*rest)(Parser *, Node 
         compile_statement(p->ctx, program, statement);
         statement->flags |= F_EMITTED;
     }
-    p->emitting = NULL; p->emitted_len = 0;
+    p->emitting = NULL;
     return statement;
 }
 static void emitted_drop(Parser *p) { emit_back(p, p->emitting_from); }
-static EmitMark emit_mark(Parser *p) { return p->emitting ? (EmitMark){emitted(p->emitting), p->emitted_len} : (EmitMark){0}; }
-static void emit_back(Parser *p, EmitMark m) {
-    if (!p->emitting) return;
-    for (size_t i = m.nodes; i < p->emitted_len; i++) if (p->emitted[i]) p->emitted[i]->flags &= ~F_EMITTED;
-    p->emitted_len = m.nodes;
-    emit_undo(p->emitting, m.steps);
+static Emitted emit_mark(Parser *p) { return p->emitting ? emitted(p->emitting) : (Emitted){0}; }
+static void emit_back(Parser *p, Emitted m) {
+    if (p->emitting) emit_undo(p->emitting, m);
 }
 static Node *assert_statement(Parser *p, Node *n) {
     if (!(n->a = plain_expression(p, 0))) return NULL;
@@ -8166,7 +8160,7 @@ static Node *expression_statement(Parser *p, Node *n) {
         if (p->emitting) target_parsed(p);
         Program *emitting = p->emitting;
         int collected = p->collecting && (n->flags & F_SIMPLE) && !p->future_annotations;
-        EmitMark from = collected ? apart_begin(p, &emitting, NULL) : (EmitMark){0};
+        Emitted from = collected ? apart_begin(p, &emitting, NULL) : (Emitted){0};
         if (!collected) p->emitting = NULL, p->unevaluated++;
         n->b = expression(p, 0);
         if (collected && apart_end(p, n->b, emitting, from)) return NULL;
@@ -8505,7 +8499,7 @@ static int parse_children(Parser *p, Node *n) {
     if (n->kind != N_BINARY || n->b) {
         if (expression_kind(n->kind)) operand_shapes(p->ctx, n);
         summarize(n);
-    } else if (stand_parsed(p, n)) return -1;
+    } else stand_parsed(n);
     if (n->kind != N_DEF && n->kind != N_LAMBDA && n->kind != N_CLASS && n->kind != N_COMPREHENSION) {
         for (Node **q = (Node *[]){n->a, n->b, n->c}, **end = q + 3; q < end; q++) if (*q) release_completed(p, *q, n);
         for (Node *part = n->args; part; part = part->next) release_completed(p, part, n);
@@ -8515,7 +8509,7 @@ static int parse_children(Parser *p, Node *n) {
 }
 static int parse_children_of(Parser *p, Node *n) {
     if (p->future_annotations && p->unevaluated && (expression_kind(n->kind) || n->kind == N_RETURN) && unparsed(p, n)) return -1;
-    if ((n->kind == N_STAR || n->kind == N_MAPPING || n->kind == N_KEYWORD) && n->a && stand_parsed(p, n)) return -1;
+    if ((n->kind == N_STAR || n->kind == N_MAPPING || n->kind == N_KEYWORD) && n->a) stand_parsed(n);
     if ((n->kind == N_INDEX || n->kind == N_BINARY || (n->kind == N_COMPARE && n->args)) && !n->operation) n->operation = operation_of(n) + 1;
     if (n->kind == N_UNARY && n->op == '-' && !n->folded) {
         SPYValue *operand = n->a->kind <= N_IMAG ? n->a->constant : n->a->kind == N_UNARY ? n->a->constant ? n->a->constant : n->a->folded : NULL;
@@ -9141,7 +9135,6 @@ static void free_parsed(Parser *p, Node *n) {
         p->deferred_node = NULL;
     }
     if (n == p->symbols.open) p->symbols.open = NULL;
-    if (n->emitted_at && n->emitted_at <= p->emitted_len && p->emitted[n->emitted_at - 1] == n) p->emitted[n->emitted_at - 1] = NULL;
     if (n->newer) n->newer->allocated = n->allocated;
     else p->unit->as.unit.nodes = n->allocated;
     if (n->allocated) n->allocated->newer = n->newer;
@@ -9870,7 +9863,7 @@ static SPYValue *parse_normalized(SPYContext *c, const char *source, const char 
         if (c->error_type[0] && !parsing && c->node_start) { p.error_start = c->node_start; p.error_end = c->node_end; }
     }
 lexer_error:
-    mem_free(p.tokens); mem_free(p.deferred_long); mem_free(p.literal_error); mem_free(p.emitted); mem_free(p.finishing); mem_free(p.events.items); mem_free(p.events.texts); mem_free(p.spare);
+    mem_free(p.tokens); mem_free(p.deferred_long); mem_free(p.literal_error); mem_free(p.finishing); mem_free(p.events.items); mem_free(p.events.texts); mem_free(p.spare);
     for (size_t i = 0; i < p.apart_len; i++) free_program(p.aparts[i].program);
     mem_free(p.aparts);
     if (c->error_type[0]) {
@@ -16643,10 +16636,8 @@ static Node *emit_parsed(Parser *p, Node *n, size_t at) {
 }
 static Node *parsed_steps(Parser *p, Node *n, size_t at) {
     SPYContext *c = p->ctx;
-    if (grow(c, (void **)&p->emitted, &p->emitted_cap, p->emitted_len + 1, sizeof(*p->emitted))) return NULL;
     n->steps_at = (uint32_t)at; n->steps_end = (uint32_t)p->emitting->len;
     n->flags |= F_EMITTED;
-    n->emitted_at = (uint32_t)++p->emitted_len; p->emitted[p->emitted_len - 1] = n;
     if (!c->error_type[0] && parse_children(p, n)) return NULL;
     if (n->kind == N_ATTR) n->receiver_known = n->a->expands_known, n->receiver_value = n->a->expands_value;
     if (n->kind == N_UNARY && n->op == O_NOT && !n->tested) {
@@ -16693,8 +16684,8 @@ static int call_stream(Parser *p, Node *n, Node *arg, Mark start, int state, Mar
     if (!keyword && keywords->at != SIZE_MAX) *keywords = emit_after(program, *keywords, start, NULL);
     return CALL_GENERAL;
 }
-static int class_header(Parser *p, Node *n, EmitMark from) {
-    size_t at = from.steps.mark.at;
+static int class_header(Parser *p, Node *n, Emitted from) {
+    size_t at = from.mark.at;
     for (Node *d = n->decorators; d && at != SIZE_MAX; d = d->next)
         at = (d->flags & F_EMITTED) && d->steps_at == at ? d->steps_end : SIZE_MAX;
     if (at != program_len(p->emitting)) return 0;
@@ -16722,7 +16713,7 @@ static int generic_header_end(Parser *p, Node *n, Program *emitting) {
 static int class_arguments(Parser *p, Node *n) {
     return n->flags & F_HEADER && emit(p->ctx, p->emitting, BC_ARGS, n, 0) == SIZE_MAX ? -1 : 0;
 }
-static int with_item(Parser *p, Node *item, EmitMark before, int asynchronous, uint32_t *last) {
+static int with_item(Parser *p, Node *item, Emitted before, int asynchronous, uint32_t *last) {
     SPYContext *c = p->ctx;
     Program *program = p->emitting;
     (void)before;
@@ -16732,7 +16723,7 @@ static int with_item(Parser *p, Node *item, EmitMark before, int asynchronous, u
     program->items[start].other = *last; *last = (uint32_t)start;
     return 0;
 }
-static int with_target(Parser *p, Node *item, EmitMark before) {
+static int with_target(Parser *p, Node *item, Emitted before) {
     Node *t = item->b;
     (void)before;
     if (t->kind == N_STAR) return 0;
@@ -16763,13 +16754,13 @@ static int emit_take(SPYContext *c, Program *from, Mark m, size_t v0, size_t v1,
     if (from->split > m.at) from->split = 0;
     return 0;
 }
-static Program *comprehension_begin(Parser *p, Node *n, EmitMark element) {
+static Program *comprehension_begin(Parser *p, Node *n, Emitted element) {
     SPYContext *c = p->ctx;
     Program *outer = p->emitting;
     Node *item = n->args, *fixed[3] = {item->kind == N_STAR || item->kind == N_MAPPING || n->op == N_DICT ? item->a : item};
     if (n->op == N_DICT && item->kind != N_MAPPING) fixed[1] = item->b;
     int loads = c->string_source != 0;
-    size_t at = element.steps.mark.at, display = n->op == N_DICT || n->op == N_SET;
+    size_t at = element.mark.at, display = n->op == N_DICT || n->op == N_SET;
     if (!outer || outer->loads != loads || !emitted_operands(outer, fixed, NULL) ||
         fixed[0]->steps_at != at + display || (display && outer->items[at].op != BC_NEW) || !body_scope(c, n)) return NULL;
     if (display) emit_drop(outer, at);
@@ -16800,30 +16791,30 @@ static Program *comprehension_apart(Parser *p, Node *n) {
     p->emitting = program;
     return outer;
 }
-static void comprehension_apart_undo(Parser *p, Node *n, EmitMark element, Program *enclosing) {
+static void comprehension_apart_undo(Parser *p, Node *n, Emitted element, Program *enclosing) {
     emit_back(p, element);
     p->emitting = enclosing;
     free_scope(n->scope); n->scope = NULL;
 }
-static Program *comprehension_opened(Parser *p, Node *n, EmitMark element) {
+static Program *comprehension_opened(Parser *p, Node *n, Emitted element) {
     Program *program = p->emitting;
     Node *item = n->args, *fixed[3] = {item->kind == N_STAR || item->kind == N_MAPPING || n->op == N_DICT ? item->a : item};
     if (n->op == N_DICT && item->kind != N_MAPPING) fixed[1] = item->b;
-    size_t at = element.steps.mark.at, display = n->op == N_DICT || n->op == N_SET;
+    size_t at = element.mark.at, display = n->op == N_DICT || n->op == N_SET;
     if (!emitted_operands(program, fixed, NULL) || fixed[0]->steps_at != at + display || (display && program->items[at].op != BC_NEW)) return NULL;
     if (display) emit_drop(program, at);
     compile_comprehension_item(p->ctx, program, n);
     return p->ctx->error_type[0] ? NULL : program;
 }
-static int comprehension_for(Parser *p, Node *loop, EmitMark target, EmitMark iterable, int first) {
+static int comprehension_for(Parser *p, Node *loop, Emitted target, Emitted iterable, int first) {
     SPYContext *c = p->ctx;
     Program *program = p->emitting;
     Node *t = loop->args, *source = loop->a;
-    size_t at = target.steps.mark.at, end = first ? program->len : iterable.steps.mark.at;
+    size_t at = target.mark.at, end = first ? program->len : iterable.mark.at;
     if (!(t->flags & F_EMITTED) || t->steps_at != at || t->steps_end != end) return 0;
     if (!first) {
         if (!(source->flags & F_EMITTED) || source->steps_at != end || source->steps_end != program->len) return 0;
-        emit_after(program, target.steps.mark, iterable.steps.mark, NULL);
+        emit_after(program, target.mark, iterable.mark, NULL);
         at += program->len - end;
     }
     if (!target_steps(c, program, t, at, loop, 1, TARGET_CHECK)) return 0;
@@ -16835,16 +16826,16 @@ static int comprehension_for(Parser *p, Node *loop, EmitMark target, EmitMark it
     loop->steps_at = opening; loop->steps_end = next;
     return 1;
 }
-static int comprehension_if(Parser *p, Node *test, EmitMark at) {
+static int comprehension_if(Parser *p, Node *test, Emitted at) {
     Program *program = p->emitting;
     Node *condition = test->a;
-    if (!(condition->flags & F_EMITTED) || condition->steps_at != at.steps.mark.at || condition->steps_end != program->len) return 0;
+    if (!(condition->flags & F_EMITTED) || condition->steps_at != at.mark.at || condition->steps_end != program->len) return 0;
     size_t branch = branch_parsed(p->ctx, program, condition, test);
     if (branch == SIZE_MAX) return -1;
     test->steps_at = branch;
     return 1;
 }
-static int comprehension_close(Parser *p, Node *n, Program *body, EmitMark element, EmitMark iterable, Mark opening) {
+static int comprehension_close(Parser *p, Node *n, Program *body, Emitted element, Emitted iterable, Mark opening) {
     SPYContext *c = p->ctx;
     Program *outer = p->emitting;
     Node *source = n->a->a;
@@ -16857,9 +16848,9 @@ static int comprehension_close(Parser *p, Node *n, Program *body, EmitMark eleme
             if (clause->kind != N_IF) clause->steps_end -= opening.at;
         }
     } else {
-        Mark moved = emit_after(outer, element.steps.mark, iterable.steps.mark, NULL);
-        source->steps_at = element.steps.mark.at; source->steps_end = moved.at;
-        if (emit_take(c, outer, moved, element.steps.values, iterable.steps.values, body)) return -1;
+        Mark moved = emit_after(outer, element.mark, iterable.mark, NULL);
+        source->steps_at = element.mark.at; source->steps_end = moved.at;
+        if (emit_take(c, outer, moved, element.values, iterable.values, body)) return -1;
         compile_comprehension_item(c, body, n);
     }
     while (count-- && !c->error_type[0]) {
@@ -16879,7 +16870,7 @@ static Program *guard_program(Parser *p) {
     program->loads = body->loads; program->namespace = body->namespace; program->unbinds = body->unbinds;
     return program;
 }
-static EmitMark apart_begin(Parser *p, Program **emitting, Program *modes) {
+static Emitted apart_begin(Parser *p, Program **emitting, Program *modes) {
     SPYContext *c = p->ctx;
     *emitting = p->emitting;
     Program *program = allocate(c, sizeof(*program));
@@ -16895,7 +16886,7 @@ static EmitMark apart_begin(Parser *p, Program **emitting, Program *modes) {
 static void apart_detach(Parser *p, Program *program) {
     for (size_t i = p->apart_len; i--;) if (p->aparts[i].program == program) { p->aparts[i] = p->aparts[--p->apart_len]; return; }
 }
-static int apart_end(Parser *p, Node *value, Program *emitting, EmitMark from) {
+static int apart_end(Parser *p, Node *value, Program *emitting, Emitted from) {
     SPYContext *c = p->ctx;
     Program *program = p->emitting;
     if (program && value && (value->flags & F_EMITTED) && !value->steps_at && value->steps_end == program->len) {
@@ -16971,22 +16962,22 @@ static size_t branch_parsed(SPYContext *c, Program *program, Node *n, Node *at) 
     if (t->negations & 1) program->tested = 0;
     return emit(c, program, BC_FALSE, at, t->negations & 1);
 }
-static size_t cond_test(Parser *p, Node *n, EmitMark value, EmitMark test) {
+static size_t cond_test(Parser *p, Node *n, Emitted value, Emitted test) {
     Program *program = p->emitting;
-    if (!program || p->ctx->error_type[0] || !(n->a->flags & F_EMITTED) || n->a->steps_at != value.steps.mark.at || n->a->steps_end != test.steps.mark.at ||
-        !(n->b->flags & F_EMITTED) || n->b->steps_at != test.steps.mark.at || n->b->steps_end != program->len) return SIZE_MAX;
+    if (!program || p->ctx->error_type[0] || !(n->a->flags & F_EMITTED) || n->a->steps_at != value.mark.at || n->a->steps_end != test.mark.at ||
+        !(n->b->flags & F_EMITTED) || n->b->steps_at != test.mark.at || n->b->steps_end != program->len) return SIZE_MAX;
     size_t branch = branch_parsed(p->ctx, program, n->b, n);
     if (branch == SIZE_MAX) return SIZE_MAX;
-    emit_after(program, value.steps.mark, test.steps.mark, &branch);
+    emit_after(program, value.mark, test.mark, &branch);
     size_t jump = emit(p->ctx, program, BC_JUMP, n, 0);
     patch(program, branch, program->len);
     return jump;
 }
-static Node *cond_end(Parser *p, Node *n, size_t jump, EmitMark value) {
+static Node *cond_end(Parser *p, Node *n, size_t jump, Emitted value) {
     Program *program = p->emitting;
     if (!(n->c->flags & F_EMITTED) || n->c->steps_at != jump + 1 || n->c->steps_end != program->len) return n;
     patch(program, jump, program->len);
-    return parsed_steps(p, n, value.steps.mark.at);
+    return parsed_steps(p, n, value.mark.at);
 }
 static int slice_lay(Parser *p, Node *n, int upto, SliceSteps *steps) {
     Node *bounds[3] = {n->a, n->b, n->c};
@@ -17003,16 +16994,13 @@ static int slice_lay(Parser *p, Node *n, int upto, SliceSteps *steps) {
 static Node *slice_end(Parser *p, Node *n, size_t start) {
     return emit(p->ctx, p->emitting, BC_SLICE, n, 0) == SIZE_MAX ? NULL : parsed_steps(p, n, start);
 }
-static int stand_parsed(Parser *p, Node *n) {
+static void stand_parsed(Node *n) {
     Node *value = n->a;
     if (n->kind == N_BINARY) n->hand = value->hand, n->ops = value->ops, n->arith = value->arith;
     summarize(n);
-    if (!(value->flags & F_EMITTED)) return 0;
-    if (grow(p->ctx, (void **)&p->emitted, &p->emitted_cap, p->emitted_len + 1, sizeof(*p->emitted))) return -1;
+    if (!(value->flags & F_EMITTED)) return;
     n->steps_at = value->steps_at; n->steps_end = value->steps_end;
     n->flags |= F_EMITTED;
-    n->emitted_at = (uint32_t)++p->emitted_len; p->emitted[p->emitted_len - 1] = n;
-    return 0;
 }
 static int chain_parsed(Parser *p, Node *n, Node *cmp, size_t at, int more) {
     Program *program = p->emitting;
@@ -17034,20 +17022,20 @@ static int emit_default(Parser *p, Node *arg) {
     if (!(arg->a->flags & F_EMITTED) || arg->a->steps_end != p->emitting->len) return 0;
     return emit(p->ctx, p->emitting, BC_DEFAULT, arg, arg->op == P_KWONLY) == SIZE_MAX ? -1 : 0;
 }
-static EmitMark lambda_body(Parser *p, Node *n) {
+static Emitted lambda_body(Parser *p, Node *n) {
     SPYContext *c = p->ctx;
     Program *program = p->emitting && body_scope(c, n) ? allocate(c, sizeof(*program)) : NULL;
     p->emitting = program;
-    if (!program) return (EmitMark){0};
+    if (!program) return (Emitted){0};
     program->loads = c->string_source != 0;
     n->scope->flat = program;
     return emit_mark(p);
 }
-static void lambda_kept(Parser *p, Node *n, EmitMark from) {
+static void lambda_kept(Parser *p, Node *n, Emitted from) {
     Program *program = p->emitting;
     if (!program) return;
     Node *body = n->b->a;
-    if (body && (body->flags & F_EMITTED) && body->steps_at == from.steps.mark.at && body->steps_end == program->len) {
+    if (body && (body->flags & F_EMITTED) && body->steps_at == from.mark.at && body->steps_end == program->len) {
         compile_statement(p->ctx, program, n->b);
         if (!p->ctx->error_type[0]) return;
     }
@@ -17109,7 +17097,7 @@ static Node *starred_parsed(Parser *p, Node *n) {
 }
 static int yield_kept(Parser *p, Node *n) {
     Program *program = p->emitting;
-    if (!(n->flags & F_EMITTED) || n->steps_at != p->emitting_from.steps.mark.at || n->steps_end != program->len) return 0;
+    if (!(n->flags & F_EMITTED) || n->steps_at != p->emitting_from.mark.at || n->steps_end != program->len) return 0;
     program->items[program->len - 1].arg = 2;
     if (n->leaf_yield) program->items[n->steps_at].arg = 3;
     return 1;
@@ -17254,7 +17242,7 @@ static size_t target_steps(SPYContext *c, Program *p, Node *t, size_t at, Node *
 }
 static size_t assert_test(Parser *p, Node *n) {
     Program *program = p->emitting;
-    if (!program || p->ctx->error_type[0] || !(n->a->flags & F_EMITTED) || n->a->steps_at != p->emitting_from.steps.mark.at ||
+    if (!program || p->ctx->error_type[0] || !(n->a->flags & F_EMITTED) || n->a->steps_at != p->emitting_from.mark.at ||
         n->a->steps_end != program->len) return SIZE_MAX;
     size_t branch = branch_parsed(p->ctx, program, n->a, n), jump = emit(p->ctx, program, BC_JUMP, n, 0);
     patch(program, branch, program->len);
@@ -17270,7 +17258,7 @@ static void assert_end(Parser *p, Node *n, size_t jump) {
 }
 static int deletion_parsed(Parser *p, Node *n) {
     Program *program = p->emitting;
-    if (n->a->steps_at != p->emitting_from.steps.mark.at || n->a->steps_end != program->len ||
+    if (n->a->steps_at != p->emitting_from.mark.at || n->a->steps_end != program->len ||
         !target_steps(p->ctx, program, n->a, n->a->steps_at, NULL, 0, TARGET_CHECK) ||
         (!target_steps(p->ctx, program, n->a, n->a->steps_at, NULL, 0, TARGET_DELETE) && !empty_target(n->a))) return 0;
     n->flags |= F_EMITTED;
@@ -17289,7 +17277,7 @@ static int assignment_parsed(Parser *p, Node *n) {
         if (!steps) return 0;
         at += steps;
     }
-    emit_after(program, p->emitting_from.steps.mark, (Mark){program->len - length, p->assigned.steps.mark.last}, NULL);
+    emit_after(program, p->emitting_from.mark, (Mark){program->len - length, p->assigned.mark.last}, NULL);
     if (fused) assignment_fused(c, program, n, start);
     if (c->error_type[0]) return 0;
     n->flags |= F_EMITTED;
@@ -17299,13 +17287,13 @@ static int annotated_parsed(Parser *p, Node *n) {
     SPYContext *c = p->ctx;
     Program *program = p->emitting;
     Node *t = n->a;
-    size_t at = t->steps_at, end = p->assigned.steps.mark.at;
+    size_t at = t->steps_at, end = p->assigned.mark.at;
     if (p->ctx->error_type[0]) return 0;
     if (n->c) {
         if (!(n->c->flags & F_EMITTED) || n->c->steps_at != end || n->c->steps_end != program->len) return 0;
         size_t length = n->c->steps_end - n->c->steps_at;
         if (!target_steps(c, program, t, at, n, 1, TARGET_STORE)) return 0;
-        emit_after(program, p->emitting_from.steps.mark, (Mark){program->len - length, p->assigned.steps.mark.last}, NULL);
+        emit_after(program, p->emitting_from.mark, (Mark){program->len - length, p->assigned.mark.last}, NULL);
     } else if (program->len != end) return 0;
     else if (t->kind == N_NAME) emit_back(p, p->emitting_from);
     else {
