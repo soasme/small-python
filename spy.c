@@ -906,7 +906,6 @@ static SPYValue *missing_attribute(SPYContext *c, SPYValue *v, const char *name)
     mem_free(text.data);
     return NULL;
 }
-static SPYValue *value_new(SPYContext *, int);
 enum { SMALL_VALUE = offsetof(SPYValue, as) + sizeof(((SPYValue *)0)->as.string), SHORT_TEXT = 16 };
 static ALWAYS_INLINE int size_class(int type) {
     static const unsigned char classes[64] = {
@@ -1194,7 +1193,6 @@ static void edges(SPYValue *v, Visit visit, void *data) {
     }
 #undef VISIT
 }
-static void free_program(Program *);
 static void drop_kept(SPYContext *, Scope *, int);
 static void free_scope(Scope *);
 static void free_scope_tree(SPYContext *c, Scope *s, int release) {
@@ -2264,7 +2262,6 @@ static int memory_hashed(SPYContext *, SPYValue *, int64_t *);
 static int memory_hash_method(SPYValue *);
 static SPYValue *buffer_copy(SPYContext *, SPYValue *, int, SPYValue *, SPYValue **, SPYValue **);
 static void release_unraisable(SPYContext *, SPYValue *);
-static void memory_unexport(SPYValue *);
 static SPYValue *memory_hasher(SPYContext *, SPYValue *);
 static uint64_t hash_lane(uint64_t hash, int64_t part) {
     hash += (uint64_t)part * UINT64_C(14029467366897019727);
@@ -2701,7 +2698,6 @@ static int iterator_class_id(SPYValue *v) {
 }
 enum { NATIVE_FUNCTION, NATIVE_METHOD_DESCRIPTOR, NATIVE_WRAPPER_DESCRIPTOR, NATIVE_METHOD_WRAPPER, NATIVE_BOUND };
 static SPYValue *bind_method(SPYContext *, SPYValue *, SPYValue *);
-static SPYValue *call_keywords(SPYContext *, SPYValue *, size_t, SPYValue *const *, SPYValue *);
 static int builtin_classmethod(SPYValue *v) {
     return v->type == SPY_CLASSMETHOD && !v->as.wrapper.user && v->as.wrapper.function->type == SPY_NATIVE &&
         v->as.wrapper.function->as.native.owner && v->as.wrapper.function->as.native.name;
@@ -2909,7 +2905,6 @@ static SPYValue *name_bound(SPYContext *c, SPYValue *env, SPYValue *e, SPYValue 
 }
 static SPYValue *k_state(SPYContext *, size_t, SPYValue **, Continuation, SPYValue *);
 static SPYValue *k_take(SPYContext *, SPYValue *, Continuation *);
-static SPYValue *callk(SPYContext *, Machine *, SPYValue *, size_t, SPYValue **, Continuation, SPYValue *);
 static SPYValue *map_findk(SPYContext *, Machine *, SPYValue *, SPYValue *, int64_t, MapCursor, Continuation, SPYValue *);
 static SPYValue *name_resumed(SPYContext *, Machine *, SPYValue *, SPYValue *);
 static SPYValue *name_searched(SPYContext *, Machine *, SPYValue *, SPYValue *);
@@ -4662,7 +4657,6 @@ static void span_block(Parser *p, Node *n, size_t first) {
     }
     if (p->symbols.open == n) { p->symbols.start = n->start; p->symbols.end = n->end; p->symbols.open = NULL; }
 }
-static Site site_of(Node *);
 static void scope_spanned(Node *n) { if (n->kind == N_COMPREHENSION && n->scope) n->scope->site = site_of(n); }
 static NO_INLINE Node *span(Parser *p, Node *n, size_t first) {
     if (n && !n->spanned && p->pos > first) {
@@ -5554,7 +5548,6 @@ static Node *leaf(Parser *p, Node *n) {
     if (!n || !p->emitting || (n->kind > N_BOOL && n->kind != N_ELLIPSIS) || (n->flags & F_EMITTED)) return n;
     return emit_parsed(p, n, program_len(p->emitting));
 }
-static Node *finished(Parser *, Node *);
 static int name_used(Parser *p, Node *n) {
     parse_record(p, n);
     if (name_event(p->ctx, &p->events, EV_USE, 0, NULL, n, n)) return -1;
@@ -6458,8 +6451,6 @@ static Node *comprehension_items_error(Parser *p, Node *n, Token *comma) {
     p->error_end = first == last && comma ? comma->start + comma->len : last->end;
     return NULL;
 }
-static int expands(Node *, int);
-static int modes(Program *);
 static Node *comprehension(Parser *p, Node *n, int awaits, EmitMark element, Program *enclosing) {
     if (n->args->next) return comprehension_items_error(p, n, NULL);
     n->op = n->kind; n->kind = N_COMPREHENSION;
@@ -8386,7 +8377,6 @@ static int scope_check(SPYContext *, Scope *, Event *);
 static Scope *string_scope(SPYContext *, Node *);
 static int generic_table(SPYContext *, Node *);
 static int scope_named(SPYContext *, Scope *, Event *, int);
-static Scope *annotation_scope(SPYContext *, Scope *, size_t);
 static int scope_annotation_error(SPYContext *, Scope *, int, Site *);
 static int scope_await(SPYContext *, Scope *, Site *);
 static int lambda_recorded(Parser *, Node *);
@@ -8641,9 +8631,6 @@ static int events_before(Parser *p, Node *t, Node *n) {
     n->events_at += (uint32_t)count; n->events_end += (uint32_t)count;
     return 0;
 }
-static Scope *body_scope(SPYContext *, Node *);
-static Scope *string_scope(SPYContext *, Node *);
-static void scope_define(Node *);
 static int enter_event(Parser *p, unsigned flags, Scope *scope, Node *n) {
     Scope *made = flags != 2 ? body_scope(p->ctx, n) : n->scope ? n->scope : string_scope(p->ctx, n);
     if (!made || event_into(p->ctx, &p->events, EV_ENTER, flags, scope)) return -1;
@@ -8741,7 +8728,6 @@ static int bound_within(Node *param) { return param->flags & F_CONSTRAINTS ? 4 :
 static Scope *scope_of(SPYContext *, Node *, Scope *);
 static Scope *generic_scope(SPYContext *, Node *, Scope *);
 static int generic_class_scope(SPYContext *, Scope *, Node *);
-static int generic_table(SPYContext *, Node *);
 static int generic_events(Parser *p, Node *generic, Node **parts, size_t *len, int record) {
     Events *e = &p->events;
     if (record) {
@@ -9204,7 +9190,6 @@ static Node *statements(Parser *p) {
     }
     return head;
 }
-static SPYValue *number_literal(SPYContext *, Node *);
 static SPYValue *literal_value(SPYContext *c, Node *n) {
     if (n->constant) return n->constant;
     if (n->kind == N_BOOL || n->kind == N_NONE || n->kind == N_ELLIPSIS)
@@ -9274,7 +9259,6 @@ static int event_into(SPYContext *c, Events *e, int kind, unsigned flags, Scope 
     e->items[e->len++] = (Event){kind, flags, scope, 0, 0, {0}, {0}, NULL};
     return 0;
 }
-static int expression_kind(int);
 static Site site_of(Node *n) {
     return (Site){!n->spanned && !expression_kind(n->kind) ? n : NULL, n->line, n->spanned ? n->start : NULL, n->spanned ? n->end : NULL};
 }
@@ -9538,7 +9522,6 @@ static int generic_table(SPYContext *c, Node *generic) {
     *made = (TypeParameter){0};
     return 0;
 }
-static SPYValue *unary(SPYContext *, int, SPYValue *);
 static SPYValue *pattern_constant(SPYContext *c, Node *n) {
     SPYValue *a, *result;
     switch (n->kind) {
@@ -10036,10 +10019,7 @@ static SPYValue *range_at(SPYContext *c, SPYValue *range, SPYValue *index) {
     SPYValue *value = offset ? integer_add(c, range->as.range.start, offset, 0) : NULL;
     spy_release(offset); return value;
 }
-static SPYValue *special_method(SPYContext *, SPYValue *, const char *);
-static SPYValue *attribute(SPYContext *, SPYValue *, const char *);
 static SPYValue *call_special(SPYContext *, SPYValue *, const char *, size_t, SPYValue *const *);
-static int error_is(SPYContext *, const char *);
 static SPYValue *generator_next(SPYContext *, SPYValue *);
 static SPYValue *generator_send_args(SPYContext *, SPYValue *, SPYValue *, SPYValue *, size_t, SPYValue *const *);
 static SPYValue *generator_method(SPYContext *, SPYValue *, int, size_t, SPYValue *const *);
@@ -11719,7 +11699,6 @@ static NO_INLINE int values_python(SPYContext *c, SPYValue *x, SPYValue *y) {
     }
     return 0;
 }
-static SPYValue *proxy_compared(SPYContext *, SPYValue *, SPYValue *);
 static int view_python(SPYContext *, SPYValue *, SPYValue *);
 static int view_operands(SPYValue *, SPYValue *);
 static SPYValue *view_binaryk(SPYContext *, Machine *, int, SPYValue *, SPYValue *, Continuation, SPYValue *);
@@ -11733,7 +11712,6 @@ static SPYValue *slice_parts(SPYContext *c, SPYValue *s) {
     return tuple_of(c, 3, (SPYValue *[]){s->as.slice.start, s->as.slice.stop, s->as.slice.step});
 }
 static int pair_python(SPYContext *, SPYValue *, SPYValue *);
-static int order_python(SPYContext *, int, SPYValue *, SPYValue *);
 static NO_INLINE int slice_python(SPYContext *c, int op, SPYValue *a, SPYValue *b) {
     SPYValue *x = slice_parts(c, a), *y = x ? slice_parts(c, b) : NULL;
     int python = y && (op == T_EQ || op == T_NE ? pair_python(c, x, y) : order_python(c, op, x, y));
@@ -11994,9 +11972,6 @@ static ALWAYS_INLINE SPYValue *number_fast(SPYContext *c, int op, SPYValue *a, S
     if (op == '+' ? int_add(x, y, &result) : op == '-' ? int_sub(x, y, &result) : op == '*' ? int_mul(x, y, &result) : -1) return NULL;
     return int_value(c, result);
 }
-static SPYValue *comparison(SPYContext *, int, SPYValue *, SPYValue *);
-static SPYValue *get_iterator(SPYContext *, SPYValue *);
-static SPYValue *iterator_next(SPYContext *, SPYValue *);
 static size_t sized_length(SPYValue *v) { return is_view(v) ? view_map(v)->as.map.len : v->as.map.len; }
 static int contains(SPYContext *c, SPYValue *container, SPYValue *item) {
     SPYValue *found = comparison(c, O_IN, item, container);
@@ -12085,7 +12060,6 @@ static SPYValue *comparison_declined(SPYContext *c, int op, SPYValue *a, SPYValu
     if (op == T_EQ || op == T_NE) return spy_bool(c, op == T_EQ ? a == b : a != b);
     return unordered(c, op, a, b);
 }
-static int pair_python(SPYContext *, SPYValue *, SPYValue *);
 static int pure_operand(SPYValue *v) {
     return v->type <= SPY_STRING || v->type == SPY_COMPLEX || v->type == SPY_BYTES || v->type == SPY_BYTEARRAY ||
            v->type == SPY_RANGE || (v->type == SPY_CLASS && !v->as.map.meta);
@@ -12276,7 +12250,6 @@ static SPYValue *bound_method(SPYContext *c, SPYValue *self, int method, const c
     if (!(bound->as.bound.name = spy_string(c, name, strlen(name)))) { spy_release(bound); return NULL; }
     return bound;
 }
-static int extend_display(SPYContext *, SPYValue *, SPYValue *);
 static SPYValue *inplace(SPYContext *, int, SPYValue *, SPYValue *);
 static SPYValue *sort_method(SPYContext *, SPYValue *, size_t, SPYValue *const *, SPYValue *);
 static int class_watched(SPYValue *cls) {
@@ -12456,9 +12429,6 @@ static int property_set(SPYContext *c, SPYValue *p, SPYValue *object, SPYValue *
     spy_release(call(c, function, value ? 2 : 1, args));
     return c->error_type[0] ? -1 : 0;
 }
-static SPYValue *attribute_step(SPYContext *, SPYValue *, const char *);
-static SPYValue *tuple_of(SPYContext *, size_t, SPYValue *const *);
-static SPYValue *attribute_callk(SPYContext *, Machine *, SPYValue *, const char *, SPYValue *, Continuation, SPYValue *);
 static int property_documented(SPYContext *c, SPYValue *self, SPYValue *p, SPYValue *doc, int getter) {
     if (getter) {
         if (!doc && error_is(c, "AttributeError")) spy_clear_error(c);
@@ -12579,9 +12549,7 @@ static int property_arguments(SPYContext *c, size_t argc, SPYValue *const *argv,
     }
     return 0;
 }
-static Machine *step_machine(SPYContext *);
 static SPYValue *step_callk(SPYContext *, Machine *, SPYValue *, SPYValue *, Continuation, SPYValue *);
-static SPYValue *tuple_of(SPYContext *, size_t, SPYValue *const *);
 static SPYValue *property_copied(SPYContext *c, Machine *m, SPYValue *p, SPYValue *result) {
     (void)m;
     SPYValue *copy = result ? builtin_value(c, result, SPY_PROPERTY) : NULL;
@@ -12603,7 +12571,6 @@ static int wrapper_computes(SPYValue *v, const char *name) {
 }
 static SPYValue *abstract_next(SPYContext *, Machine *, SPYValue *, size_t);
 static SPYValue *parts_tuple(SPYContext *, size_t, SPYValue **);
-static SPYValue *k_state(SPYContext *, size_t, SPYValue **, Continuation, SPYValue *);
 static SPYValue *k_resume(SPYContext *, Machine *, SPYValue *, SPYValue *);
 static SPYValue *abstract_truth(SPYContext *c, Machine *m, SPYValue *state, SPYValue *result) {
     if (!result || result == c->booleans[1]) return k_resume(c, m, state, result);
@@ -12711,13 +12678,11 @@ static SPYValue *method_wrapper(SPYContext *c, SPYValue *function, int type) {
 }
 enum { DESC_READONLY = 1, DESC_SLOT = 2, DESC_GENERIC = 4, DESC_VALUE = 8 };
 static int instance_has_dict(SPYValue *);
-static SPYValue *attribute_value(SPYContext *, SPYValue *, const char *);
 static int delete_attribute(SPYContext *, SPYValue *, const char *);
 static int class_layout(SPYContext *, SPYValue *);
 static int class_assign_bases(SPYContext *, SPYValue *, SPYValue *);
 static SPYValue *slots_base(SPYValue *);
 static int builtin_class(SPYContext *, SPYValue *);
-static int static_type(SPYContext *, SPYValue *);
 static int sort_list(SPYContext *, SPYValue *, SPYValue *, int, SPYValue *const *);
 static void delete_name(SPYValue *, const char *);
 static int set_class(SPYContext *, SPYValue *, SPYValue *);
@@ -12742,7 +12707,6 @@ static SPYValue *instance_dict(SPYContext *, SPYValue *);
 static SPYValue *class_namespace(SPYContext *, SPYValue *);
 static SPYValue *slot_new(SPYContext *, SPYValue *);
 static SPYValue *native_slot_new(SPYContext *, SPYValue *);
-static int static_type(SPYContext *, SPYValue *);
 static SPYValue *descriptor_get(SPYContext *, SPYValue *, SPYValue *, SPYValue *);
 static SPYValue *type_getter(SPYContext *c, SPYValue *v, const char *name) {
     if (!strcmp(name, "__text_signature__")) return class_signature(c, v);
@@ -12957,7 +12921,6 @@ static SPYValue *async_absent(SPYContext *c, SPYValue *v, const char *name) {
     }
     return NULL;
 }
-static SPYValue *parts_tuple(SPYContext *, size_t, SPYValue **);
 static SPYValue *async_absence(SPYContext *c, SPYValue *v, const char *name) {
     char text[160];
     snprintf(text, sizeof text, "object %.50s does not have %s method", type_name(v), name);
@@ -13027,7 +12990,6 @@ static SPYValue *rich_compare(SPYContext *c, int op, SPYValue *left, SPYValue *r
     if (!first && !result && !c->error_type[0] && !number_takes(c, NULL, op, left, right)) result = rich_method(c, reflected[op], right, left);
     spy_release(left); spy_release(right); return result;
 }
-static int repeats(SPYValue *);
 static SPYValue *builtin_slot_before(SPYContext *, SPYValue *, const char *);
 static SPYValue *operator_method(SPYContext *c, SPYValue *self, const char *name, int inplace, SPYValue **slot) {
     SPYValue *method = inplace ? special_method(c, self, name) : special_method_maybe(c, self, name);
@@ -13070,12 +13032,8 @@ static SPYValue *binary_special(SPYContext *c, const Operator *op, SPYValue *lef
         result = try_operator(c, right, op->reflected, left, modulus, 0);
     return result;
 }
-static int machine_function(SPYContext *, SPYValue *);
 static SPYValue *item_special(SPYContext *, SPYValue *, const char *);
-static SPYValue *special_callk(SPYContext *, Machine *, SPYValue *, SPYValue *, size_t, SPYValue **, SPYValue *, Continuation, SPYValue *);
 static SPYValue *special_tried(SPYContext *, Machine *, SPYValue *, SPYValue *);
-static SPYValue *k_state(SPYContext *, size_t, SPYValue **, Continuation, SPYValue *);
-static SPYValue *k_resume(SPYContext *, Machine *, SPYValue *, SPYValue *);
 static SPYValue *special_from(SPYContext *c, Machine *m, SPYValue *state, int phase) {
     SPYValue **items = state->as.seq.items, *left = items[1], *right = items[2], *modulus = items[3] == c->none ? NULL : items[3];
     const Operator *op = operator_of((int)items[0]->as.integer_data.small);
@@ -13316,7 +13274,6 @@ static SPYValue *instance_dict(SPYContext *c, SPYValue *v) {
 }
 static SPYValue *builtin_descriptor_lookup(SPYContext *, SPYValue *, const char *);
 static SPYValue *builtin_descriptor(SPYContext *, SPYValue *, const char *);
-static SPYValue *class_namespace(SPYContext *, SPYValue *);
 static SPYValue *instance_dict_search(SPYContext *c, SPYValue *v, const char *name) {
     if (UNLIKELY(v == c->searched)) { c->searched = NULL; return NULL; }
     SPYValue *dict = v->type == SPY_INSTANCE && v->as.map.namespace ? dictionary_value(c, v->as.map.namespace) : NULL;
@@ -13401,10 +13358,8 @@ static const char *slot_doc(const char *name) {
     for (size_t i = 0; i < sizeof(docs) / sizeof(*docs); i++) if (!strcmp(docs[i][0], name)) return docs[i][1];
     return NULL;
 }
-static SPYValue *frame_attribute(SPYContext *, SPYValue *, const char *);
 static SPYValue *memory_attribute(SPYContext *, SPYValue *, const char *);
 static SPYValue *load_source_module(SPYContext *, const char *);
-static SPYValue *builtin_slot_before(SPYContext *, SPYValue *, const char *);
 static SPYValue *docstring(SPYContext *c, Node *body) {
     if (!body || body->kind != N_EXPR || !(body->flags & F_STRING)) return NULL;
     const char *text = body->a->name.text;
@@ -14068,7 +14023,6 @@ static ALWAYS_INLINE int operand_access(SPYContext *c, SPYValue *v, AttributeOpe
     if (cls != at->cls || at->epoch != c->classes_changed) return operand_access_refresh(c, cls, at);
     return at->kind;
 }
-static int machine_function(SPYContext *, SPYValue *);
 static int super_binds(SPYContext *c, SPYValue *descriptor) {
     SPYValue *unbound = descriptor->type == SPY_INSTANCE && descriptor->ctx == c ? builtin_value(c, descriptor, SPY_SUPER) : NULL;
     return unbound && !unbound->as.super.self && unbound->as.super.type && super_get_inherited(c, descriptor);
@@ -14207,7 +14161,6 @@ static NO_INLINE int dict_searches(SPYContext *c, SPYValue *v, const char *name)
     return calls;
 }
 enum { SEARCH_OBJECT, SEARCH_DICT, SEARCH_KEY, SEARCH_CLASS, SEARCH_HOOK, SEARCH_KEPT };
-static SPYValue *map_findk(SPYContext *, Machine *, SPYValue *, SPYValue *, int64_t, MapCursor, Continuation, SPYValue *);
 static NO_INLINE SPYValue *search_begin(SPYContext *c, Machine *m, SPYValue *v, const char *name, SPYValue *kept, Continuation k) {
     SPYValue *cls = v->as.map.parent, *dict = dictionary_value(c, v->as.map.namespace), *key = spy_string(c, name, strlen(name));
     SPYValue *before = instance_lookup(cls, name), *hook = class_lookup(cls, "__getattr__"), *state = NULL;
@@ -14810,15 +14763,12 @@ static SPYValue *join_strings(SPYContext *c, size_t len, SPYValue *const *items)
 }
 typedef struct { int state; int64_t number; } AutoNumber;
 static SPYValue *conversion_method(SPYContext *, SPYValue *, size_t, SPYValue *const *, SPYValue **);
-static NO_INLINE int repr_items(SPYContext *, SPYValue *, SPYValue *);
 static SPYValue *repr_base(SPYContext *, SPYValue *);
 typedef struct {
     size_t argc; SPYValue *const *argv; SPYValue *keywords; AutoNumber numbering;
     int suspend; size_t resume, spec_end; SPYValue *pending, *pending_spec; unsigned conversion;
     SPYValue *looking, *field; size_t field_name, field_at, looking_argc;
 } FormatArgs;
-static SPYValue *item_function(SPYContext *, SPYValue *, const char *);
-static int machine_function(SPYContext *, SPYValue *);
 static NO_INLINE SPYValue *format_lookup(SPYContext *c, SPYValue *object, SPYValue *key) {
     SPYValue *function = item_function(c, object, "__getitem__"), *dict = function ? NULL : builtin_value(c, object, SPY_DICT);
     if (function || !dict || object->type != SPY_INSTANCE) return function;
@@ -15853,9 +15803,6 @@ static int traceback_set_next(SPYContext *c, SPYValue *tb, SPYValue *next) {
     spy_release(old);
     return 0;
 }
-static int builtin_class(SPYContext *, SPYValue *);
-static int class_layout(SPYContext *, SPYValue *);
-static SPYValue *slots_base(SPYValue *);
 static SPYValue *next_slot(SPYValue *cls, size_t *i) {
     SPYValue *dict = namespace_map(cls);
     for (; *i < dict->as.map.len; (*i)++) {
@@ -16298,7 +16245,6 @@ static int list_expands(Node *n, int calls) {
 }
 static int arithmetic(Node *n) { return n->arith; }
 static int expanding(Node *, int);
-static int expands(Node *, int);
 static int receiver_expands(Node *n, int mode) {
     return n->receiver_known >> mode & 1 ? n->receiver_value >> mode & 1 : expands(n->kind == N_ATTR ? n->a : n->a->a, mode);
 }
@@ -16318,7 +16264,6 @@ static NO_INLINE int expands(Node *n, int calls) {
 }
 enum { ALL_MODES = 0xF };
 static int expanding_below(Node *, int, int);
-static void summarize(Node *);
 static int list_expanding(Node *list) {
     int below = 0;
     for (Node *part = list; part; part = part->next) {
@@ -16692,7 +16637,6 @@ static void compile_node(SPYContext *c, Program *p, Node *n) {
     }
     if (right || stacked) fuse_steps(c, p, n, 0, right ? start : p->split);
 }
-static void operand_shapes(SPYContext *, Node *);
 static Node *emit_parsed(Parser *p, Node *n, size_t at) {
     operand_shapes(p->ctx, n);
     if (!n->constant || n->kind != N_UNARY) compile_node(p->ctx, p->emitting, n);
@@ -17382,7 +17326,6 @@ static int annotated_parsed(Parser *p, Node *n) {
 static Node *call_end(Parser *p, Node *n) {
     return emit(p->ctx, p->emitting, BC_CALL, n, 0) == SIZE_MAX ? NULL : parsed_steps(p, n, n->a->steps_at);
 }
-static int emitted_operands(Program *, Node *[3], Node *);
 static Node *finished_steps(Parser *, Node *);
 static Node *finished(Parser *p, Node *n) {
     Node *done = finished_steps(p, n);
@@ -17490,7 +17433,6 @@ static void compile_operation(SPYContext *c, Program *p, Node *n) {
     for (size_t i = first; i < p->len; i++)
         if (p->items[i].op == BC_COMPARE && !p->items[i].target) p->items[i].target = p->len;
 }
-static void compile_statement(SPYContext *, Program *, Node *);
 static size_t handler_begin(SPYContext *c, Program *p, Node *h, int unbinds, int star) {
     if (!unbinds) return SIZE_MAX;
     emit(c, p, BC_STORE, h->c, 1);
@@ -17538,7 +17480,6 @@ static int assigns_steps(Program *p, Node *n) {
     Node *t = n->a;
     return (t->kind == N_NAME || (t->kind == N_INDEX && t->stores_fused)) && (operands_at_hand(n->b) || packed(n->b));
 }
-static void assignment_fused(SPYContext *, Program *, Node *, size_t);
 static void compile_assignment(SPYContext *c, Program *p, Node *n) {
     Node *t = n->a;
     int item = t->kind == N_INDEX;
@@ -18087,12 +18028,10 @@ static int compile_generator(SPYContext *c, Node *n) {
 static Result execute_module(SPYContext *, Frame *);
 static int start_annotations(SPYContext *, Frame *, Scope *, const char *);
 static int start_conditional(SPYContext *, Frame *, int);
-static SPYValue *call_keywords(SPYContext *, SPYValue *, size_t, SPYValue *const *, SPYValue *);
 static SPYValue *builtin_keywords(SPYContext *, size_t, SPYValue *const *, int, SPYValue *, SPYValue *);
 static SPYValue *sentinel_construct(SPYContext *, size_t, SPYValue *const *, SPYValue *);
 static SPYValue *frame_module_name(SPYContext *, size_t);
 static int oserror_use_init(SPYContext *, SPYValue *);
-static SPYValue *builtin(SPYContext *, size_t, SPYValue *const *, void *);
 static SPYValue *new_generator(SPYContext *, Frame *, SPYValue *);
 static SPYValue *display_pack(SPYContext *c, Machine *m, int type, size_t count) {
     SPYValue *v = value_make(c, type, count);
@@ -18391,7 +18330,6 @@ static int keywords_set(SPYContext *c, SPYValue *d, SPYValue *keywords) {
     }
     return 0;
 }
-static Machine *step_machine(SPYContext *);
 static SPYValue *keys_from(SPYContext *, Machine *, SPYValue *, SPYValue *, size_t);
 static SPYValue *frozendict_construct(SPYContext *c, size_t argc, SPYValue *const *argv, SPYValue *keywords, int rehash) {
     if (argc > 1) return errorf(c, "TypeError", "frozendict expected at most 1 argument, got %zu", argc);
@@ -18998,7 +18936,6 @@ static int declare_locals(SPYContext *c, SPYValue *env) {
         if ((scope->symbols[i].flags & S_LOCAL) && declare_name(c, env, scope->symbols[i].name)) return -1;
     return 0;
 }
-static int sort_list(SPYContext *, SPYValue *, SPYValue *, int, SPYValue *const *);
 static int abstract_instance_error(SPYContext *c, SPYValue *cls) {
     SPYValue *methods = cls->as.map.flags & CLASS_ABSTRACT ? name_local(cls, "__abstractmethods__") : NULL;
     if (!methods) return 0;
@@ -19409,10 +19346,8 @@ static int keyword_matches(SPYContext *c, SPYValue *key, const char *name) {
 }
 static int bind_named(SPYContext *, SPYValue *, SPYValue *, size_t, SPYValue *, size_t, Parameter *, int);
 static int bind_rest(SPYContext *, SPYValue *, SPYValue *, size_t);
-static SPYValue *parts_tuple(SPYContext *, size_t, SPYValue **);
 static SPYValue *keyword_compared(SPYContext *, Machine *, SPYValue *, SPYValue *);
 static SPYValue *keyword_hashed(SPYContext *, Machine *, SPYValue *, SPYValue *);
-static SPYValue *hash_function(SPYContext *, SPYValue *);
 static int bind_arguments(SPYContext *c, SPYValue *fn, SPYValue *env, size_t argc, SPYValue *const *argv, SPYValue *keywords) {
     Parameter *params = function_parameters(fn);
     if (!keywords || !keywords->as.map.len) {
@@ -19477,7 +19412,6 @@ static SPYValue *kwargs_of(SPYValue *fn, SPYValue *env) {
     return NULL;
 }
 static int map_scan(SPYContext *, SPYValue *, SPYValue *, int64_t, MapCursor *, ptrdiff_t *);
-static SPYValue *map_findk(SPYContext *, Machine *, SPYValue *, SPYValue *, int64_t, MapCursor, Continuation, SPYValue *);
 static SPYValue *keyword_stored(SPYContext *, Machine *, SPYValue *, SPYValue *);
 static int keyword_put(SPYContext *c, SPYValue *fn, SPYValue *env, size_t argc, SPYValue *keywords, size_t i, SPYValue *extra,
                        int64_t hash) {
@@ -19756,7 +19690,6 @@ static ALWAYS_INLINE Call *call_enter(SPYContext *c, SPYValue *fn, SPYValue *env
     return NULL;
 }
 static int setup_annotations(SPYContext *, Frame *, int);
-static int start_annotations(SPYContext *, Frame *, Scope *, const char *);
 static NO_INLINE Call *unit_enter(SPYContext *c, SPYValue *unit, SPYValue *env, Machine *caller) {
     Frame frame = {env, unit, unit->as.unit.expression == 2};
     if (!enter_frame(c, env, unit)) {
@@ -19842,7 +19775,6 @@ static SPYValue *bound_function(SPYContext *, SPYValue *);
 static SPYValue *class_init(SPYContext *, SPYValue *, int *);
 static SPYValue *init_instance(SPYContext *, SPYValue *, int, size_t, SPYValue *const *, SPYValue *);
 static SPYValue *new_method(SPYContext *, SPYValue *);
-static SPYValue *tuple_of(SPYContext *, size_t, SPYValue *const *);
 static NO_INLINE SPYValue *k_state(SPYContext *c, size_t n, SPYValue **items, Continuation k, SPYValue *ctx) {
     SPYValue *held = value_new(c, SPY_NATIVE), *state = NULL;
     if (held) held->as.native.call = (SPYNative)(void (*)(void))k;
@@ -19865,17 +19797,12 @@ static SPYValue *callk_inited(SPYContext *c, Machine *m, SPYValue *state, SPYVal
     spy_release(result);
     return k_resume(c, m, state, self);
 }
-static SPYValue *descriptor_getter(SPYContext *, SPYValue *);
-static SPYValue *descriptor_readk(SPYContext *, Machine *, SPYValue *, SPYValue *, Continuation, SPYValue *);
-static SPYValue *item_special(SPYContext *, SPYValue *, const char *);
 static SPYValue *rich_special(SPYContext *, SPYValue *, int, int *);
 static SPYValue *index_special(SPYContext *, SPYValue *);
 static SPYValue *special_callk_keywords(SPYContext *, Machine *, SPYValue *, SPYValue *, size_t, SPYValue **, SPYValue *, SPYValue *,
                                         Continuation, SPYValue *);
-static SPYValue *special_callk(SPYContext *, Machine *, SPYValue *, SPYValue *, size_t, SPYValue **, SPYValue *, Continuation, SPYValue *);
 static SPYValue *conversion_absent(SPYContext *, SPYValue *, SPYValue *);
 static SPYValue *special_env(SPYContext *, Machine *, SPYValue *, SPYValue *, SPYValue *, SPYValue *, SPYValue **);
-static SPYValue *callk(SPYContext *, Machine *, SPYValue *, size_t, SPYValue **, Continuation, SPYValue *);
 static SPYValue *callk_keywords(SPYContext *, Machine *, SPYValue *, size_t, SPYValue **, SPYValue *, Continuation, SPYValue *);
 static SPYValue *run_function(SPYContext *, SPYValue *, SPYValue *);
 static SPYValue *call_result(SPYContext *, SPYValue *);
@@ -19951,7 +19878,6 @@ static int builtin_layout(SPYContext *, SPYValue *);
 static int bytearray_exported(SPYContext *, SPYValue *);
 static int bytearray_resize(SPYContext *, SPYValue *, size_t);
 static SPYValue *type_new(SPYContext *, size_t, SPYValue *const *, SPYValue *, void *);
-static int parse_arguments(SPYContext *, const char *, size_t, SPYValue *const *, SPYValue *, const char *const *, size_t, size_t, size_t, SPYValue **);
 static int built_layout(int type) {
     return !!(UINT64_C(1) << type & (UINT64_C(1) << SPY_INT | UINT64_C(1) << SPY_FLOAT | UINT64_C(1) << SPY_COMPLEX | UINT64_C(1) << SPY_STRING |
                                      UINT64_C(1) << SPY_BYTES | UINT64_C(1) << SPY_TUPLE | UINT64_C(1) << SPY_FROZENSET | UINT64_C(1) << SPY_BYTEARRAY));
@@ -20093,7 +20019,6 @@ static NO_INLINE SPYValue *class_described(SPYContext *c, Machine *m, SPYValue *
     return read ? class_new_read(c, m, state, read) : k_resume(c, m, state, NULL);
 }
 static int import_plain(size_t, SPYValue *const *);
-static SPYValue *importk(SPYContext *, Machine *, size_t, SPYValue **, Continuation, SPYValue *);
 static NO_INLINE SPYValue *callk_now(SPYContext *c, SPYValue *function, size_t argc, SPYValue **argv, SPYValue *keywords, Continuation k,
                                      SPYValue *ctx) {
     if (deeper(c, " while calling a Python object")) { release_all(argc, argv); return k(c, NULL, ctx, NULL); }
@@ -20576,7 +20501,6 @@ static SPYValue *weak_get(SPYContext *c, size_t argc, SPYValue *const *argv, voi
     SPYValue *value = e ? e->target : NULL;
     return spy_retain(value ? value : c->none);
 }
-static SPYValue *generator_method(SPYContext *, SPYValue *, int, size_t, SPYValue *const *);
 static size_t host_module(SPYContext *c, const char *name) {
     size_t i = 0;
     while (i < c->host_modules_len && strcmp(c->host_modules[i].name, name)) i++;
@@ -20717,7 +20641,6 @@ static SPYValue *collect_called(SPYContext *c, Machine *m, SPYValue *held, SPYVa
     attend(c);
     return collect_go(c, m, state);
 }
-static SPYValue *collect_go(SPYContext *, Machine *, SPYValue *);
 static SPYValue *buffer_released(SPYContext *, Machine *, SPYValue *, SPYValue *);
 static SPYValue *collect_released(SPYContext *c, Machine *m, SPYValue *pair, SPYValue *result) {
     SPYValue *held = buffer_released(c, m, pair, result), *state = spy_retain(held->as.seq.items[0]);
@@ -20991,7 +20914,6 @@ int spy_init_primitives(SPYContext *c, SPYValue *module) {
     return sys_natives(c, module) || gc_natives(c, module) || weak_natives(c, module) || file_natives(c, module) ||
            define_native(c, module, "tokenize", tokenize_native, NULL) ? -1 : 0;
 }
-static SPYValue *import_module(SPYContext *, const char *);
 static SPYValue *cached_module(SPYContext *c, const char *name, SPYValue *cached) {
     if (cached->type != SPY_NONE) return spy_retain(cached);
     errorf(c, "ModuleNotFoundError", "import of %s halted; None in sys.modules", name);
@@ -21665,7 +21587,6 @@ static NO_INLINE int setter_called(SPYContext *c, SPYValue *object, AttributeOpe
     c->entering_init = function; c->fallback = spy_retain(descriptor);
     return 1;
 }
-static SPYValue *setitem_function(SPYContext *, SPYValue *);
 static NO_INLINE SPYValue *name_mapping(SPYContext *c, SPYValue *env, Name name) {
     if (env->type != V_ENV) return NULL;
     env = symbol_env(c, env, name, scope_find(env->as.map.scope, name));
@@ -21703,7 +21624,6 @@ static NO_INLINE int store_operands(SPYContext *c, Machine *m, Frame *f, Instruc
     if (ins->arg & 1) spy_release(machine_pop(m));
     return 1;
 }
-static Result run_machine(SPYContext *, Machine *, SPYValue *, SPYValue *, size_t, SPYValue *const *);
 static ALWAYS_INLINE int eager_comprehension(Scope *s) {
     return s->form == N_COMPREHENSION && s->op != N_TUPLE && !s->asynchronous;
 }
@@ -21771,8 +21691,6 @@ static void generator_close(SPYValue *v) {
     spy_release(v->as.generator.unit); v->as.generator.unit = NULL;
     v->as.generator.done = 1;
 }
-static int bytearray_exported(SPYContext *, SPYValue *);
-static int bytearray_resize(SPYContext *, SPYValue *, size_t);
 static SPYValue *repeated_base(SPYContext *c, SPYValue *v) {
     SPYValue *base = builtin_value(c, v, SPY_LIST);
     return base ? base : builtin_value(c, v, SPY_BYTEARRAY);
@@ -22481,7 +22399,6 @@ static int update_bases(SPYContext *c, SPYValue *bases, SPYValue *original, SPYV
     }
     return c->error_type[0] ? -1 : *changed;
 }
-static int sort_list(SPYContext *, SPYValue *, SPYValue *, int, SPYValue *const *);
 static SPYValue *static_attributes(SPYContext *c, Scope *scope) {
     if (scope->static_attributes) return spy_retain(scope->static_attributes);
     SPYValue *names = value_new(c, SPY_DICT), *result = spy_list(c);
@@ -22520,7 +22437,6 @@ static SPYValue *class_env(SPYContext *c, SPYValue *outer, SPYValue *namespace) 
     if (c->error_type[0] || !unbound) { spy_release(env); return NULL; }
     return env;
 }
-static SPYValue *store_function(SPYContext *, SPYValue *, const char *);
 static SPYValue *hooked_namespace(SPYContext *c, SPYValue *env) {
     SPYValue *namespace = env->as.map.namespace;
     return namespace && (store_function(c, namespace, "__setitem__") || store_function(c, namespace, "__getitem__") || missing_storage(c, env)) ?
@@ -22724,7 +22640,6 @@ done:
     return cls;
 }
 static NO_INLINE SPYValue *new_method(SPYContext *, SPYValue *);
-static SPYValue *tuple_of(SPYContext *, size_t, SPYValue *const *);
 static SPYValue *class_metacalled(SPYContext *c, Machine *m, SPYValue *held, SPYValue *cls) {
     (void)m;
     SPYValue **items = held->as.seq.items;
@@ -22799,7 +22714,6 @@ static NO_INLINE SPYValue *builder_step(SPYContext *c, Machine *m, Frame *f) {
     return builder || c->error_type[0] ? builder : spy_error(c, "NameError", "__build_class__ not found");
 }
 static SPYValue *build_job(SPYContext *, Machine *, SPYValue *, SPYValue *, SPYValue *, SPYValue *);
-static Machine *step_machine(SPYContext *);
 static SPYValue *build_class_builtin(SPYContext *c, size_t argc, SPYValue *const *argv, SPYValue *keywords, void *data) {
     (void)data;
     if (argc < 2) return spy_error(c, "TypeError", "__build_class__: not enough arguments");
@@ -22900,8 +22814,6 @@ static SPYValue *generic_env(SPYContext *c, Frame *f, Scope *generic) {
     declare_locals(c, env);
     return env;
 }
-static SPYValue *k_state(SPYContext *, size_t, SPYValue **, Continuation, SPYValue *);
-static SPYValue *k_resume(SPYContext *, Machine *, SPYValue *, SPYValue *);
 static SPYValue *type_params_from(SPYContext *, Machine *, SPYValue *);
 static SPYValue *method_called(SPYContext *, Machine *, SPYValue *, SPYValue *);
 static SPYValue *type_param_made(SPYContext *c, Machine *m, SPYValue *state, SPYValue *value) {
@@ -23102,8 +23014,6 @@ static SPYValue *raise_exception(SPYContext *c, SPYValue *raised, SPYValue *exce
     return NULL;
 }
 static SPYValue *raise_value(SPYContext *c, SPYValue *value) { return raise_with_cause(c, value, NULL); }
-static SPYValue *class_init(SPYContext *, SPYValue *, int *);
-static SPYValue *init_instance(SPYContext *, SPYValue *, int, size_t, SPYValue *const *, SPYValue *);
 static SPYValue *raised_instance(SPYContext *c, SPYValue *cls, size_t argc, SPYValue *const *argv, SPYValue **init) {
     int plain;
     if (cls->type != SPY_CLASS || !subclass(cls, c->exceptions[X_BASE_EXCEPTION])) return NULL;
@@ -23113,7 +23023,6 @@ static SPYValue *raised_instance(SPYContext *c, SPYValue *cls, size_t argc, SPYV
 static SPYValue *raise_inited(SPYContext *, Machine *, SPYValue *, SPYValue *);
 static SPYValue *raise_newed(SPYContext *, Machine *, SPYValue *, SPYValue *);
 static SPYValue *raise_fixed(SPYContext *, Machine *, SPYValue *, SPYValue *);
-static SPYValue *bound_function(SPYContext *, SPYValue *);
 static SPYValue *meta_called(SPYContext *c, SPYValue *cls) {
     return cls->type == SPY_CLASS && metaclassed(cls) && subclass(cls, c->exceptions[X_BASE_EXCEPTION]) ? bound_function(c, cls) : NULL;
 }
@@ -23839,8 +23748,6 @@ static SPYValue *intrinsics_k(SPYContext *c, Machine *m, Continuation k, SPYValu
     return NULL;
 }
 static SPYValue *object_reducek(SPYContext *, Machine *, int, size_t, SPYValue *const *, Continuation, SPYValue *);
-static SPYValue *k_take(SPYContext *, SPYValue *, Continuation *);
-static int is_builtin(SPYValue *, int);
 static SPYValue *reduce_loaded(SPYContext *c, Machine *m, SPYValue *state, SPYValue *result) {
     size_t argc = state->as.seq.len - 3;
     int id = (int)state->as.seq.items[0]->as.integer_data.small;
@@ -23904,7 +23811,6 @@ static SPYValue *reduce_state(SPYContext *c, SPYValue *self, SPYValue *args) {
     spy_release(getstate);
     return result;
 }
-static SPYValue *map_findk(SPYContext *, Machine *, SPYValue *, SPYValue *, int64_t, MapCursor, Continuation, SPYValue *);
 static SPYValue *entry_compares(SPYContext *c, const char *name) {
     SPYValue *map = c->builtins->type == SPY_DICT ? dictionary_value(c, c->builtins) : NULL;
     if (!map || local_value(c->builtins, name_of(name))) return NULL;
@@ -24308,7 +24214,6 @@ static int delete_attribute(SPYContext *c, SPYValue *object, const char *name) {
     if (attribute_write_hook(c, object, name, NULL)) return c->error_type[0] ? -1 : 0;
     return delete_attribute_default(c, object, name);
 }
-static int delete_index(SPYContext *, SPYValue *, SPYValue *);
 static NO_INLINE int name_unbind(SPYContext *c, Frame *f, NameOperand *n) {
     SPYValue *owner = binding_env(c, f->env, name_of(n->text));
     if (owner->as.map.namespace && owner->as.map.namespace->type != SPY_DICT && owner->as.map.flags != 3) {
@@ -24463,14 +24368,11 @@ static int split_close(SPYContext *c, SPYValue *job, SPYValue *mg, SPYValue *rg)
     spy_release(level);
     return status;
 }
-static SPYValue *bound_function(SPYContext *, SPYValue *);
 static SPYValue *split_run(SPYContext *, Machine *, SPYValue *, SPYValue *);
 static SPYValue *split_resumed(SPYContext *c, Machine *m, SPYValue *job, SPYValue *result) {
     if (!result) { spy_release(job); return NULL; }
     return split_run(c, m, job, result);
 }
-static SPYValue *split_run(SPYContext *, Machine *, SPYValue *, SPYValue *);
-static SPYValue *truth_function(SPYContext *, SPYValue *, int *);
 static SPYValue *split_truth(SPYContext *c, Machine *m, SPYValue *state, SPYValue *result) {
     SPYValue *job = spy_retain(state->as.seq.items[0]);
     int matched = result ? truth_result(c, state->as.seq.items[1], state->as.seq.items[2] == c->booleans[1], result) : 0;
@@ -24736,7 +24638,6 @@ static SPYValue *group_method(SPYContext *c, size_t argc, SPYValue *const *argv,
         return spy_error(c, "TypeError", "expected an exception type, a tuple of exception types, or a callable (other than a class)");
     return split_begin(c, NULL, self, condition, which == 3 ? SPLIT_REST : 0);
 }
-static SPYValue *attribute_callk(SPYContext *, Machine *, SPYValue *, const char *, SPYValue *, Continuation, SPYValue *);
 static NO_INLINE int star_match(SPYContext *c, SPYValue *exception, SPYValue *type, SPYValue **match, SPYValue **rest) {
     *match = *rest = NULL;
     if (!valid_exception_types(c, type)) {
@@ -25265,7 +25166,6 @@ static int percent_mapping(SPYContext *c, SPYValue *v, int bytes) {
     if (v->type == SPY_INSTANCE && v->as.map.base && percent_mapping(c, v->as.map.base, bytes)) return 1;
     return special_dispatch(v) && percent_has(c, v, "__getitem__");
 }
-static SPYValue *conversion_method(SPYContext *, SPYValue *, size_t, SPYValue *const *, SPYValue **);
 static SPYValue *conversion_value(SPYContext *, Machine *, SPYValue *, SPYValue *, SPYValue *);
 static SPYValue *percent_converted(SPYContext *, Machine *, SPYValue *, SPYValue *);
 static SPYValue *index_function(SPYContext *, SPYValue *);
@@ -25566,7 +25466,6 @@ static int match_mapping_subject(SPYContext *c, SPYValue *subject) {
     return subject->type == SPY_INSTANCE && (subclass(subject->as.map.parent, c->types[SPY_DICT]) ||
         subclass(subject->as.map.parent, c->types[SPY_FROZENDICT]));
 }
-static SPYValue *unpack_counted(SPYContext *, Machine *, Frame *, size_t, size_t, size_t);
 static int checks_call_rest(SPYContext *, Machine *, int, size_t, SPYValue *const *, SPYValue **);
 static int instance_check(SPYContext *, SPYValue *, SPYValue *, int, size_t);
 static SPYValue *pattern_measured(SPYContext *c, Machine *m, SPYValue *ctx, SPYValue *length) {
@@ -26178,11 +26077,9 @@ static NO_INLINE int anext_entered(Machine *m) {
     m->operation = op; m->delegate = spy_retain(source); m->await_target = 0;
     return 1;
 }
-static void finalize_close(SPYContext *, Machine *);
 static NO_INLINE void finalized(SPYContext *, Machine *, SPYValue *);
 static SPYValue *deleted(SPYContext *, Machine *, SPYValue *, SPYValue *);
 static SPYValue *view_finalized(SPYContext *, Machine *, SPYValue *, SPYValue *);
-static SPYValue *buffer_released(SPYContext *, Machine *, SPYValue *, SPYValue *);
 static NO_INLINE SPYValue *finalizer_call(SPYContext *c, Machine *m, SPYValue **env) {
     if (weak_next(c)) {
         SPYValue *ref = weak_pop(c), *callback = spy_retain(name_local(ref, "__callback__"));
@@ -26408,8 +26305,6 @@ static NO_INLINE SPYValue *thrown_dropped(SPYContext *c, SPYValue *g) {
     spy_release(d); spy_release(m->awaited); m->awaited = NULL;
     return error.value;
 }
-static SPYValue *method_function(SPYContext *, SPYValue *, const char *);
-static int method_absent(SPYValue *, const char *);
 static SPYValue *own_function(SPYContext *, SPYValue *, const char *);
 static SPYValue *asked_function(SPYContext *, SPYValue *, const char *);
 static int throws_in(SPYContext *c, SPYValue *g, SPYValue *exception) {
@@ -26450,7 +26345,6 @@ static ALWAYS_INLINE int adapts(SPYValue *);
 static int next_resumes(SPYValue *f) {
     return f->type == SPY_BOUND_METHOD && !f->as.bound.module && f->as.bound.method == M_NEXT && resumable(f->as.bound.self);
 }
-static SPYValue *bound_function(SPYContext *, SPYValue *);
 static SPYValue *adapted_generator(SPYValue *);
 static int zip_of_generator(SPYValue *);
 static int adapted_source(SPYContext *c, SPYValue *s) {
@@ -26486,7 +26380,6 @@ static int zip_of_generator(SPYValue *v) {
     for (size_t i = 0; i < source->as.seq.len; i++) if (resumable(source->as.seq.items[i])) return 1;
     return 0;
 }
-static SPYValue *adapted_generator(SPYValue *);
 static int generator_function(SPYContext *c, SPYValue *fn) {
     Scope *def = fn->type == SPY_FUNCTION && fn->ctx == c ? fn->as.function.def : NULL;
     return def && def->form == N_DEF && !def->op && def->code && !def->flat;
@@ -26684,7 +26577,6 @@ static NO_INLINE int called_iterator(SPYValue *v) {
            (kind == I_CALLABLE && (v->as.iterator.source->type == SPY_FUNCTION || v->as.iterator.source->type == SPY_METHOD ||
                                    v->as.iterator.source->type == SPY_INSTANCE || next_resumes(v->as.iterator.source))) || adapts(v);
 }
-static SPYValue *bound_function(SPYContext *, SPYValue *);
 static int filter_fetches(SPYContext *, SPYValue *);
 static int map_steps(SPYValue *);
 static int class_converts(SPYContext *c, SPYValue *cls) {
@@ -26826,7 +26718,6 @@ static SPYValue *dict_fromkeys(SPYContext *, size_t, SPYValue *const *, SPYValue
 static SPYValue *set_method(SPYContext *, size_t, SPYValue *const *, SPYValue *, void *);
 static SPYValue *bytearray_method(SPYContext *, size_t, SPYValue *const *, SPYValue *, void *);
 enum { BA_APPEND, BA_EXTEND, BA_POP, BA_INSERT, BA_REMOVE, BA_CLEAR, BA_COPY, BA_REVERSE };
-static int is_builtin(SPYValue *, int);
 static SPYValue *type_init(SPYContext *, size_t, SPYValue *const *, SPYValue *, void *);
 static int init_extends(SPYValue *callee) {
     SPYValue *function = callee->type == SPY_METHOD ? callee->as.method.function : callee;
@@ -26884,7 +26775,6 @@ static SPYValue *const *athrow_args(SPYContext *c, SPYValue *op, size_t *argc) {
     *argc = args->as.seq.len;
     return args->as.seq.items;
 }
-static SPYValue *slot_call(SPYContext *, size_t, SPYValue *const *, SPYValue *, void *);
 static SPYValue *slotted_next(SPYContext *c, SPYValue *callee, size_t argc, SPYValue *const *argv) {
     SPYValue *self = callee->type == SPY_METHOD && !argc ? callee->as.method.self : callee->type == SPY_NATIVE && argc == 1 ? argv[0] : NULL;
     SPYValue *slot = callee->type == SPY_METHOD ? callee->as.method.function : callee;
@@ -27005,7 +26895,6 @@ static NO_INLINE int consumer_id(SPYContext *c, SPYValue *callee, int method, si
                       builtin_value(c, argv[1], SPY_BYTEARRAY))) return -1;
     return id;
 }
-static SPYValue *slot_call(SPYContext *, size_t, SPYValue *const *, SPYValue *, void *);
 static int keyed_dict(SPYContext *, SPYValue *);
 static SPYValue *slot_object(SPYContext *c, SPYValue *callee, size_t argc, SPYValue *const *argv, int type, const char *name) {
     SPYValue *function = callee, *self = argc == 2 ? argv[0] : NULL;
@@ -27047,8 +26936,6 @@ static NO_INLINE SPYValue *self_bound(SPYContext *c, SPYValue *callee, SPYValue 
     spy_release(callee); spy_release(g);
     return bound;
 }
-static ALWAYS_INLINE int consumer_of(SPYContext *, SPYValue *, int, size_t, SPYValue *const *);
-static void consume(SPYContext *, Machine *, int, SPYValue *, int, SPYValue *, SPYValue *, SPYValue *);
 static int dict_consumer(SPYContext *c, Machine *m, SPYValue *callee, SPYValue *source, SPYValue *keywords) {
     int updating = (callee->type == SPY_BOUND_METHOD && !callee->as.bound.module && callee->as.bound.method == M_UPDATE &&
                     callee->as.bound.self->type == SPY_DICT) || updated_storage(c, callee);
@@ -27688,7 +27575,6 @@ static int instance_sort(SPYContext *c, SPYValue *source) {
     return source->as.seq.len > 1 && keys_reach(source->as.seq.items, source->as.seq.len);
 }
 static int sort_detach_into(SPYContext *, SPYValue *, SPYValue **);
-static SPYValue *bound_function(SPYContext *, SPYValue *);
 static int key_took(SPYContext *, Machine *, SPYValue *);
 static SPYValue *reflected_function(SPYContext *c, SPYValue *y, int rich) {
     SPYValue *function = y->type == SPY_INSTANCE && !y->as.map.base ? class_lookup(y->as.map.parent, rich_names[rich_reflected[rich]]) : NULL;
@@ -27772,7 +27658,6 @@ static int sort_step(struct Sorter *);
 static SPYValue *sorter_call(SPYContext *, struct Sorter *);
 static void sorter_end(SPYValue *, struct Sorter *, int);
 static int sort_keys(SPYContext *, SPYValue *, SPYValue *, int);
-static SPYValue *truth_function(SPYContext *, SPYValue *, int *);
 static SPYValue *keyed_iterated(SPYContext *c, Machine *m, SPYValue *it, SPYValue *again) {
     if (again) again = iterator_returned(c, it, again, "__iter__");
     spy_release(it);
@@ -27881,7 +27766,6 @@ enum { OPERATOR_FIRST, OPERATOR_REFLECTED, OPERATOR_LAST, OPERATOR_INDEX };
 static SPYValue *operator_declined(SPYContext *, const Operator *, int, SPYValue *, SPYValue *, int, int, SPYValue **, SPYValue **, int *);
 static SPYValue *rich_entry(SPYContext *, SPYValue *, int, int *);
 static int rich_default(SPYContext *, SPYValue *, int);
-static SPYValue *truth_function(SPYContext *, SPYValue *, int *);
 static SPYValue *truth_absent(SPYContext *, SPYValue *);
 static int truth_of(SPYValue *);
 static SPYValue *hash_absent(SPYContext *, SPYValue *);
@@ -28122,9 +28006,6 @@ static int consumer_store(SPYContext *c, Machine *m, Consumer *s, SPYValue *item
 }
 static SPYValue *consumer_compared(SPYContext *, Machine *, SPYValue *, SPYValue *);
 static SPYValue *pairs_compared(SPYContext *, Machine *, SPYValue *, SPYValue *);
-static int sequence_pair(SPYValue *, SPYValue *);
-static size_t python_pair(SPYContext *, SPYValue *, SPYValue *, size_t, size_t *);
-static int sequence_equal_from(SPYContext *, SPYValue *, SPYValue *, size_t, int);
 static NO_INLINE SPYValue *parts_tuple(SPYContext *c, size_t n, SPYValue **parts) {
     int whole = 1;
     for (size_t k = 0; k < n; k++) whole = whole && parts[k];
@@ -28482,8 +28363,6 @@ static NO_INLINE SPYValue *sequence_next(SPYContext *c, SPYValue *v, SPYValue **
     c->entering_kind = CALL_CHECKED;
     return function;
 }
-static SPYValue *index_function(SPYContext *, SPYValue *);
-static SPYValue *slot_call(SPYContext *, size_t, SPYValue *const *, SPYValue *, void *);
 static int numeric_rejects(SPYContext *, SPYValue *, int);
 static SPYValue *numeric_repr_error(SPYContext *, SPYValue *, const char *, int);
 static NO_INLINE SPYValue *numeric_named(SPYContext *c, int id, size_t argc, SPYValue *const *argv, SPYValue **name) {
@@ -28502,7 +28381,6 @@ static NO_INLINE SPYValue *numeric_named(SPYContext *c, int id, size_t argc, SPY
 }
 static SPYValue *truth_special(SPYContext *, SPYValue *, int *);
 static SPYValue *conversion_env(SPYContext *, Machine *, SPYValue *, SPYValue *, SPYValue *, SPYValue *, SPYValue **);
-static SPYValue *held_function(SPYContext *, SPYValue *, SPYValue *);
 static NO_INLINE SPYValue *conversion_method(SPYContext *c, SPYValue *callee, size_t argc, SPYValue *const *argv, SPYValue **found) {
     SPYValue **name = &found[0], **spec = &found[1];
     if (argc == 2 && argv[1]->type == SPY_STRING && !argv[1]->as.string.len && callee->type == SPY_NATIVE && callee->as.native.kwcall == slot_call && callee->as.native.owner == c->object &&
@@ -28601,7 +28479,6 @@ static NO_INLINE SPYValue *check_method(SPYContext *c, SPYValue *callee, SPYValu
     return function;
 }
 static SPYValue *format_job(SPYContext *, Machine *, SPYValue *, int, size_t, SPYValue **, SPYValue *, SPYValue **);
-static SPYValue *slot_call(SPYContext *, size_t, SPYValue *const *, SPYValue *, void *);
 static int set_slot(SPYValue *, int *, int *);
 static SPYValue *str_format_map(SPYContext *, size_t, SPYValue *const *, SPYValue *, void *);
 static NO_INLINE int format_target(SPYContext *c, SPYValue *callee, int method, size_t argc, SPYValue *const *argv, SPYValue **self,
@@ -28695,7 +28572,6 @@ static NO_INLINE SPYValue *hash_call_step(SPYContext *c, Machine *m, SPYValue *c
 }
 static SPYValue *getattr_call(SPYContext *, Machine *, int, SPYValue **);
 static SPYValue *setattr_call(SPYContext *, Machine *, size_t, SPYValue **);
-static SPYValue *builtin(SPYContext *, size_t, SPYValue *const *, void *);
 static SPYValue *round_pair(SPYContext *c, SPYValue *x, SPYValue *digits) {
     SPYValue *pair = spy_list(c);
     if (pair && (sequence_append(c, pair, x) || sequence_append(c, pair, digits))) { spy_release(pair); return NULL; }
@@ -28732,18 +28608,15 @@ static ALWAYS_INLINE unsigned index_arguments(SPYContext *c, SPYValue *callee, i
     return method == M_INDICES || (method < 0 && callee->type == SPY_BOUND_METHOD && callee->as.bound.method == M_INDICES) ?
            index_arguments_rest(c, callee, method, argc, argv) : 0;
 }
-static int checks_call_rest(SPYContext *, Machine *, int, size_t, SPYValue *const *, SPYValue **);
 static ALWAYS_INLINE int checks_call(SPYContext *c, Machine *m, int id, size_t argc, SPYValue *const *argv, SPYValue **result) {
     return (id == B_ISINSTANCE || id == B_ISSUBCLASS) && argc == 2 && checks_call_rest(c, m, id, argc, argv, result);
 }
 static SPYValue *indexed_call(SPYContext *, Machine *, SPYValue *, int, SPYValue *, size_t, SPYValue **);
-static int buffer_argument(SPYContext *, SPYValue *);
 static SPYValue *complex_construct(SPYContext *, Machine *, SPYValue *, SPYValue *, int, SPYValue *);
 static SPYValue *complex_keywords(SPYContext *, Machine *, size_t, SPYValue *const *, SPYValue *);
 static SPYValue *exception_str_target(SPYContext *, SPYValue *, SPYValue *, SPYValue **);
 static size_t exception_shown(SPYValue *, SPYValue *, SPYValue **, int *);
 static int unicode_error_python(SPYContext *, SPYValue *, SPYValue *);
-static SPYValue *repr_args(SPYValue *);
 static SPYValue *exception_texter(SPYContext *c, SPYValue *callee, SPYValue *v) {
     int repr = callee == c->field_calls[0];
     if (v->type != SPY_INSTANCE || (!repr && callee != c->types[SPY_STRING])) return NULL;
@@ -28791,10 +28664,8 @@ static NO_INLINE SPYValue *operand_call_rest(SPYContext *c, Machine *m, Attribut
     call.attribute = method >= 0 ? at : NULL;
     return stack_call(c, m, &call, env);
 }
-static SPYValue *builtin(SPYContext *, size_t, SPYValue *const *, void *);
 static SPYValue *source_unit(SPYContext *, Machine *, int, size_t, SPYValue *const *, SPYValue **);
 static SPYValue *run_source(SPYContext *, int, SPYValue *, SPYValue *);
-static SPYValue *open_builtin(SPYContext *, size_t, SPYValue *const *, SPYValue *, void *);
 static SPYValue *open_loaded(SPYContext *, Machine *, SPYValue *, SPYValue *);
 static SPYValue *open_context(SPYContext *c, size_t argc, SPYValue *const *argv, SPYValue *keywords) {
     SPYValue *args = tuple_of(c, argc, argv), *ctx = args ? tuple_of(c, 2, (SPYValue *[]){args, keywords ? keywords : c->none}) : NULL;
@@ -28819,8 +28690,6 @@ static int map_steps(SPYValue *callee) {
     return machine_builtin(callee) || is_builtin(callee, B_SORTED) || is_builtin(callee, B_MIN) || is_builtin(callee, B_MAX) ||
            (callee->type == SPY_NATIVE && (callee->as.native.host == 2 || callee->as.native.kwcall == descriptor_method));
 }
-static int instance_check(SPYContext *, SPYValue *, SPYValue *, int, size_t);
-static SPYValue *item_function(SPYContext *, SPYValue *, const char *);
 static SPYValue *check_next(SPYContext *, Machine *, SPYValue *, SPYValue *);
 static SPYValue *check_read(SPYContext *c, Machine *m, SPYValue *state, SPYValue *method) {
     if (!method) return check_next(c, m, state, NULL);
@@ -29074,7 +28943,6 @@ static SPYValue *text_expandtabs(SPYContext *, size_t, SPYValue *const *, SPYVal
 static SPYValue *bytes_hex(SPYContext *, size_t, SPYValue *const *, SPYValue *, void *);
 static SPYValue *bytearray_hex(SPYContext *, size_t, SPYValue *const *, SPYValue *, void *);
 static SPYValue *int_to_bytes(SPYContext *, size_t, SPYValue *const *, SPYValue *, void *);
-static SPYValue *bytearray_method(SPYContext *, size_t, SPYValue *const *, SPYValue *, void *);
 static int searches(SPYValue *callee) {
     if (callee->type == SPY_METHOD) callee = callee->as.method.function;
     return callee->type == SPY_STRING || callee->type == SPY_BYTES ||
@@ -29168,7 +29036,6 @@ static ALWAYS_INLINE unsigned buffer_arguments(SPYContext *c, SPYValue *callee, 
 }
 static unsigned index_shifted(unsigned mask) { return (mask & 0xffu) << 1 | (mask & ~0xffu); }
 static SPYValue *memory_method(SPYContext *, size_t, SPYValue *const *, SPYValue *, void *);
-static int machine_source(SPYContext *, SPYValue *);
 static int memory_slot(SPYValue *, SPYValue *, size_t, SPYValue *const *);
 static unsigned slice_slot(SPYContext *c, SPYValue *callee, size_t argc, SPYValue *const *argv) {
     int bound = callee->type == SPY_METHOD;
@@ -29203,9 +29070,7 @@ static NO_INLINE unsigned index_arguments_rest(SPYContext *c, SPYValue *callee, 
     for (size_t i = 0; i < argc; i++) if (index_marked(mask, i) && argv[i]->type == SPY_INSTANCE) return mask | buffers;
     return indices && slice_part(c, callee) ? mask | buffers : buffers;
 }
-static SPYValue *buffered_call(SPYContext *, Machine *, SPYValue *, int, SPYValue *, SPYValue *);
 static int memory_c_contiguous(SPYValue *);
-static int memory_check(SPYContext *, SPYValue *);
 static SPYValue *index_from(SPYContext *, Machine *, SPYValue *, int, SPYValue *, SPYValue *, size_t, unsigned);
 static void hex_export(SPYValue *self, int delta) {
     if (self->type == SPY_BYTEARRAY) self->as.string.exports += (size_t)delta;
@@ -29236,12 +29101,9 @@ static SPYValue *hex_measured(SPYContext *c, Machine *m, SPYValue *state, SPYVal
     spy_release(result); spy_release(state);
     return value;
 }
-static SPYValue *index_argued(SPYContext *, Machine *, SPYValue *, SPYValue *);
-static SPYValue *index_from(SPYContext *, Machine *, SPYValue *, int, SPYValue *, SPYValue *, size_t, unsigned);
 static SPYValue *slice_copied(SPYContext *, Machine *, SPYValue *, SPYValue *);
 static int slice_source(SPYContext *, SPYValue *, SPYValue *, SPYValue *);
 static int slice_plain(SPYValue *);
-static SPYValue *comparek(SPYContext *, Machine *, SPYValue *, SPYValue *, int, Continuation, SPYValue *);
 static SPYValue *index_argk(SPYContext *c, Machine *m, SPYValue *callee, int method, SPYValue *name, SPYValue *args, int64_t i,
                            unsigned mask, SPYValue *function, SPYValue *self) {
     SPYValue *parts[] = {callee, int_value(c, method), name, args, int_value(c, i), int_value(c, mask)};
@@ -29425,7 +29287,6 @@ static int keyword_pair(SPYValue *callee, size_t argc, const Entry *kw, SPYValue
     }
     return values[0] && values[1] && values[1]->type == SPY_INSTANCE;
 }
-static SPYValue *indexed_call(SPYContext *, Machine *, SPYValue *, int, SPYValue *, size_t, SPYValue **);
 static SPYValue *keyword_indexed(SPYContext *c, Machine *m, SPYValue *callee, size_t argc, SPYValue *const *argv, const Entry *kw, ptrdiff_t at) {
     SPYValue *args[INDEX_MOST];
     size_t count = 0;
@@ -29628,7 +29489,6 @@ static ALWAYS_INLINE SPYValue *operand_dispatch(SPYContext *c, Machine *m, Attri
     spy_release(callee);
     return result;
 }
-static SPYValue *getter_fallback(SPYValue *, SPYValue *);
 static SPYValue *step_env(SPYContext *c, Machine *m, SPYValue *fn, size_t argc, SPYValue *const *argv, SPYValue *keywords) {
     Machine *machine = c->bind_machine;
     size_t entries = c->bind_entries;
@@ -29887,7 +29747,6 @@ static NO_INLINE SPYValue *fold_begin(SPYContext *c, Machine *m, size_t argc, SP
     spy_release(seq);
     return function ? spy_retain(c->types[SPY_STRING]) : value;
 }
-static ALWAYS_INLINE SPYValue *searched(SPYValue *, int, size_t, SPYValue *const *, int *);
 static SPYValue *range_search(SPYContext *, Machine *, int, SPYValue *, SPYValue *);
 static void search_span(SPYContext *, SPYValue *, int, size_t, SPYValue *const *, size_t *, int64_t *);
 static SPYValue *search_call(SPYContext *, Machine *, int, SPYValue *, SPYValue *, size_t, int64_t, SPYValue **, SPYValue **);
@@ -30207,7 +30066,6 @@ again:
     if (id >= 0) { consume_traced(c, m, id, consumer, -1, NULL, generator, start, traceback); spy_release(consumer); if (traceback != c->unbound) spy_release(traceback); }
     return result;
 }
-static SPYValue *search_call(SPYContext *, Machine *, int, SPYValue *, SPYValue *, size_t, int64_t, SPYValue **, SPYValue **);
 static SPYValue *slot_searched(SPYValue *, size_t, SPYValue *const *, int *);
 static ALWAYS_INLINE SPYValue *searched(SPYValue *callee, int method, size_t argc, SPYValue *const *argv, int *id) {
     SPYValue *seq = callee;
@@ -30912,7 +30770,6 @@ static int sequence_pair(SPYValue *a, SPYValue *b) {
            a->type == b->type && (a->type == SPY_TUPLE || (a->type == SPY_LIST && pair_length(a) == pair_length(b)));
 }
 static int set_pair(SPYValue *a, SPYValue *b) { return is_set(a) && is_set(b); }
-static int set_walks(int, SPYValue *, SPYValue *);
 static int pair_at(SPYValue *a, SPYValue *b, size_t at, SPYValue **x, SPYValue **y) {
     if (!pair_mapping(a)) {
         if (at >= a->as.seq.len || at >= b->as.seq.len) return 0;
@@ -31045,7 +30902,6 @@ static Call *pair_enter(SPYContext *c, Machine *m, SPYValue *function, SPYValue 
     c->k_fn = c->k_env = NULL; c->k_unit = 0; c->k_kind = 0;
     return call;
 }
-static SPYValue *operator_call(SPYContext *, Machine *, Instruction *, SPYValue *, SPYValue *, SPYValue **);
 static NO_INLINE SPYValue *order_decide(SPYContext *, Machine *, Instruction *, SPYValue *, SPYValue *, size_t, int, SPYValue **, SPYValue **);
 static void operator_keep(SPYContext *, Machine *, Instruction *, SPYValue *);
 static Instruction reflected_step(Instruction *ins) {
@@ -31144,8 +31000,6 @@ static NO_INLINE int contains_step(SPYContext *c, Machine *m, Instruction *ins, 
     block->value = items; block->consumer = s;
     return 1;
 }
-static SPYValue *item_function(SPYContext *, SPYValue *, const char *);
-static SPYValue *slice_part(SPYContext *, SPYValue *);
 static int operator_push(SPYContext *c, Machine *m, SPYValue *x, SPYValue *y, int phase) {
     return machine_push(c, m, spy_retain(x)) || machine_push(c, m, spy_retain(y)) || machine_push(c, m, int_value(c, phase));
 }
@@ -31169,7 +31023,6 @@ static int base_compared(SPYContext *c, SPYValue *x, SPYValue *y) {
     return (is_set(x) && is_set(b)) || (is_dict(x) && is_dict(b)) ||
            (x->type == SPY_BYTEARRAY && (b->type == SPY_BYTES || b->type == SPY_BYTEARRAY));
 }
-static SPYValue *builtin_base(SPYContext *, SPYValue *, const char *, const char *);
 static ALWAYS_INLINE SPYValue *hash_defined(SPYContext *c, SPYValue *key) {
     return key == c->hashed ? NULL :
            key->type == SPY_INSTANCE && (!key->as.map.base || !builtin_base(c, key, "__hash__", NULL)) ?
@@ -31180,7 +31033,6 @@ static SPYValue *hash_function(SPYContext *c, SPYValue *key) {
     if (function && function->type == SPY_METHOD) function = function->as.method.function;
     return function && machine_function(c, function) ? function : NULL;
 }
-static SPYValue *descriptor_getter(SPYContext *, SPYValue *);
 static SPYValue *hash_entry(SPYContext *c, SPYValue *key) {
     SPYValue *function = hash_defined(c, key);
     if (!function) return NULL;
@@ -31198,7 +31050,6 @@ static SPYValue *hash_absent(SPYContext *c, SPYValue *key) {
     spy_release(text);
     return absent;
 }
-static SPYValue *special_env(SPYContext *, Machine *, SPYValue *, SPYValue *, SPYValue *, SPYValue *, SPYValue **);
 static NO_INLINE SPYValue *hash_read(SPYContext *c, Machine *m, SPYValue *key, SPYValue *d, SPYValue **env) {
     SPYValue *absent = hash_absent(c, key), *function = absent ? special_env(c, m, d, key, NULL, absent, env) : NULL;
     spy_release(absent);
@@ -31358,7 +31209,6 @@ static NO_INLINE SPYValue *hash_call(SPYContext *c, Machine *m, SPYValue *key, s
     spy_clear_error(c);
     return NULL;
 }
-static NO_INLINE size_t operator_finish(SPYContext *, Machine *, Instruction *, SPYValue *, SPYValue *, size_t);
 static SPYValue *operation(SPYContext *, Instruction *, SPYValue *, SPYValue *);
 static NO_INLINE SPYValue *machine_operand(SPYContext *, Machine *, Instruction *, SPYValue *, SPYValue *);
 static int hash_kept(SPYContext *c, SPYValue *key, int hashed, int64_t hash) {
@@ -31672,7 +31522,6 @@ static void walk_unequal(SPYContext *c, Machine *m) {
     spy_release(state[0]); state[0] = spy_bool(c, state[4]->as.integer_data.small == T_NE);
     if (index) { spy_release(state[3]); state[3] = index; }
 }
-static SPYValue *set_walk(SPYContext *, Machine *, int, SPYValue *, SPYValue *, int, SPYValue **);
 enum { CHAIN_DISCARD = 16, CHAIN_TOGGLE = 32 };
 static SPYValue *chain_step(SPYContext *c, Machine *m, SPYValue *self, SPYValue *args, size_t i, int which, SPYValue *r, SPYValue **env) {
     static const int ops[] = {'|', '&', '-', 0, '|', '&', '-'};
@@ -31991,7 +31840,6 @@ static NO_INLINE Machine *hash_returned(SPYContext *c, Machine *m, Instruction *
     spy_release(x); spy_release(y);
     return m;
 }
-static SPYValue *slice_part(SPYContext *, SPYValue *);
 static NO_INLINE SPYValue *list_index_rest(SPYContext *c, SPYValue *object, SPYValue *key, const char *name) {
     SPYValue *base = object->type == SPY_INSTANCE ? builtin_base(c, object, name, NULL) : object;
     if (base && base->type == SPY_MEMORYVIEW)
@@ -32077,11 +31925,8 @@ static NO_INLINE SPYValue *index_call(SPYContext *c, Machine *m, SPYValue *key, 
     machine_cut(m, len);
     return NULL;
 }
-static int slice_source(SPYContext *, SPYValue *, SPYValue *, SPYValue *);
 static int slice_list(SPYContext *, Machine *, SPYValue *, SPYValue *);
-static int slice_plain(SPYValue *);
 static SPYValue *store_ended(SPYContext *, Machine *, Instruction *);
-static SPYValue *comparek(SPYContext *, Machine *, SPYValue *, SPYValue *, int, Continuation, SPYValue *);
 static SPYValue *array_copied(SPYContext *c, Machine *m, SPYValue *state, SPYValue *result) {
     SPYValue *object = state->as.seq.items[0], *key = state->as.seq.items[1], *env = NULL, *function = NULL;
     int status = -1;
@@ -32901,7 +32746,6 @@ static SPYValue *k_take(SPYContext *c, SPYValue *state, Continuation *k) {
 }
 static SPYValue *equal_returned(SPYContext *, Machine *, SPYValue *, SPYValue *);
 static SPYValue *equal_tested(SPYContext *, Machine *, SPYValue *, SPYValue *);
-static SPYValue *truth_function(SPYContext *, SPYValue *, int *);
 static SPYValue *equal_callk(SPYContext *c, Machine *m, SPYValue *function, SPYValue *left, SPYValue *right, int reflected,
                              Continuation k, SPYValue *ctx) {
     SPYValue *state = k_state(c, 3, (SPYValue *[]){spy_retain(left), spy_retain(right), spy_bool(c, reflected), NULL, NULL}, k, ctx);
@@ -34343,7 +34187,6 @@ static SPYValue *getattr_returned(SPYContext *c, SPYValue *fallback, SPYValue *r
     spy_release(result);
     return spy_bool(c, !!result);
 }
-static SPYValue *getattr_call(SPYContext *, Machine *, int, SPYValue **);
 static SPYValue *getattr_searched(SPYContext *c, Machine *m, SPYValue *state, SPYValue *result) {
     SPYValue *env = NULL;
     int defaulted = state->as.seq.items[SEARCH_KEPT] == c->booleans[1], again;
@@ -34865,8 +34708,6 @@ static SPYValue *reversed_iterator(SPYContext *c, SPYValue *v, int64_t n) {
     iterator->as.iterator.index = (size_t)n;
     return iterator;
 }
-static void consume(SPYContext *, Machine *, int, SPYValue *, int, SPYValue *, SPYValue *, SPYValue *);
-static int machine_source(SPYContext *, SPYValue *);
 static NO_INLINE int dir_list(SPYContext *c, Machine *m, SPYValue *result) {
     size_t blocks = m->block_len;
     SPYValue *keywords = value_new(c, SPY_DICT);
@@ -34915,7 +34756,6 @@ static NO_INLINE int check_truth_call(SPYContext *c, Machine *m, SPYValue *name,
     c->k_fn = spy_retain(function); c->k_env = env; c->k = NULL; c->k_ctx = NULL; c->k_kind = CALL_CHECKED;
     return 1;
 }
-static SPYValue *buffer_copied(SPYContext *, Machine *, SPYValue *, int, SPYValue *);
 static SPYValue *length_indexed(SPYContext *, Machine *, SPYValue *, SPYValue *);
 static int truth_of(SPYValue *result) {
     int truth = truthy(result);
@@ -35213,7 +35053,6 @@ static int fused(int op) {
 static int generator_resume(SPYContext *, SPYValue *);
 static Result generator_pause(SPYContext *, SPYValue *, Result);
 static SPYValue *generator_end(SPYContext *, SPYValue *, Result);
-static void generator_close(SPYValue *);
 static NO_INLINE Machine *delegate_left(SPYContext *, Machine *, SPYValue **, Result *);
 static NO_INLINE void stop_with(SPYContext *c, SPYValue *value) {
     if (value && value->type != SPY_NONE) {
@@ -35367,7 +35206,6 @@ static NO_INLINE Result adapters_resumed(SPYContext *c, Machine *m, Block *top, 
     SPYValue *item = adapted_chain(c, m, flow.flow == FLOW_YIELD ? flow.value : NULL, &again, 1, CALL_NEXT);
     return again || item ? (Result){FLOW_YIELD, item} : (Result){FLOW_NORMAL, NULL};
 }
-static int convert_call(SPYContext *, Machine *, SPYValue *, SPYValue *, SPYValue *, SPYValue *, SPYValue **, SPYValue **);
 static int next_call_of(SPYContext *, Machine *, SPYValue *, SPYValue **, SPYValue **);
 static int filter_fetches(SPYContext *c, SPYValue *v) { return adapted_source(c, v->as.iterator.source->as.seq.items[1]); }
 static void adapters_dropped(Machine *m, size_t len) {
@@ -35411,7 +35249,6 @@ static NO_INLINE int filter_truth(SPYContext *c, Machine *m, SPYValue *v, SPYVal
     }
     return status;
 }
-static int convert_call(SPYContext *, Machine *, SPYValue *, SPYValue *, SPYValue *, SPYValue *, SPYValue **, SPYValue **);
 static NO_INLINE int filter_builtin(SPYContext *c, Machine *m, SPYValue *v, SPYValue *function, SPYValue **fn, SPYValue **env) {
     if (!((function->type == SPY_NATIVE && function->as.native.call == builtin) || (function->type == SPY_CLASS && builtin_class(c, function))))
         return 0;
@@ -35790,7 +35627,6 @@ static NO_INLINE int map_convert(SPYContext *c, Machine *m, SPYValue *v, SPYValu
     if (!(*fn = mapped)) return -1;
     return 3;
 }
-static int next_call_of(SPYContext *, Machine *, SPYValue *, SPYValue **, SPYValue **);
 static ALWAYS_INLINE int adapts(SPYValue *v) {
     int kind = v->as.iterator.kind;
     return (kind == I_ZIP || kind == I_MAP || (kind == I_ENUMERATE && !v->as.iterator.size)) && (v->as.iterator.removed & 2);
@@ -37273,7 +37109,6 @@ static NO_INLINE void delegate_closed(SPYContext *c, Machine *m, Result flow) {
     c->inherited_exception = inherited;
     spy_release(d);
 }
-static void anext_stopped(SPYContext *, SPYValue *);
 static void operation_closed(SPYContext *c, Machine *m, SPYValue *g, Result flow) {
     SPYValue *held = m->operation, *op = held->type == SPY_ANEXT_AWAITABLE && anext_asend(held) ? anext_asend(held) : held;
     int awaits = flow.flow == FLOW_YIELD && g->as.generator.machine->awaiting != AWAIT_YIELD;
@@ -37473,7 +37308,6 @@ static SPYValue *generator_method(SPYContext *c, SPYValue *g, int method, size_t
     return generator_throw(c, g, argc, argv);
 }
 
-static Machine *step_machine(SPYContext *);
 static void anext_stopped(SPYContext *c, SPYValue *op) {
     if (!error_is(c, "StopAsyncIteration")) return;
     spy_clear_error(c);
@@ -38714,7 +38548,6 @@ static SPYValue *directory_listed(SPYContext *c, Machine *m, SPYValue *ctx, SPYV
     if (result && sort_list(c, result, NULL, 0, NULL)) { spy_release(result); result = NULL; }
     return result;
 }
-static int machine_source(SPYContext *, SPYValue *);
 static SPYValue *directory_sorted(SPYContext *c, Machine *m, SPYValue *ctx, SPYValue *listing) {
     (void)ctx;
     if (listing && m && machine_source(c, listing)) {
@@ -39368,7 +39201,6 @@ static SPYValue *template_method(SPYContext *c, size_t argc, SPYValue *const *ar
     if (!argc || argv[0] != c->types[type]) return spy_error(c, "TypeError", "__new__ requires its defining type");
     return template_construct(c, type, argc - 1, argv + 1, keywords);
 }
-static SPYValue *bytearray_new(SPYContext *, const void *, size_t);
 static SPYValue *builtin_value_base(SPYContext *c, SPYValue *v, int type) {
     if (v->as.map.base && ((c->types[type] && subclass(v->as.map.parent, c->types[type])) ||
                            (v->as.map.base->type == type && subclass(v->as.map.parent, value_class(c, v->as.map.base)))))
@@ -40027,7 +39859,6 @@ static SPYValue *text_expandtabs(SPYContext *c, size_t argc, SPYValue *const *ar
 static SPYValue *buffer_fast(SPYContext *, SPYValue *, size_t *);
 static SPYValue *buffer_item(SPYContext *, SPYValue *, size_t);
 static SPYValue *buffer_kept(SPYContext *, SPYValue *, SPYValue **, SPYValue *);
-static int memory_release(SPYContext *, SPYValue *);
 static SPYValue *bytes_join(SPYContext *c, size_t argc, SPYValue *const *argv, SPYValue *keywords, void *data) {
     int type = (int)(intptr_t)data;
     SPYValue *self = method_self(c, argc, argv, type, "join"), *args[1];
@@ -40528,7 +40359,6 @@ static SPYValue *str_maketrans(SPYContext *c, size_t argc, SPYValue *const *argv
     if (c->error_type[0]) { spy_release(table); return NULL; }
     return table;
 }
-static SPYValue *get_index(SPYContext *, SPYValue *, SPYValue *);
 static SPYValue *str_translate(SPYContext *c, size_t argc, SPYValue *const *argv, SPYValue *keywords, void *data) {
     (void)data;
     SPYValue *self = method_self(c, argc, argv, SPY_STRING, "translate"), *args[1];
@@ -41480,7 +41310,6 @@ static int frozen_drop(SPYContext *c, SPYValue *callee, SPYValue *set, SPYValue 
     return 1;
 }
 static const char *const set_item_names[] = {"add", "discard", "remove", "pop", "clear", "copy", "__reduce__"};
-static SPYValue *set_item_method(SPYContext *, size_t, SPYValue *const *, SPYValue *, void *);
 static int dict_getitem(SPYValue *function) {
     return function->type == SPY_NATIVE && function->as.native.kwcall == slot_call && function->as.native.owner == function->ctx->types[SPY_DICT] &&
            !strcmp(function->as.native.name->as.string.data, "__getitem__");
@@ -41850,12 +41679,10 @@ static SPYValue *memory_bytes_order(SPYContext *c, SPYValue *m, int fortran) {
     mem_free(out.data); return result;
 }
 static SPYValue *memory_bytes(SPYContext *c, SPYValue *m) { return memory_bytes_order(c, m, 0); }
-static SPYValue *memory_from(SPYContext *, SPYValue *);
 static NO_INLINE SPYValue *instance_exporter(SPYContext *c, SPYValue *v) {
     SPYValue *function = class_lookup(v->as.map.parent, "__buffer__");
     return function && (machine_function(c, function) || held_function(c, function, v)) ? function : NULL;
 }
-static void error_unbox(SPYContext *, SPYValue *);
 enum { BUFFERED_CALL, BUFFERED_STEP, BUFFERED_CHOICE, BUFFERED_STORE };
 static size_t buffer_values(SPYValue *op) {
     if (op->as.seq.items[0]->as.integer_data.small == BUFFERED_STEP) return 2;
@@ -41931,7 +41758,6 @@ static SPYValue *buffer_item(SPYContext *c, SPYValue *seq, size_t i) {
     if (i < read->as.seq.len) return read->as.seq.items[i];
     return sequence_append(c, read, seq->as.seq.items[i]) ? NULL : seq->as.seq.items[i];
 }
-static SPYValue *buffer_kept(SPYContext *, SPYValue *, SPYValue **, SPYValue *);
 static SPYValue *buffer_bytes(SPYContext *c, SPYValue *v, SPYValue **owned) { return buffer_kept(c, v, owned, NULL); }
 static SPYValue *buffer_kept(SPYContext *c, SPYValue *v, SPYValue **owned, SPYValue *kept) {
     *owned = NULL;
@@ -42493,7 +42319,6 @@ static const char *const memory_methods[] = {
 };
 enum { MV_GETITEM, MV_SETITEM, MV_DELITEM, MV_LEN, MV_ITER, MV_EQ, MV_NE, MV_HASH, MV_REPR, MV_ENTER, MV_EXIT,
        MV_BUFFER, MV_RELEASE_BUFFER, MV_RELEASE, MV_TOBYTES, MV_TOLIST, MV_HEX, MV_TOREADONLY, MV_CAST, MV_COUNT, MV_INDEX, MV_NEW };
-static SPYValue *memory_method(SPYContext *, size_t, SPYValue *const *, SPYValue *, void *);
 static int memory_slot(SPYValue *fn, SPYValue *self, size_t argc, SPYValue *const *argv) {
     intptr_t op = (intptr_t)fn->as.native.data;
     if (self->type != SPY_MEMORYVIEW || self->as.memory.released || !self->as.memory.ndim) return 0;
@@ -44326,7 +44151,6 @@ static SPYValue *repr_method(SPYContext *c, SPYValue *item, int *bound) {
     if ((*bound = function != NULL) || (item->type != SPY_INSTANCE && !metaclassed(item)) || builtin_base(c, item, "__repr__", NULL)) return function;
     return (found = class_lookup(value_class(c, item), "__repr__")) ? static_function(c, found) : NULL;
 }
-static SPYValue *descriptor_getter(SPYContext *, SPYValue *);
 static SPYValue *repr_descriptor(SPYContext *c, SPYValue *item) {
     SPYValue *d = !instance_like(item) || builtin_base(c, item, "__repr__", NULL) ? NULL : class_lookup(value_class(c, item), "__repr__");
     return d && (((d->type == SPY_INSTANCE || d->type == SPY_PROPERTY) && descriptor_getter(c, d)) || held_function(c, d, item)) ? d : NULL;
@@ -44341,8 +44165,6 @@ static SPYValue *repr_key(SPYValue *v) {
     return v->type == SPY_INSTANCE && (args = repr_args(v)) && args->as.seq.len != 1 ? args : v;
 }
 static int repr_reaches(SPYContext *, SPYValue *, int *);
-static int repr_item_reaches(SPYContext *, SPYValue *, int *);
-static SPYValue *group_method(SPYContext *, size_t, SPYValue *const *, SPYValue *, void *);
 static int repr_native(SPYContext *c, SPYValue *item, int *budget) {
     SPYValue *f = item->type == SPY_INSTANCE && !c->settings[SET_TRACE] && !c->settings[SET_PROFILE] ? class_lookup(item->as.map.parent, "__repr__") : NULL;
     if (!f || f->type != SPY_NATIVE) return 0;
@@ -44768,7 +44590,6 @@ enum { CF_ONLY_AST = 0x400, CF_FUTURE_MASK = 0x20000 | 0x40000 | 0x80000 | 0x100
        CF_ALLOWED = CF_FUTURE_MASK | 0x10 | CF_ONLY_AST | 0x1000 | 0x200 | 0x4000 | 0x8000 };
 enum { COMPILE_PATH, COMPILE_MODE, COMPILE_FLAGS, COMPILE_INHERIT, COMPILE_OPTIMIZE, COMPILE_FEATURE, COMPILE_LENGTH, COMPILE_STAGE = 8 };
 static const int compile_slots[] = {1, 2, 3, 4, 5, 7, 4};
-static SPYValue *compile_step(SPYContext *, Machine *, SPYValue *);
 static SPYValue *compile_path(SPYContext *c, SPYValue *path) {
     if (!path || strlen(path->as.string.data) == path->as.string.len) return path;
     spy_release(path);
@@ -45753,8 +45574,6 @@ static SPYValue *type_init(SPYContext *c, size_t argc, SPYValue *const *argv, SP
     spy_release(fresh);
     return c->error_type[0] ? NULL : spy_none(c);
 }
-static int native_absent(SPYContext *, SPYValue *, SPYValue *);
-static SPYValue *memory_method(SPYContext *, size_t, SPYValue *const *, SPYValue *, void *);
 static SPYValue *annotate_called(SPYContext *c, Machine *m, SPYValue *state, SPYValue *result) {
     return k_resume(c, m, state, annotations_made(c, m, spy_retain(state->as.seq.items[0]), result));
 }
@@ -46399,7 +46218,6 @@ static SPYValue *builtin_slot_before(SPYContext *c, SPYValue *cls, const char *n
     }
     return NULL;
 }
-static SPYValue *builtin_descriptor_lookup(SPYContext *, SPYValue *, const char *);
 static SPYValue *module_definition(SPYContext *c, SPYValue *cls, const char *name) {
     SPYValue *definition = instance_lookup(cls, name);
     return definition || c->error_type[0] ? definition : builtin_descriptor_lookup(c, cls, name);
@@ -46627,7 +46445,6 @@ done:
     spy_release(copy[0]); spy_release(copy[1]);
     return result;
 }
-static SPYValue *method_called(SPYContext *, Machine *, SPYValue *, SPYValue *);
 static SPYValue *subclass_called(SPYContext *c, Machine *m, SPYValue *cls, SPYValue *value) {
     SPYValue *args = parts_tuple(c, 1, &value);
     if (!args) { spy_release(cls); return NULL; }
@@ -46829,7 +46646,6 @@ static int register_value_fields(SPYContext *c) {
             class_method_set(c, c->native_types[i], "__repr__", native_repr, (intptr_t)i, METHOD_INSTANCE)) return -1;
     return 0;
 }
-static int class_method_set(SPYContext *, SPYValue *, const char *, NativeMethod, intptr_t, int);
 static int register_core_methods(SPYContext *c) {
     SPYValue *object = c->object, *type = c->types[SPY_CLASS];
     if (register_value_fields(c) ||
