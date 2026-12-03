@@ -2694,6 +2694,7 @@ static int iterator_class_id(SPYValue *v) {
         case SPY_DICT_VALUES: return IT_DICT_VALUE;
         case SPY_DICT_ITEMS: return IT_DICT_ITEM;
         case SPY_SET: case SPY_FROZENSET: return IT_SET;
+        default: return IT_ITERATOR;
         }
     default: return IT_ITERATOR;
     }
@@ -14416,8 +14417,9 @@ static int format_parse(SPYContext *c, SPYValue *named, SPYValue *text, FormatSp
         switch (f->type) {
         case 'd': case 'e': case 'f': case 'g': case 'E': case 'G': case '%': case 'F': case 0: break;
         case 'b': case 'o': case 'x': case 'X':
-            if (f->thousands == GROUP_UNDERSCORE) { f->thousands = GROUP_UNDER_FOUR; break; }
-        default: format_separator_type(c, f->thousands, f->type); goto done;
+            if (f->thousands != GROUP_UNDERSCORE) goto separator;
+            f->thousands = GROUP_UNDER_FOUR; break;
+        default: separator: format_separator_type(c, f->thousands, f->type); goto done;
         }
     }
     if (f->type == 'n' && f->frac_thousands) { format_separator_type(c, f->frac_thousands, f->type); goto done; }
@@ -33856,7 +33858,8 @@ static NO_INLINE SPYValue *import_stage(SPYContext *c, Machine *m, Frame *f, con
                 break;
             }
             if ((function = import_listing(c, f, r, args, &argc))) { stage = r->from ? IM_LISTED_FROM : IM_LISTED_ITEM; break; }
-        case IM_LISTED_FROM: case IM_LISTED_ITEM: case IM_LAZY_IN: case IM_LAZY_FILTER: case IM_LAZY_TRUTH: {
+            goto listed;
+        case IM_LISTED_FROM: case IM_LISTED_ITEM: case IM_LAZY_IN: case IM_LAZY_FILTER: case IM_LAZY_TRUTH: listed: {
             int lazy = c->error_type[0] ? -1 : r->compat || r->lazy ?
                        lazy_import(c, f, r, r->from ? NULL : item, &stage, &value, &key, &index, &function, args, &argc) : 0;
             if (lazy == 2) break;

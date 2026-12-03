@@ -1,6 +1,6 @@
 CC = cc
 AR = ar
-CFLAGS = -O2 -std=c11 -Wall -Wextra -Wpedantic
+CFLAGS = -O2 -std=c11 -Wall -Wextra -Wpedantic -Wimplicit-fallthrough
 LDLIBS = -lm
 CPYTHON = $(firstword $(wildcard tests/upstream/cpython-build/python.exe tests/upstream/cpython-build/python))
 PYTHON = $(if $(CPYTHON),$(CPYTHON),python3)
@@ -451,7 +451,7 @@ bench: bench/lifecycle bin/spy bin/spyc libspy.a examples/fib.so
 # memory. No report is recoverable, and every report lands in one file
 # (tests/sanitize.c), which must hold nothing but the warnings for
 # allocations too large for the runtime, which return NULL.
-SANITIZE_CFLAGS = -O1 -g -std=c11 -Wall -Wextra -Wpedantic -fsanitize=$(SANITIZERS) -fno-sanitize-recover=all -fno-omit-frame-pointer
+SANITIZE_CFLAGS = -O1 -g -std=c11 -Wall -Wextra -Wpedantic -Wimplicit-fallthrough -fsanitize=$(SANITIZERS) -fno-sanitize-recover=all -fno-omit-frame-pointer
 SANITIZE_DIR = $(abspath $(OBJDIR))/sanitize
 sanitize:
 	$(MAKE) clean
