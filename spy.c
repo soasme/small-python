@@ -214,7 +214,7 @@ struct SPYValue {
         struct { char *data; size_t len; union { size_t exports; int64_t hash; }; size_t chars, cursor[2]; } string;
         struct { SPYValue **items; size_t len, cap; int64_t hash; int hashed, plain; SPYValue *within[TUPLE_WITHIN]; } seq;
         struct { Entry *items; size_t len, holes, cap, front; uint32_t *index, index_cap, index_dead; uint32_t changes, removed; int odd_keys, keyed; int64_t hash; SPYValue *parent, *unit, *namespace, *class_cell, *bases, *mro, *base, *meta; Scope *scope; int flags, native; } map;
-        struct { Node **nodes; size_t nodes_len, nodes_cap; Scope *definition; char *filename; Scope *scope; SPYValue *owner, *replaced; Program *flat; Parameter *signature; size_t statements; int empty, expression, setup_annotations, conditional_annotations, future_flags, string_source; Scope *roots; } unit;
+        struct { Node **nodes; size_t nodes_len, nodes_cap; Scope *definition; char *filename; Scope *scope; SPYValue *owner, *replaced; Program *flat; Parameter *signature; size_t statements; int empty, expression, setup_annotations, conditional_annotations, future_flags, string_source; Scope *roots; char **texts, *text_chunk; size_t texts_len, texts_cap, text_used; } unit;
         struct { SPYValue *unit, *env, *attributes, *metadata; Scope *def; Parameter *signature; } function;
         struct { SPYNative call; void *data; int method, static_method, host, slot; SPYValue *(*kwcall)(SPYContext *, size_t, SPYValue *const *, SPYValue *, void *);
                  SPYValue *name, *owner;
@@ -548,17 +548,18 @@ static void *mem_malloc(SPYContext *, size_t);
 static NO_INLINE void mem_free(void *);
 enum { N_FREED = -1, NODE_CHUNK = 16 };
 static void free_fields(Node *n) {
-    mem_free(n->name.text); mem_free(n->original); mem_free(n->unparsed); mem_free(n->spots); mem_free(n->parts); mem_free(n->tested);
+    mem_free(n->spots); mem_free(n->parts); mem_free(n->tested);
     if (n->items) mem_free(n->items->parts), mem_free(n->items->steps), mem_free(n->items->ranges[0]), mem_free(n->items->ranges[1]);
-    for (size_t i = 0; n->items && i < n->items->names_len; i++) mem_free(n->items->names[i]);
     if (n->items) mem_free(n->items->names), mem_free(n->items);
     n->kind = N_FREED;
 }
 static Node *node_at(SPYValue *unit, size_t i) { return &unit->as.unit.nodes[i / NODE_CHUNK][i % NODE_CHUNK]; }
-static void nodes_free(SPYValue *unit) {
+static void parse_storage_free(SPYValue *unit) {
     for (size_t i = 0; i < unit->as.unit.nodes_cap / NODE_CHUNK; i++) mem_free(unit->as.unit.nodes[i]);
-    mem_free(unit->as.unit.nodes);
+    for (size_t i = 0; i < unit->as.unit.texts_len; i++) mem_free(unit->as.unit.texts[i]);
+    mem_free(unit->as.unit.nodes); mem_free(unit->as.unit.texts);
     unit->as.unit.nodes = NULL; unit->as.unit.nodes_len = unit->as.unit.nodes_cap = 0;
+    unit->as.unit.texts = NULL; unit->as.unit.text_chunk = NULL; unit->as.unit.texts_len = unit->as.unit.texts_cap = unit->as.unit.text_used = 0;
 }
 static void error_begin(SPYContext *c, const char *type) {
     spy_release(c->traceback); c->traceback = NULL; c->traceback_frame = 0;
@@ -1321,7 +1322,7 @@ static void free_value(SPYValue *v) {
             if (node_root(v, n->scope)) free_scope_tree(c, n->scope, 1);
             free_fields(n);
         }
-        nodes_free(v);
+        parse_storage_free(v);
         for (Parameter *arg = v->as.unit.signature; arg && arg->name; arg++) { mem_free(arg->name); mem_free(arg->local); }
         mem_free(v->as.unit.signature);
         roots_free(c, v);
@@ -4648,6 +4649,28 @@ static Node *node(Parser *p, int kind) {
     *n = (Node){.kind = kind, .line = peek(p)->line, .start = peek(p)->start, .end = peek(p)->start + peek(p)->len};
     return n;
 }
+enum { TEXT_CHUNK = 4032 };
+static char *unit_adopt(Parser *p, char *text) {
+    SPYValue *u = p->unit;
+    if (!text) return NULL;
+    if (grow(p->ctx, (void **)&u->as.unit.texts, &u->as.unit.texts_cap, u->as.unit.texts_len + 1, sizeof(char *))) { mem_free(text); return NULL; }
+    u->as.unit.texts[u->as.unit.texts_len++] = text;
+    return text;
+}
+static char *unit_text(Parser *p, const char *s, size_t len) {
+    SPYValue *u = p->unit;
+    if (len >= TEXT_CHUNK / 4) return unit_adopt(p, copy_text(p->ctx, s, len));
+    if (!u->as.unit.text_chunk || u->as.unit.text_used + len + 1 > TEXT_CHUNK) {
+        char *chunk = mem_malloc(p->ctx, TEXT_CHUNK);
+        if (!chunk) { spy_error(p->ctx, "MemoryError", "allocation failed"); return NULL; }
+        if (!unit_adopt(p, chunk)) return NULL;
+        u->as.unit.text_chunk = chunk; u->as.unit.text_used = 0;
+    }
+    char *text = u->as.unit.text_chunk + u->as.unit.text_used;
+    if (len) memcpy(text, s, len);
+    text[len] = 0; u->as.unit.text_used += len + 1;
+    return text;
+}
 static void span_block(Parser *p, Node *n, size_t first) {
     size_t last = p->pos;
     while (last > first && (p->tokens[last - 1].kind == T_NL || p->tokens[last - 1].kind == T_INDENT ||
@@ -4724,7 +4747,9 @@ static Node *identifier(Parser *p) {
     if (!n) return NULL;
     Token *t = peek(p);
     n->end = t->start + t->len; n->spanned = 1;
-    n->name.text = normalize_identifier(p->ctx, t->start, t->len);
+    size_t ascii = 0;
+    while (ascii < t->len && (unsigned char)t->start[ascii] < 128) ascii++;
+    n->name.text = ascii == t->len ? unit_text(p, t->start, t->len) : unit_adopt(p, normalize_identifier(p->ctx, t->start, t->len));
     size_t length = n->name.text ? strlen(n->name.text) : 0;
     if (n->name.text && !p->constant_name && (!strcmp(n->name.text, "None") || !strcmp(n->name.text, "True") || !strcmp(n->name.text, "False")))
         p->constant_name = !strcmp(n->name.text, "None") ? "None" : !strcmp(n->name.text, "True") ? "True" : "False";
@@ -4737,7 +4762,7 @@ static Node *identifier(Parser *p) {
             if (puts_buffer(&name, "_") || puts_buffer(&name, cls) || puts_buffer(&name, n->name.text)) {
                 mem_free(name.data); return NULL;
             }
-            n->original = n->name.text; n->name.text = name.data;
+            n->original = n->name.text; n->name.text = unit_adopt(p, name.data);
         }
     }
     p->pos++;
@@ -4756,8 +4781,8 @@ static Node *import_name(Parser *p) {
             mem_free(text.data); return NULL;
         }
     }
-    name->name.text = text.data; name->a = first;
-    return name;
+    name->name.text = unit_adopt(p, text.data); name->a = first;
+    return name->name.text ? name : NULL;
 }
 static Node *expression(Parser *, int);
 static Node *plain_expression(Parser *, int);
@@ -5308,8 +5333,9 @@ static int flush_literal(Parser *p, Node ***tail, Buffer *out) {
     if (out->len > INT_MAX) { syntax(p, "string literal too large"); return -1; }
     Node *n = node(p, N_STRING);
     if (!n) return -1;
-    n->name.text = out->data; n->op = (int)out->len;
+    n->name.text = unit_adopt(p, out->data); n->op = (int)out->len;
     out->data = NULL; out->len = out->cap = 0;
+    if (!n->name.text) return -1;
     **tail = n; *tail = &n->next;
     return leaf(p, n) && !parse_children(p, n) ? 0 : -1;
 }
@@ -5408,7 +5434,7 @@ static int string_parts(Parser *p, const char **cursor, const char *end, int fla
                 if (append_source(p, &source, begin, expr_end) || (!source.data && !(source.data = copy_text(p->ctx, "", 0)))) {
                     mem_free(source.data); return -1;
                 }
-                field->name.text = source.data;
+                if (!(field->name.text = unit_adopt(p, source.data))) return -1;
             }
             s = expr_end;
             int debug = *s == '=';
@@ -5499,7 +5525,7 @@ static Node *string_node(Parser *p) {
     if (!formatted) {
         if (literal.len > INT_MAX) { mem_free(literal.data); return syntax(p, "string literal too large"); }
         n->kind = bytes ? N_BYTES : N_STRING; n->op = (int)literal.len;
-        n->name.text = literal.data ? literal.data : copy_text(p->ctx, "", 0);
+        n->name.text = literal.data ? unit_adopt(p, literal.data) : unit_text(p, "", 0);
         return n->name.text && !parse_children(p, n) ? n : NULL;
     }
     int status = flush_literal(p, &tail, &literal);
@@ -5558,7 +5584,7 @@ static Node *atom_node(Parser *p) {
         n = node(p, at(p, T_INT) ? N_INT : at(p, T_IMAG) ? N_IMAG : N_FLOAT);
         if (!n) return NULL;
         Token *t = peek(p);
-        n->name.text = copy_text(p->ctx, t->start, t->len);
+        n->name.text = unit_text(p, t->start, t->len);
         p->pos++;
         SPYContext *c = p->ctx;
         size_t line = c->line;
@@ -5836,7 +5862,7 @@ static int call_arguments(Parser *p, Node *n) {
             if (arg && named) {
                 p->pos++;
                 if (at(p, ',') || at(p, ')')) { syntax_span(p, start, p->pos, "expected argument value expression"); return -1; }
-                if (arg->original) { mem_free(arg->name.text); arg->name.text = arg->original; arg->original = NULL; }
+                if (arg->original) { arg->name.text = arg->original; arg->original = NULL; }
                 arg->kind = N_KEYWORD;
                 if (keyword_named(n, arg->name.text)) {
                     char message[256];
@@ -5907,7 +5933,7 @@ static Node *expression_inner(Parser *p, int min, int named) {
         p->pos++;
         left = node(p, N_LAMBDA);
         if (!left || !(left->a = node(p, N_NAME))) return NULL;
-        left->a->name.text = copy_text(p->ctx, "<lambda>", 8);
+        left->a->name.text = unit_text(p, "<lambda>", 8);
         if (!left->a->name.text || parameters(p, left, ':')) return NULL;
         left->b = node(p, N_RETURN);
         if (!left->b) return NULL;
@@ -6630,9 +6656,8 @@ static NO_INLINE int unparse(Buffer *b, Node *n, int level) {
 static int unparsed(Parser *p, Node *n) {
     Buffer text = {.ctx = p->ctx};
     if (unparse_node(&text, n, PR_TUPLE) || (!text.data && puts_buffer(&text, ""))) { mem_free(text.data); return -1; }
-    mem_free(n->unparsed);
-    n->unparsed = text.data; n->unparsed_len = text.len; n->precedence = (unsigned char)precedence(n);
-    return 0;
+    n->unparsed = unit_adopt(p, text.data); n->unparsed_len = text.len; n->precedence = (unsigned char)precedence(n);
+    return n->unparsed ? 0 : -1;
 }
 static int unparse_list(Buffer *b, Node *items, int level) {
     for (Node *item = items; item; item = item->next)
@@ -6802,7 +6827,7 @@ static Node *annotation_string(Parser *p, Node *annotation) {
     Node *n = node(p, N_STRING);
     if (!n || unparse(&text, annotation, PR_TEST) || text.len > INT_MAX) { mem_free(text.data); return NULL; }
     n->line = annotation->line; n->annotate = annotation;
-    n->name.text = text.data ? text.data : copy_text(p->ctx, "", 0);
+    n->name.text = text.data ? unit_adopt(p, text.data) : unit_text(p, "", 0);
     n->op = (int)text.len;
     if (!n->name.text) return NULL;
     Program *emitting;
@@ -6841,7 +6866,7 @@ static void annotation_steps(SPYContext *, Program *, int, size_t, Node *, size_
 static Node *annotation_entry(Parser *p, const char *name, Node *annotation, int index, int flags) {
     Node *entry = node(p, N_KEYWORD);
     if (!entry) return NULL;
-    entry->name.text = copy_text(p->ctx, name, strlen(name));
+    entry->name.text = unit_text(p, name, strlen(name));
     if (p->future_annotations && !(annotation = annotation_string(p, annotation))) return NULL;
     entry->a = annotation; entry->op = index; entry->flags = flags;
     return entry->name.text ? entry : NULL;
@@ -7096,7 +7121,7 @@ static Node *closed_pattern_body(Parser *p) {
                     Node *key = entry ? identifier(p) : NULL;
                     if (!key) return NULL;
                     const char *attr = key->original ? key->original : key->name.text;
-                    if (!(entry->name.text = copy_text(p->ctx, attr, strlen(attr)))) return NULL;
+                    if (!(entry->name.text = unit_text(p, attr, strlen(attr)))) return NULL;
                     p->pos++;
                     if (!(entry->b = pattern(p))) return NULL;
                     *keywords = entry; keywords = &entry->next;
@@ -7345,7 +7370,7 @@ failed:
 
 static Node *lazy_function(Parser *p, const char *name, Node *value) {
     Node *entry = node(p, N_KEYWORD);
-    if (!entry || !(entry->name.text = copy_text(p->ctx, name, strlen(name)))) return NULL;
+    if (!entry || !(entry->name.text = unit_text(p, name, strlen(name)))) return NULL;
     entry->a = value; entry->line = value->line;
     return annotation_holder(p, entry, value->line, NULL, name, ".format", F_ANNOTATE | F_TYPEPARAMS, 1);
 }
@@ -9063,7 +9088,7 @@ static void compiled_free(Parser *p) {
     SPYValue *unit = p->unit;
     for (size_t i = 0; i < unit->as.unit.nodes_len; i++) if (!node_root(unit, node_at(unit, i)->scope)) node_at(unit, i)->scope = NULL;
     free_since(p, 0);
-    nodes_free(unit);
+    parse_storage_free(unit);
     roots_free(p->ctx, unit);
 }
 static void free_parsed(Parser *p, Node *n) {
