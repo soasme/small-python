@@ -525,17 +525,18 @@ benchmark at least as fast as before. The plan and its measurements are in
 Expected gain: two to three times on interpreter-bound programs.
 
 The end of this road is code that owns no syntax tree, compiled from source
-in one pass. Today every instruction points at the node it came from, and a
-source unit keeps its whole tree for as long as any of its functions lives:
-312 bytes a node, lookup caches included. Once the intrinsics have loaded,
-their trees hold 2.9 MB of the context's 4.7 MB (9,448 nodes, 64-bit macOS,
+in one pass. Every instruction used to point at the node it came from, and a
+source unit kept its whole tree for as long as any of its functions lived:
+312 bytes a node, lookup caches included. Once the intrinsics had loaded,
+their trees held 2.9 MB of the context's 4.7 MB (9,448 nodes, 64-bit macOS,
 `-O1`). Code that points into a tree cannot be saved in a snapshot or copied
 in from a prebuilt image either. In order, each step useful alone:
 
 1. Done: no body is evaluated by walking its tree.
 2. A code object holds everything it runs on: instructions, constants,
    names, slots, a line and column table, and no node pointers. The tree is
-   freed once its unit is compiled.
+   freed once its unit is compiled. Done so far: instructions hold no node
+   pointers, and no node outlives the line it was parsed in.
 3. The parser emits instructions as it reads, as QuickJS does, instead of
    building a tree. Python decides a name's scope from assignments that may
    follow its use, and from `global` and `nonlocal`, so each function's names
@@ -544,9 +545,13 @@ in from a prebuilt image either. In order, each step useful alone:
    Assignment targets are read as expressions and rewritten; deferred
    annotations compile as their own function. The spec suite, its
    `SyntaxError` messages included, decides each step.
-   Still to do: replace `Node` with a small per-expression descriptor, as
-   Lua's `expdesc` does. 439 functions still take `Node *`, so this is a
-   design-sized rewrite.
+   Done: a node describes one rule's result, as Lua's `expdesc` does. Nodes
+   come from a stack the unit pops at the end of each line, and own none of
+   their names or texts, which the unit keeps until compiling ends; at most
+   115 were alive at once over the largest Lib modules measured. A node
+   links to its children only while its own rule runs. Replacing those
+   links with C locals would save about 1% of compile time and is not
+   planned. Compiling takes 12-17% less time than at 0.10.2.
 4. Snapshots and prebuilt images ([Resumable execution](#resumable-execution))
    save code as it is, with no tree to rebuild.
 

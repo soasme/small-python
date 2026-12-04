@@ -1683,24 +1683,28 @@ make test-dotnet
 ### 4.1 Source representation
 
 The lexer handles indentation and produces tokens. A recursive-descent statement
-parser and precedence-based expression parser build syntax nodes in a source
-unit. Parsing validates the whole unit before execution. Functions retain the
-source unit containing their bodies so they can outlive their defining call to
-`spy_eval`.
+parser and a precedence-based expression parser read them and emit
+instructions as they go, in one pass. Each grammar rule describes what it
+parsed in a node: its kind, its source span, the instructions it emitted, and
+the facts its parent needs, such as an assignment target's parts. A node links
+to its children only while its own rule runs. Nodes come from a stack that the
+source unit pops at the end of each line, so only the nodes of the current
+line and of the statements enclosing it are alive; names and literal texts
+stay with the unit until compiling ends. Scope analysis records each line's bindings and uses into its scopes as
+the line completes. Parsing validates the whole unit before execution.
 
-Ordinary execution walks those nodes. Generator functions compile to an
-internal instruction array, so their execution can suspend:
+Compiled code holds its instructions, constants and names, and no nodes.
+Functions retain the source unit holding their code so they can outlive their
+defining call to `spy_eval`. All code runs on the instruction machine, so
+execution can suspend:
 
-- Expressions without yields reuse the evaluator. Expressions containing
-  yields keep intermediate operands on an owned heap stack.
+- Operands live on an owned heap stack.
 - A separate cleanup stack records loops, exception handlers, `finally`
   blocks, and context managers.
-- Every instruction borrows its AST node from the retained source unit.
 
-A function body that holds a call and cannot suspend compiles to the same
-instructions. A call to such a function from such a body pushes a frame on
-the context's call stack, and the same instruction loop continues, so these
-calls do not nest on the C stack.
+A call from one Python function to another pushes a frame on the context's
+call stack, and the same instruction loop continues, so these calls do not
+nest on the C stack.
 
 C code that a step calls reaches Python the same way, as Lua's `lua_callk`
 lets a C function call Lua. It hands the call to the machine together with
@@ -1832,7 +1836,7 @@ Suspended code:
 
 ### 4.5 Calls and scopes
 
-A function holds its definition node, source unit, lexical environment, and
+A function holds its definition's scope, source unit, lexical environment, and
 evaluated defaults. Calling it creates an environment with that parent, binds
 positional and keyword arguments, and declares local names found in its body.
 Reading a declared but unassigned

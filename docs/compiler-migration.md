@@ -506,18 +506,19 @@ tree. A probe of the compiler over every specification test and the
 steps had to be undone, but one that did not parse; the undo for the others
 is gone.
 
-The second stage is under way. Nodes remain as a short-lived
-intermediate: a completed node's parts are freed when the next node
-completes, a display's, call's or comparison's items are folded into a
-summary as they are appended, and a class or module body's annotations
-are compiled into its `__annotate__` as each annotated statement is
-parsed. After each line of statements, compiling a quarter of `Lib`
-keeps 8 nodes alive on average and 62 at most: the open compound
-statements and the first statement of each open body, which the
-nesting bounds. What remains is to replace those nodes with per-construct
-descriptors held on the parser's stack, as an expression descriptor
-holds a completed expression in a one-pass compiler, and to delete the
-`Node` type.
+In the second stage nodes became the descriptors of one rule's result.
+They come from 16-node chunks that the source unit pops at the end of
+each line; a node freed earlier keeps its slot until then. Names and
+literal texts belong to the unit until compiling ends, so a node owns
+none. Compiling typing, inspect, argparse, enum, dataclasses and the
+REPL's readline uses at most 115 slots at once, for 53 live nodes: the
+current line's and those of the open compound statements. A node links
+to its children only while its own rule runs, and no link is read after
+its parent completes. Replacing those links with C locals would save
+about 1% of compile time, since building nodes costs 2.4% of it, and
+nodes on the C stack would need every error path to free its own, so
+`Node` stays. The `bench/compiler.c` workloads compile in 12-17% less
+time than at 0.10.2.
 
 Scope analysis moves into the parse through an analysis log, the
 counterpart of emission. Each use, binding, declaration and check that

@@ -1,3 +1,7 @@
+Unreleased (0.10.3):
+
+- compiling takes 12-17% less time
+
 2026-12-04 0.10.2:
 
 - spy.h carries no comments; docs/api.md is the C API reference
