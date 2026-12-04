@@ -9,7 +9,7 @@ extern "C" {
 #endif
 
 
-#define SPY_VERSION "0.10.2"
+#define SPY_VERSION "0.11.0"
 const char *spy_version(void);
 
 typedef struct SPYContext SPYContext;

@@ -74,7 +74,7 @@ def fake_worker(body):
         def send(payload):
             os.write(1, struct.pack("<I", len(payload)) + payload)
         receive()
-        version = b"0.10.2"
+        version = b"0.11.0"
         send(b"\\x40s" + struct.pack("<I", len(version)) + version)
         receive()
     """) + textwrap.dedent(body)
