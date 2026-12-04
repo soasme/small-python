@@ -1,7 +1,7 @@
 // What the JavaScript package's transports cost a user (docs/benchmark.md):
 // creating a runtime, a host-call round trip, an eval round trip, and fib(25)
 // in the engine. The three transports alternate over eight rounds, and the
-// median of each measure is reported. Run: node bench/javascript.mjs
+// median of each measure is reported. Run: node bench/javascript.mjs [--json]
 import { Runtime } from "../javascript/index.js";
 
 const transports = { inbox: { jspi: false, worker: true }, jspi: { jspi: true, worker: true }, thread: { jspi: true, worker: false } };
@@ -37,7 +37,12 @@ Runtime._jspi = jspi;
 
 const median = (xs) => [...xs].sort((a, b) => a - b)[xs.length >> 1];
 const measures = Object.keys(runs.inbox[0]);
-console.log(`| Measure | ${names.join(" | ")} |`);
-console.log(`| --- |${names.map(() => " ---: |").join("")}`);
-for (const m of measures)
-  console.log(`| ${m} | ${names.map((n) => median(runs[n].map((r) => r[m])).toFixed(m.includes("µs") ? 1 : 2)).join(" | ")} |`);
+const medians = Object.fromEntries(names.map((n) => [n, Object.fromEntries(measures.map((m) => [m, median(runs[n].map((r) => r[m]))]))]));
+if (process.argv.includes("--json")) {
+  console.log(JSON.stringify({ version: `Node.js ${process.version}`, medians }));
+} else {
+  console.log(`| Measure | ${names.join(" | ")} |`);
+  console.log(`| --- |${names.map(() => " ---: |").join("")}`);
+  for (const m of measures)
+    console.log(`| ${m} | ${names.map((n) => medians[n][m].toFixed(m.includes("µs") ? 1 : 2)).join(" | ")} |`);
+}

@@ -47,10 +47,18 @@ var runs = measures.Keys.ToDictionary(k => k, _ => new List<Dictionary<string, d
 for (int warm = 0; warm < 3; warm++) foreach (var (name, measure) in measures) measure(); // warm up the JIT
 for (int round = 0; round < 8; round++)
     foreach (var (name, measure) in measures) runs[name].Add(measure());
-Console.WriteLine($".NET {Environment.Version}, engine {SmallPython.Interpreter.Version}");
-foreach (var (name, results) in runs)
-    foreach (string key in results[0].Keys)
-    {
-        var xs = results.Select(r => r[key]).Order().ToList();
-        Console.WriteLine($"{name,-20} {key,-16} {(xs[3] + xs[4]) / 2:F2}");
-    }
+var medians = runs.ToDictionary(r => r.Key, r => r.Value[0].Keys.ToDictionary(k => k, k =>
+{
+    var xs = r.Value.Select(x => x[k]).Order().ToList();
+    return (xs[3] + xs[4]) / 2;
+}));
+var version = $".NET {Environment.Version}, engine {SmallPython.Interpreter.Version}";
+if (args.Contains("--json"))
+{
+    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new Dictionary<string, object> { ["version"] = version, ["medians"] = medians }));
+    return;
+}
+Console.WriteLine(version);
+foreach (var (name, values) in medians)
+    foreach (var (key, value) in values)
+        Console.WriteLine($"{name,-20} {key,-16} {value:F2}");

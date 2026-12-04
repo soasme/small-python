@@ -451,8 +451,12 @@ make bench BASELINE=../spy-previous
 `make bench` measures the engine and rewrites the
 [benchmark report](benchmark.md): whole-program wall time and memory
 against CPython and any other engine found, the embedding lifecycle,
-compiling and executing, spyc and native modules. `BASELINE` names another
-checkout built with `make bin/spy`; it then runs alternated with this tree.
+compiling and executing, spyc, native modules, and the JavaScript and
+NuGet packages. `BASELINE` names another checkout built with
+`make bin/spy`; it then runs alternated with this tree. The JavaScript
+package needs Node.js with WebAssembly JSPI and wasi-sdk at `WASI_SDK`,
+the NuGet packages the .NET SDK; without them the report says what was
+not measured.
 
 ## 3 Specifications
 

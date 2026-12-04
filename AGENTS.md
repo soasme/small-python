@@ -344,7 +344,8 @@ by the task and do not require repeated confirmation.
   and each platform's sha256), so the next spyc is built by this one.
 * Before tagging and pushing a release, run `make bench BASELINE=DIR` at
   the release commit, with DIR a checkout of the previous release built
-  with `make bin/spy`; it rewrites `docs/benchmark.md`, which is never
+  with `make bin/spy`, and with `WASI_SDK` and the .NET SDK so every
+  package is measured; it rewrites `docs/benchmark.md`, which is never
   edited by hand. Commit the report. Stop at any bench issue (a regression
   against the baseline, a wrong or failing program, an engine that cannot
   be measured) and report it instead of tagging.

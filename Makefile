@@ -436,8 +436,9 @@ $(OBJDIR)/fuzz/fuzz_common.o $(OBJDIR)/fuzz/fuzz_eval.o $(OBJDIR)/fuzz/fuzz_comp
 	mkdir -p $(dir $@)
 	$(FUZZ_CC) $(FUZZ_CFLAGS) -c $< -o $@
 
-# Measures the engine and rewrites docs/benchmark.md. BASELINE=DIR also runs a
-# checkout built with make bin/spy, alternated with this tree.
+# Measures the engine and its packages and rewrites docs/benchmark.md.
+# BASELINE=DIR also runs a checkout built with make bin/spy, alternated with
+# this tree; the JavaScript package needs WASI_SDK, the NuGet packages dotnet.
 bench: bin/spy bin/spyc libspy.a examples/fib.so
 	python3 bench/report.py $(BASELINE)
 

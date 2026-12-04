@@ -11,6 +11,7 @@ MicroPython are optional.
 """
 
 import datetime
+import json
 import os
 import platform
 import re
@@ -118,6 +119,41 @@ def shown(command, baseline):
     return os.path.relpath(command, ROOT) if os.path.isabs(command) else command
 
 
+def package_runs(command):
+    results = [json.loads(output(*command).splitlines()[-1]) for _ in range(ROUNDS)]
+    first = results[0]["medians"]
+    return results[0]["version"], {name: {measure: statistics.median(r["medians"][name][measure] for r in results)
+                                          for measure in first[name]} for name in first}
+
+
+def javascript():
+    if not shutil.which("node"):
+        return "Node.js is not installed"
+    if not os.path.isdir(make_variable("WASI_SDK")):
+        return "no wasi-sdk at `WASI_SDK` to build `javascript/spy-worker.wasm`"
+    subprocess.run(["make", "-s", "javascript/spy-worker.wasm"], cwd=ROOT, check=True)
+    return package_runs(["node", "bench/javascript.mjs", "--json"])
+
+
+def dotnet():
+    if not shutil.which("dotnet"):
+        return "the .NET SDK is not installed"
+    subprocess.run(["make", "-s", "dotnet-native"], cwd=ROOT, check=True)
+    return package_runs(["dotnet", "run", "-c", "Release", "--project", "bench/dotnet", "--", "--json"])
+
+
+def package_section(result, columns):
+    if isinstance(result, str):
+        print(f"report: not measured: {result}", file=sys.stderr)
+        return [f"Not measured: {result}."]
+    version, medians = result
+    measures = next(iter(medians.values()))
+    return [f"{version}; median of {ROUNDS} runs, each the median of 8 alternated rounds.", "",
+            table(["Measure"] + [columns.get(name, name) for name in medians],
+                  [[measure] + [f"{medians[name][measure]:.{1 if 'µs' in measure else 2}f}" for name in medians]
+                   for measure in measures])]
+
+
 def describe(program):
     with open(os.path.join(compare.PROGRAMS, program + ".py")) as f:
         return f.readline().lstrip("# ").strip()
@@ -153,6 +189,8 @@ def main():
         compiled = compiler.compare([(name, build(tree, "compiler", directory)) for name, tree in trees], 7, 200)
     spyc_rows = spyc.measure()
     native_rows = native.measure()
+    javascript_result = javascript()
+    dotnet_result = dotnet()
     out = [
         "# Benchmarks",
         "",
@@ -227,6 +265,20 @@ def main():
         "alternated rounds of 30 runs.",
         "",
         table(["Measure", "Result"], native_rows),
+        "",
+        "## The JavaScript package",
+        "",
+        "`bench/javascript.mjs` on each transport: creating a runtime, a call from Python to a host "
+        "function and back (5,000 calls), an `eval(\"1\")` round trip (2,000) and `fib(25)` in the engine.",
+        "",
+        *package_section(javascript_result, {"inbox": "Worker, shared inbox", "jspi": "Worker, JSPI",
+                                             "thread": "Same thread, JSPI"}),
+        "",
+        "## The NuGet packages",
+        "",
+        "`bench/dotnet` on each package, after three warm-up rounds: the same four measures.",
+        "",
+        *package_section(dotnet_result, {}),
         "",
     ]
     with open(REPORT, "w") as f:
