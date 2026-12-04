@@ -444,24 +444,15 @@ method, limitations, and reproduction commands.
 ### 2.6 Benchmarks
 
 ```sh
-make clean
 make bench
+make bench BASELINE=../spy-previous
 ```
 
-The lifecycle benchmark creates a context, parses and executes a hello-world
-program with discarded output, and destroys the context. It reports average CPU
-time across 20,000 iterations. It excludes process launch and terminal I/O.
-
-On Apple M2, macOS arm64, Apple Clang 17, `-O2`, the recorded run at `af37fe2`
-(the 0.6.0 release) measured 191 microseconds of CPU time per lifecycle
-(three runs: 191.26, 193.55, 189.18 µs; 0.5.0 measured the same on that day). The Mach-O `__TEXT` segment was
-1,392,640 bytes; the executable file was 1,509,472 bytes. These measurements
-apply to this build. They do not establish x86 performance, a worst-case
-latency bound, or the few-kilobyte size goal.
-
-The [benchmark report](benchmark.md) compares whole-program wall time and
-memory with CPython, PyPy, RustPython, PocketPy, Monty, and MicroPython on
-core-language programs.
+`make bench` measures the engine and rewrites the
+[benchmark report](benchmark.md): whole-program wall time and memory
+against CPython and any other engine found, the embedding lifecycle,
+compiling and executing, spyc and native modules. `BASELINE` names another
+checkout built with `make bin/spy`; it then runs alternated with this tree.
 
 ## 3 Specifications
 

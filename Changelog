@@ -1,6 +1,7 @@
-Unreleased (0.10.3):
+2026-12-04 0.11.0:
 
 - compiling takes 12-17% less time
+- `make bench` measures every benchmark and rewrites docs/benchmark.md
 
 2026-12-04 0.10.2:
 

@@ -40,9 +40,7 @@ def median_ms(command, cwd, runs, expected):
     return statistics.median(times) * 1000
 
 
-def main():
-    baseline = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else None
-    rounds = int(sys.argv[2]) if len(sys.argv) > 2 else 10
+def measure(baseline=None, rounds=10):
     spy = os.path.join(ROOT, "bin", "spy")
     with tempfile.TemporaryDirectory() as temp:
         native, source, many = (os.path.join(temp, name) for name in ("native", "source", "many"))
@@ -67,10 +65,10 @@ def main():
                 f.write(program)
         with open(os.path.join(many, "main.py"), "w") as f:
             f.write("".join(f"import m{i}\n" for i in range(MODULES)) + f"print(m{MODULES - 1}.x)\n")
-        runs = [("import fib.so", [spy, "main.py"], native), ("import fib.py", [spy, "main.py"], source),
-                (f"import {MODULES} .py", [spy, "main.py"], many)]
+        runs = [("Import `fib.so` and call it", [spy, "main.py"], native), ("Import `fib.py` and call it", [spy, "main.py"], source),
+                (f"Import {MODULES} `.py` modules", [spy, "main.py"], many)]
         if baseline:
-            runs.append((f"import {MODULES} .py, baseline", [baseline, "main.py"], many))
+            runs.append((f"Import {MODULES} `.py` modules, baseline", [baseline, "main.py"], many))
         expected = {name: subprocess.run(command, cwd=cwd, capture_output=True, check=True).stdout
                     for name, command, cwd in runs}
         if baseline and expected[runs[2][0]] != expected[runs[3][0]]:
@@ -79,13 +77,21 @@ def main():
         for _ in range(rounds):
             for name, command, cwd in runs:
                 times[name].append(median_ms(command, cwd, 30, expected[name]))
-        print(f"build fib.so (cc -O2)        {statistics.median(builds) * 1000:.1f} ms")
-        print(f"size fib.so                  {os.path.getsize(library)} bytes")
+        rows = [("Build `fib.so` (`cc -O2`)", f"{statistics.median(builds) * 1000:.1f} ms"),
+                ("Size of `fib.so`", f"{os.path.getsize(library):,} bytes")]
         for name, values in times.items():
-            print(f"{name:<29}{statistics.median(values):.2f} ms  (rounds {min(values):.2f}-{max(values):.2f})")
+            rows.append((name, f"{statistics.median(values):.2f} ms (rounds {min(values):.2f}–{max(values):.2f})"))
         if baseline:
             probe = statistics.median(times[runs[2][0]]) - statistics.median(times[runs[3][0]])
-            print(f"probe per source import      {probe * 1000 / MODULES:.2f} us")
+            rows.append(("Probe per source import", f"{probe * 1000 / MODULES:.2f} µs"))
+        return rows
+
+
+def main():
+    baseline = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else None
+    rounds = int(sys.argv[2]) if len(sys.argv) > 2 else 10
+    for name, value in measure(baseline, rounds):
+        print(f"{name:<34}{value}")
 
 
 if __name__ == "__main__":

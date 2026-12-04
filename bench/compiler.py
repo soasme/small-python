@@ -64,6 +64,29 @@ assert run() == 1584
 """
 
 
+def compare(engines, rounds, iterations):
+    results = {}
+    with tempfile.TemporaryDirectory(prefix="spy-compiler-") as directory:
+        for workload, source in workloads():
+            path = Path(directory) / (workload + ".py")
+            path.write_text(source)
+            for phase in ("compile", "execute"):
+                samples = {name: [] for name, _ in engines}
+                for round_index in range(rounds):
+                    order = engines if round_index % 2 == 0 else engines[::-1]
+                    for name, executable in order:
+                        result = subprocess.run([executable, phase, str(path), str(iterations)],
+                                                capture_output=True, text=True, timeout=120)
+                        if result.returncode:
+                            raise SystemExit(f"{name}/{workload}/{phase} failed: {result.stderr}")
+                        elapsed = float(result.stdout)
+                        if not math.isfinite(elapsed) or elapsed <= 0:
+                            raise SystemExit(f"{name}/{workload}/{phase}: invalid timing {result.stdout!r}")
+                        samples[name].append(elapsed)
+                results[workload + "/" + phase] = samples
+    return results
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("engines", nargs="+", help="NAME=benchmark-executable")
@@ -79,29 +102,14 @@ def main():
         if not sep or not name or not path or any(name == n for n, _ in engines):
             parser.error("engines must have distinct names and NAME=executable form")
         engines.append((name, str(Path(path).resolve())))
-    report = {"rounds": args.rounds, "iterations": args.iterations, "unit": "CPU seconds/operation", "samples": {}}
+    report = {"rounds": args.rounds, "iterations": args.iterations, "unit": "CPU seconds/operation",
+              "samples": compare(engines, args.rounds, args.iterations)}
     print("| Workload | Phase | " + " | ".join(n for n, _ in engines) + " |", flush=True)
     print("|---|---|" + "---:|" * len(engines), flush=True)
-    with tempfile.TemporaryDirectory(prefix="spy-compiler-") as directory:
-        for workload, source in workloads():
-            path = Path(directory) / (workload + ".py")
-            path.write_text(source)
-            for phase in ("compile", "execute"):
-                samples = {name: [] for name, _ in engines}
-                for round_index in range(args.rounds):
-                    order = engines if round_index % 2 == 0 else engines[::-1]
-                    for name, executable in order:
-                        result = subprocess.run([executable, phase, str(path), str(args.iterations)],
-                                                capture_output=True, text=True, timeout=120)
-                        if result.returncode:
-                            raise SystemExit(f"{name}/{workload}/{phase} failed: {result.stderr}")
-                        elapsed = float(result.stdout)
-                        if not math.isfinite(elapsed) or elapsed <= 0:
-                            raise SystemExit(f"{name}/{workload}/{phase}: invalid timing {result.stdout!r}")
-                        samples[name].append(elapsed)
-                report["samples"][workload + "/" + phase] = samples
-                cells = [f"{statistics.median(samples[name]) * 1e6:.2f}" for name, _ in engines]
-                print(f"| {workload} | {phase} | " + " | ".join(cells) + " |", flush=True)
+    for key, samples in report["samples"].items():
+        workload, phase = key.split("/")
+        cells = [f"{statistics.median(samples[name]) * 1e6:.2f}" for name, _ in engines]
+        print(f"| {workload} | {phase} | " + " | ".join(cells) + " |", flush=True)
     if args.report:
         args.report.write_text(json.dumps(report, indent=2) + "\n")
 

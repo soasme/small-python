@@ -186,7 +186,7 @@ make test             # C API tests and the specification suite
 make test-spec        # specification tests only
 make sanitize         # AddressSanitizer, leak, and undefined-behavior checks
 make fuzz             # libFuzzer targets for FUZZ_SECONDS each
-make bench            # startup benchmark
+make bench            # measure and rewrite docs/benchmark.md
 make test-binding     # the Python package
 make test-javascript  # the JavaScript package (wasi-sdk rebuilds its worker)
 make test-rust        # the Rust crates and the todo example

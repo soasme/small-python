@@ -43,7 +43,29 @@ def measure(command, path, runs, expected):
             return "wrong"
         times.append(elapsed)
         peak = max(peak, rss)
-    median = statistics.median(times)
+    return statistics.median(times), peak
+
+
+def programs():
+    return sorted(f[:-3] for f in os.listdir(PROGRAMS) if f.endswith(".py"))
+
+
+def compare(engines):
+    results = {}
+    for program in programs():
+        path = os.path.join(PROGRAMS, program + ".py")
+        code, expected, _, _ = run(shlex.split(engines[0][1]), path)
+        if code != 0:
+            sys.exit(f"{program}: the reference engine failed")
+        runs = RUNS.get(program, DEFAULT_RUNS)
+        results[program] = [measure(shlex.split(command), path, runs, expected) for _, command in engines]
+    return results
+
+
+def cell(result):
+    if isinstance(result, str):
+        return result
+    median, peak = result
     shown = f"{median * 1000:.1f} ms" if median < 1 else f"{median:.2f} s"
     return f"{shown}, {peak / 2**20:.1f} MiB"
 
@@ -52,19 +74,10 @@ def main(argv):
     engines = [arg.split("=", 1) for arg in argv]
     if not engines or any(len(e) != 2 for e in engines):
         sys.exit(__doc__)
-    names = sorted(f[:-3] for f in os.listdir(PROGRAMS) if f.endswith(".py"))
     print("| Program | " + " | ".join(name for name, _ in engines) + " |")
     print("|---" * (len(engines) + 1) + "|")
-    for program in names:
-        path = os.path.join(PROGRAMS, program + ".py")
-        runs = RUNS.get(program, DEFAULT_RUNS)
-        reference = shlex.split(engines[0][1])
-        code, expected, _, _ = run(reference, path)
-        if code != 0:
-            sys.exit(f"{program}: the reference engine failed")
-        cells = [measure(shlex.split(command), path, runs, expected)
-                 for _, command in engines]
-        print(f"| {program} | " + " | ".join(cells) + " |", flush=True)
+    for program, results in compare(engines).items():
+        print(f"| {program} | " + " | ".join(cell(r) for r in results) + " |")
 
 
 if __name__ == "__main__":

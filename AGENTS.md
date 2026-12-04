@@ -342,8 +342,9 @@ by the task and do not require repeated confirmation.
   item, not a Changelog version.
 * After a release is published, move `tools/bootstrap.sh` to it (`VERSION`
   and each platform's sha256), so the next spyc is built by this one.
-* Before tagging and pushing a release, re-measure `docs/benchmark.md` at the
-  release commit (`bench/compare.py`, `make bench`) and commit the report.
-  Stop at any bench issue (a regression against the last report, a wrong or
-  failing program, an engine that cannot be measured) and report it instead
-  of tagging.
+* Before tagging and pushing a release, run `make bench BASELINE=DIR` at
+  the release commit, with DIR a checkout of the previous release built
+  with `make bin/spy`; it rewrites `docs/benchmark.md`, which is never
+  edited by hand. Commit the report. Stop at any bench issue (a regression
+  against the baseline, a wrong or failing program, an engine that cannot
+  be measured) and report it instead of tagging.

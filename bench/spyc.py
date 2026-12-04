@@ -33,8 +33,7 @@ def median_ms(command, runs, expected=None, cwd=None):
     return statistics.median(times) * 1000
 
 
-def main():
-    rounds = int(sys.argv[1]) if len(sys.argv) > 1 else 10
+def measure(rounds=10):
     spy, spyc = os.path.join(ROOT, "bin", "spy"), os.path.join(ROOT, "bin", "spyc")
     expected = subprocess.run([spy, PROGRAM], capture_output=True, check=True).stdout
     with tempfile.TemporaryDirectory() as temp:
@@ -51,14 +50,21 @@ def main():
         for _ in range(rounds):
             a.append(median_ms([spy, PROGRAM], 30, expected))
             b.append(median_ms([program], 30, expected))
-        print(f"spyc build, executable    {build:.1f} ms")
-        print(f"spyc build, C (-e)        {build_c:.1f} ms")
-        print(f"spyc version              {version:.1f} ms")
-        print(f"spyc run, cold            {statistics.median(cold):.1f} ms")
-        print(f"spyc run, warm            {warm:.1f} ms")
-        print(f"start-up, spy startup.py  {statistics.median(a):.2f} ms  (rounds {min(a):.2f}-{max(a):.2f})")
-        print(f"start-up, spyc-built      {statistics.median(b):.2f} ms  (rounds {min(b):.2f}-{max(b):.2f})")
-        print(f"size, spyc-built          {os.path.getsize(program)} bytes; spy {os.path.getsize(spy)} bytes")
+        return [
+            ("Build, executable", f"{build:.1f} ms"),
+            ("Build, C only (`-e`)", f"{build_c:.1f} ms"),
+            ("`spyc version`", f"{version:.1f} ms"),
+            ("`spyc run`, first (builds into its cache)", f"{statistics.median(cold):.1f} ms"),
+            ("`spyc run`, cached", f"{warm:.1f} ms"),
+            ("Start-up, `spy startup.py`", f"{statistics.median(a):.2f} ms (rounds {min(a):.2f}–{max(a):.2f})"),
+            ("Start-up, the spyc-built program", f"{statistics.median(b):.2f} ms (rounds {min(b):.2f}–{max(b):.2f})"),
+            ("Size of the spyc-built program", f"{os.path.getsize(program):,} bytes"),
+        ]
+
+
+def main():
+    for name, value in measure(int(sys.argv[1]) if len(sys.argv) > 1 else 10):
+        print(f"{name:<44}{value}")
 
 
 if __name__ == "__main__":

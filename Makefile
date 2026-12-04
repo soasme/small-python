@@ -151,9 +151,6 @@ tests/threads: $(OBJDIR)/tests/threads.o $(OBJDIR)/spy-std.o $(OBJDIR)/spy.o
 tests/oom: $(OBJDIR)/tests/oom.o
 	$(CC) $(LDFLAGS) $^ $(LDLIBS) -o $@
 
-bench/lifecycle: $(OBJDIR)/bench/lifecycle.o $(OBJDIR)/spy.o
-	$(CC) $(LDFLAGS) $^ $(LDLIBS) -o $@
-
 bench/compiler: $(OBJDIR)/bench/compiler.o $(OBJDIR)/spy.o
 	$(CC) $(LDFLAGS) $^ $(LDLIBS) -o $@
 
@@ -439,11 +436,10 @@ $(OBJDIR)/fuzz/fuzz_common.o $(OBJDIR)/fuzz/fuzz_eval.o $(OBJDIR)/fuzz/fuzz_comp
 	mkdir -p $(dir $@)
 	$(FUZZ_CC) $(FUZZ_CFLAGS) -c $< -o $@
 
-bench: bench/lifecycle bin/spy bin/spyc libspy.a examples/fib.so
-	./bench/lifecycle
-	size bin/spy
-	python3 bench/spyc.py
-	python3 bench/native.py
+# Measures the engine and rewrites docs/benchmark.md. BASELINE=DIR also runs a
+# checkout built with make bin/spy, alternated with this tree.
+bench: bin/spy bin/spyc libspy.a examples/fib.so
+	python3 bench/report.py $(BASELINE)
 
 # Every test, the packages' worker and generated programs included, under
 # SANITIZERS: AddressSanitizer with leak checking and UndefinedBehaviorSanitizer
@@ -499,5 +495,5 @@ coverage:
 	python3 tools/coverage.py $(COVERAGE_DIR)/all.lcov spy.c spyc/_spyc.c spy-std.c cli.c spy-worker.c
 
 clean:
-	rm -f bin/spy bin/spyc spy-worker run-cython *.o *.a tests/*.o tests/api tests/oom tests/threads tests/metering tests/run-spec bench/*.o bench/lifecycle bench/compiler examples/fib.so $(FUZZERS)
+	rm -f bin/spy bin/spyc spy-worker run-cython *.o *.a tests/*.o tests/api tests/oom tests/threads tests/metering tests/run-spec bench/*.o bench/compiler examples/fib.so $(FUZZERS)
 	rm -rf $(OBJDIR) examples/fib.so.dSYM java/licenses java/*/native java/*/target dotnet/licenses dotnet/*/runtimes dotnet/*/bin dotnet/*/obj dotnet/tests/*/bin dotnet/tests/*/obj dotnet/packages bench/dotnet/bin bench/dotnet/obj
