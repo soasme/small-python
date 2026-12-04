@@ -190,8 +190,6 @@ struct Node {
     char *unparsed;
     size_t unparsed_len;
     Node *a, *b, *c, *args, *next, *decorators;
-    Node *allocated, *newer;
-    size_t serial;
     Node *annotate;
     Node *params;
     Scope *scope;
@@ -216,7 +214,7 @@ struct SPYValue {
         struct { char *data; size_t len; union { size_t exports; int64_t hash; }; size_t chars, cursor[2]; } string;
         struct { SPYValue **items; size_t len, cap; int64_t hash; int hashed, plain; SPYValue *within[TUPLE_WITHIN]; } seq;
         struct { Entry *items; size_t len, holes, cap, front; uint32_t *index, index_cap, index_dead; uint32_t changes, removed; int odd_keys, keyed; int64_t hash; SPYValue *parent, *unit, *namespace, *class_cell, *bases, *mro, *base, *meta; Scope *scope; int flags, native; } map;
-        struct { Node *nodes; size_t serials; Scope *definition; char *filename; Scope *scope; SPYValue *owner, *replaced; Program *flat; Parameter *signature; size_t statements; int empty, expression, setup_annotations, conditional_annotations, future_flags, string_source; Scope *roots; } unit;
+        struct { Node **nodes; size_t nodes_len, nodes_cap; Scope *definition; char *filename; Scope *scope; SPYValue *owner, *replaced; Program *flat; Parameter *signature; size_t statements; int empty, expression, setup_annotations, conditional_annotations, future_flags, string_source; Scope *roots; } unit;
         struct { SPYValue *unit, *env, *attributes, *metadata; Scope *def; Parameter *signature; } function;
         struct { SPYNative call; void *data; int method, static_method, host, slot; SPYValue *(*kwcall)(SPYContext *, size_t, SPYValue *const *, SPYValue *, void *);
                  SPYValue *name, *owner;
@@ -548,12 +546,19 @@ static void put_text(char *to, size_t size, const char *from) {
 }
 static void *mem_malloc(SPYContext *, size_t);
 static NO_INLINE void mem_free(void *);
+enum { N_FREED = -1, NODE_CHUNK = 16 };
 static void free_fields(Node *n) {
     mem_free(n->name.text); mem_free(n->original); mem_free(n->unparsed); mem_free(n->spots); mem_free(n->parts); mem_free(n->tested);
     if (n->items) mem_free(n->items->parts), mem_free(n->items->steps), mem_free(n->items->ranges[0]), mem_free(n->items->ranges[1]);
     for (size_t i = 0; n->items && i < n->items->names_len; i++) mem_free(n->items->names[i]);
     if (n->items) mem_free(n->items->names), mem_free(n->items);
-    mem_free(n);
+    n->kind = N_FREED;
+}
+static Node *node_at(SPYValue *unit, size_t i) { return &unit->as.unit.nodes[i / NODE_CHUNK][i % NODE_CHUNK]; }
+static void nodes_free(SPYValue *unit) {
+    for (size_t i = 0; i < unit->as.unit.nodes_cap / NODE_CHUNK; i++) mem_free(unit->as.unit.nodes[i]);
+    mem_free(unit->as.unit.nodes);
+    unit->as.unit.nodes = NULL; unit->as.unit.nodes_len = unit->as.unit.nodes_cap = 0;
 }
 static void error_begin(SPYContext *c, const char *type) {
     spy_release(c->traceback); c->traceback = NULL; c->traceback_frame = 0;
@@ -1064,7 +1069,9 @@ static void edges(SPYValue *v, Visit visit, void *data) {
     case SPY_CODE:
         VISIT(v->as.unit.owner);
         VISIT(v->as.unit.replaced);
-        for (Node *node = v->as.unit.nodes; node; node = node->allocated) {
+        for (size_t i = 0; i < v->as.unit.nodes_len; i++) {
+            Node *node = node_at(v, i);
+            if (node->kind == N_FREED) continue;
             VISIT(node->constant);
             if (node_root(v, node->scope)) scope_tree_edges(node->scope, visit, data);
         }
@@ -1308,13 +1315,13 @@ static void free_value(SPYValue *v) {
         } else mem_free(map_storage(v));
         mem_free(v->as.map.index); break;
     case V_UNIT: {
-        for (Node *n = v->as.unit.nodes; n; n = n->allocated) if (!node_root(v, n->scope)) n->scope = NULL;
-        Node *n = v->as.unit.nodes;
-        while (n) {
-            Node *next = n->allocated;
-            free_scope_tree(c, n->scope, 1);
-            free_fields(n); n = next;
+        for (size_t i = 0; i < v->as.unit.nodes_len; i++) {
+            Node *n = node_at(v, i);
+            if (n->kind == N_FREED) continue;
+            if (node_root(v, n->scope)) free_scope_tree(c, n->scope, 1);
+            free_fields(n);
         }
+        nodes_free(v);
         for (Parameter *arg = v->as.unit.signature; arg && arg->name; arg++) { mem_free(arg->name); mem_free(arg->local); }
         mem_free(v->as.unit.signature);
         roots_free(c, v);
@@ -4628,15 +4635,17 @@ static NO_INLINE int expect(Parser *p, int kind, const char *message) {
     syntax(p, at(p, T_WALRUS) ? "invalid syntax" : message); return 0;
 }
 static Node *node(Parser *p, int kind) {
-    Node *n = allocate(p->ctx, sizeof(*n));
-    if (n) {
-        n->kind = kind; n->line = peek(p)->line;
-        n->start = peek(p)->start; n->end = peek(p)->start + peek(p)->len;
-        n->serial = ++p->unit->as.unit.serials;
-        n->allocated = p->unit->as.unit.nodes;
-        if (n->allocated) n->allocated->newer = n;
-        p->unit->as.unit.nodes = n;
+    SPYValue *unit = p->unit;
+    if (unit->as.unit.nodes_len == unit->as.unit.nodes_cap) {
+        size_t chunks = unit->as.unit.nodes_cap / NODE_CHUNK;
+        Node **grown = mem_realloc(p->ctx, unit->as.unit.nodes, (chunks + 1) * sizeof(*grown));
+        Node *chunk = grown ? mem_malloc(p->ctx, NODE_CHUNK * sizeof(*chunk)) : NULL;
+        if (grown) unit->as.unit.nodes = grown;
+        if (!chunk) { spy_error(p->ctx, "MemoryError", "allocation failed"); return NULL; }
+        grown[chunks] = chunk; unit->as.unit.nodes_cap += NODE_CHUNK;
     }
+    Node *n = node_at(unit, unit->as.unit.nodes_len++);
+    *n = (Node){.kind = kind, .line = peek(p)->line, .start = peek(p)->start, .end = peek(p)->start + peek(p)->len};
     return n;
 }
 static void span_block(Parser *p, Node *n, size_t first) {
@@ -6558,7 +6567,7 @@ static Node *if_statement(Parser *p, int emits) {
     size_t *ends = NULL, ends_len = 0, ends_cap = 0;
     const char *what = "'if' statement";
     do {
-        size_t start = p->unit->as.unit.serials; Node *n = node(p, N_IF);
+        size_t start = p->unit->as.unit.nodes_len; Node *n = node(p, N_IF);
         if (!n) goto failed;
         if (!first) first = n;
         size_t line = keyword_line(p), branch = 0, condition = p->pos;
@@ -7326,7 +7335,7 @@ static Node *match_statement(Parser *p) {
         p->matching = emits;
         size_t recorded = p->events.len;
         int deferred = p->deferred != NULL;
-        size_t before = p->unit->as.unit.serials; Node *item = case_header(p, emits ? &guard : NULL);
+        size_t before = p->unit->as.unit.nodes_len; Node *item = case_header(p, emits ? &guard : NULL);
         p->matching = 0;
         if (!item || case_recorded(p, item, recorded) || analyse_statements(p, item) || (emits && p->ctx->error_type[0]) ||
             case_check(item, &checked, deferred)) { free_program(guard); goto failed; }
@@ -7691,7 +7700,7 @@ static Node *statement_body(Parser *p, int emits) {
                 return is_star ? syntax_span(p, except_at, p->pos, message) : (p->pos = except_at, syntax(p, message));
             }
             star = is_star;
-            size_t before = p->unit->as.unit.serials; Node *handler = node(p, N_EXCEPT);
+            size_t before = p->unit->as.unit.nodes_len; Node *handler = node(p, N_EXCEPT);
             if (!handler) return NULL;
             if (is_star && (at(p, ':') || at(p, T_NL))) return syntax(p, "expected one or more exception types");
             if (at(p, T_NL)) return syntax(p, "expected ':'");
@@ -9068,12 +9077,9 @@ static void site_settle(Site *s) {
 }
 static void compiled_free(Parser *p) {
     SPYValue *unit = p->unit;
-    for (Node *n = unit->as.unit.nodes; n; n = n->allocated) if (!node_root(unit, n->scope)) n->scope = NULL;
-    while (unit->as.unit.nodes) {
-        Node *n = unit->as.unit.nodes;
-        Scope *root = n->scope;
-        n->scope = NULL; free_parsed(p, n); free_scope_tree(p->ctx, root, 1);
-    }
+    for (size_t i = 0; i < unit->as.unit.nodes_len; i++) if (!node_root(unit, node_at(unit, i)->scope)) node_at(unit, i)->scope = NULL;
+    free_since(p, 0);
+    nodes_free(unit);
     roots_free(p->ctx, unit);
 }
 static void free_parsed(Parser *p, Node *n) {
@@ -9083,16 +9089,14 @@ static void free_parsed(Parser *p, Node *n) {
         p->deferred_node = NULL;
     }
     if (n == p->symbols.open) p->symbols.open = NULL;
-    if (n->newer) n->newer->allocated = n->allocated;
-    else p->unit->as.unit.nodes = n->allocated;
-    if (n->allocated) n->allocated->newer = n->newer;
     free_node(n);
 }
 static void free_since(Parser *p, size_t start) {
-    for (Node *n = p->unit->as.unit.nodes, *next; n && n->serial > start; n = next) {
-        next = n->allocated;
-        if (n->flags & F_KEEP) continue;
-        if (node_root(p->unit, n->scope)) { n->scope->sibling = p->unit->as.unit.roots; p->unit->as.unit.roots = n->scope; n->scope = NULL; }
+    SPYValue *unit = p->unit;
+    while (unit->as.unit.nodes_len > start) {
+        Node *n = node_at(unit, --unit->as.unit.nodes_len);
+        if (n->kind == N_FREED) continue;
+        if (node_root(unit, n->scope)) { n->scope->sibling = unit->as.unit.roots; unit->as.unit.roots = n->scope; n->scope = NULL; }
         free_parsed(p, n);
     }
 }
@@ -9112,7 +9116,7 @@ static int statements(Parser *p) {
     while (!at(p, T_END) && !at(p, T_DEDENT)) {
         if (take(p, T_NL)) continue;
         int line = !p->line_open;
-        size_t start = p->unit->as.unit.serials; Node *n = line_statements(p, 1), *last = n;
+        size_t start = p->unit->as.unit.nodes_len; Node *n = line_statements(p, 1), *last = n;
         if (!n || p->ctx->error_type[0]) return 0;
         if (!p->depth && line) p->unit->as.unit.statements++;
         while (last->next) last = last->next;
@@ -47138,7 +47142,7 @@ void spy_context_free(SPYContext *c) {
     c->weak_len = 0;
     for (SPYValue *v = c->values; v; v = v->next)
         if (v->type == V_UNIT) {
-            for (Node *n = v->as.unit.nodes; n; n = n->allocated) if (node_root(v, n->scope)) drop_kept_tree(c, n->scope);
+            for (size_t i = 0; i < v->as.unit.nodes_len; i++) if (node_at(v, i)->kind != N_FREED && node_root(v, node_at(v, i)->scope)) drop_kept_tree(c, node_at(v, i)->scope);
             for (Scope *root = v->as.unit.roots; root; root = root->sibling) drop_kept_tree(c, root);
             drop_kept_tree(c, v->as.unit.scope);
         }
