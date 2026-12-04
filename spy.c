@@ -6835,7 +6835,7 @@ static Node *annotation_expression(Parser *p, Node *(*parse)(Parser *, int), int
 static void apart_drop(Parser *p, size_t count) {
     while (p->apart_len > count) free_program(p->aparts[--p->apart_len].program);
 }
-static int annotate_program(Parser *, Node *);
+static Node *annotation_holder(Parser *, Node *, size_t, Scope *, const char *, const char *, unsigned, int);
 static Scope *annotation_scope(SPYContext *, Scope *, size_t);
 static void annotation_steps(SPYContext *, Program *, int, size_t, Node *, size_t);
 static Node *annotation_entry(Parser *p, const char *name, Node *annotation, int index, int flags) {
@@ -6845,19 +6845,6 @@ static Node *annotation_entry(Parser *p, const char *name, Node *annotation, int
     if (p->future_annotations && !(annotation = annotation_string(p, annotation))) return NULL;
     entry->a = annotation; entry->op = index; entry->flags = flags;
     return entry->name.text ? entry : NULL;
-}
-static Node *annotation_function(Parser *p, Node *owner, Node *entries, size_t line) {
-    Node *fn = node(p, N_DEF), *name = fn ? node(p, N_NAME) : NULL, *format = name ? node(p, N_NAME) : NULL;
-    Node *body = format ? node(p, N_ANNOTATIONS) : NULL;
-    if (!body) return NULL;
-    name->name.text = copy_text(p->ctx, "__annotate__", 12);
-    format->name.text = copy_text(p->ctx, "format", 6);
-    if (!name->name.text || !format->name.text) return NULL;
-    format->op = P_POSONLY;
-    fn->a = name; fn->args = format; fn->b = body; body->args = entries;
-    fn->flags = F_ANNOTATE; fn->annotate = owner;
-    fn->line = body->line = line;
-    return fn;
 }
 static Program *annotate_begin(SPYContext *, Scope *, size_t, int);
 static void annotate_entry(Parser *, Program *, int, Node *);
@@ -6914,7 +6901,8 @@ static int function_annotations(Parser *p, Node *def) {
         *tail = entry;
     }
     if (!entries) return 0;
-    return !(def->annotate = annotation_function(p, def, entries, def->line)) || annotate_program(p, def->annotate) || compile_generator(p->ctx, def->annotate) ? -1 : 0;
+    Scope *owner = body_scope(p->ctx, def);
+    return !owner || !(def->annotate = annotation_holder(p, entries, def->line, owner, "__annotate__", "format", F_ANNOTATE, 0)) ? -1 : 0;
 }
 enum { PT_WILDCARD, PT_CAPTURE, PT_VALUE, PT_LITERAL, PT_SEQUENCE, PT_STAR, PT_MAPPING, PT_CLASS, PT_OR, PT_AS };
 enum { P_BEGIN, P_COPY, P_BIND, P_STORE, P_SEQUENCE, P_MAPPING, P_LEN, P_LENGTH, P_IS, P_UNPACK, P_CLASS,
@@ -7356,21 +7344,10 @@ failed:
 }
 
 static Node *lazy_function(Parser *p, const char *name, Node *value) {
-    Node *fn = node(p, N_DEF), *label = fn ? node(p, N_NAME) : NULL, *format = label ? node(p, N_NAME) : NULL;
-    Node *one = format ? node(p, N_INT) : NULL, *body = one ? node(p, N_ANNOTATIONS) : NULL;
-    Node *entry = body ? node(p, N_KEYWORD) : NULL;
-    if (!entry) return NULL;
-    label->name.text = copy_text(p->ctx, name, strlen(name));
-    format->name.text = copy_text(p->ctx, ".format", 7);
-    one->name.text = copy_text(p->ctx, "1", 1);
-    entry->name.text = copy_text(p->ctx, name, strlen(name));
-    if (!label->name.text || !format->name.text || !one->name.text || !entry->name.text || !literal_value(p->ctx, one)) return NULL;
-    format->op = P_POSONLY; format->a = one;
-    fn->a = label; fn->args = format; fn->b = body;
-    body->op = 1; body->args = entry; entry->a = value;
-    fn->flags = F_ANNOTATE | F_TYPEPARAMS;
-    fn->line = label->line = body->line = entry->line = value->line;
-    return annotate_program(p, fn) || compile_generator(p->ctx, fn) ? NULL : fn;
+    Node *entry = node(p, N_KEYWORD);
+    if (!entry || !(entry->name.text = copy_text(p->ctx, name, strlen(name)))) return NULL;
+    entry->a = value; entry->line = value->line;
+    return annotation_holder(p, entry, value->line, NULL, name, ".format", F_ANNOTATE | F_TYPEPARAMS, 1);
 }
 static Node *type_params(Parser *p) {
     Node *generic = node(p, N_GENERIC);
@@ -8590,13 +8567,21 @@ static int events_before(Parser *p, Node *t, Node *n) {
     n->events_at += (uint32_t)count; n->events_end += (uint32_t)count;
     return 0;
 }
-static int enter_event(Parser *p, unsigned flags, Scope *scope, Node *n) {
-    Scope *made = flags != 2 ? body_scope(p->ctx, n) : n->scope ? n->scope : string_scope(p->ctx, n);
-    if (!made || event_into(p->ctx, &p->events, EV_ENTER, flags, scope)) return -1;
+static int enter_made(Parser *p, unsigned flags, Scope *scope, Scope *made) {
+    if (event_into(p->ctx, &p->events, EV_ENTER, flags, scope)) return -1;
     p->events.items[p->events.len - 1].made = made;
-    scope_define(n);
     if (flags && flags != 2) made->within = enter_within[flags];
     return 0;
+}
+static int enter_event(Parser *p, unsigned flags, Scope *scope, Node *n) {
+    Scope *made = flags != 2 ? body_scope(p->ctx, n) : n->scope ? n->scope : string_scope(p->ctx, n);
+    if (!made || enter_made(p, flags, scope, made)) return -1;
+    scope_define(n);
+    return 0;
+}
+static int enter_annotation(Parser *p, unsigned flags, Scope *scope, Scope *made) {
+    return enter_made(p, flags, scope, made) ||
+           spelled_event(p->ctx, &p->events, EV_BIND, S_PARAM, NULL, made->signature[0].name, NULL, made->line, NULL);
 }
 static Node *events_of(Node *n) { return n->kind == N_STRING && n->annotate ? n->annotate : n; }
 static int events_again(Parser *p, Node *t) {
@@ -8697,9 +8682,9 @@ static int generic_events(Parser *p, Node *generic, Node **parts, size_t *len, i
         for (int k = 0; k < 2; k++) {
             Node *fn = k ? param->c : param->b;
             if (!fn) continue;
-            if (!record) { parts[(*len)++] = fn->b->args->a; continue; }
-            if (enter_event(p, k ? 5 + (unsigned)param->op : (unsigned)bound_within(param), generic->scope, fn) ||
-                name_event(p->ctx, e, EV_BIND, S_PARAM, NULL, fn->args, fn->args) || events_again(p, parts[(*len)++]) ||
+            if (!record) { parts[(*len)++] = fn->args->a; continue; }
+            if (enter_annotation(p, k ? 5 + (unsigned)param->op : (unsigned)bound_within(param), generic->scope, fn->scope) ||
+                events_again(p, parts[(*len)++]) ||
                 event_into(p->ctx, e, EV_LEAVE, 0, NULL)) return -1;
         }
     return record ? generic_table(p->ctx, generic) : 0;
@@ -8722,7 +8707,7 @@ static int definition_recorded(Parser *p, Node *n) {
     size_t count = 0, at, len = 0, outer, based;
     for (Node *o = n->decorators; o; o = o->next) count++;
     for (Node *o = n->args; o; o = o->next) count++;
-    for (Node *o = fn ? fn->b->args : NULL; o; o = o->next) count++;
+    for (Node *o = fn ? fn->args : NULL; o; o = o->next) count++;
     for (Node *o = generic ? generic->args : NULL; o; o = o->next) count += 2;
     Node **parts = count ? allocate(p->ctx, count * sizeof(*parts)) : NULL;
     if (count && !parts) return -1;
@@ -8734,7 +8719,7 @@ static int definition_recorded(Parser *p, Node *n) {
         for (int pass = 0; pass < 2; pass++) for (Node *o = n->args; o; o = o->next)
             if ((o->kind == N_KEYWORD || o->kind == N_MAPPING) == pass) parts[len++] = o;
     based = len;
-    for (Node *o = fn ? fn->b->args : NULL; o; o = o->next) if (o->a) parts[len++] = o->a;
+    for (Node *o = fn ? fn->args : NULL; o; o = o->next) if (o->a) parts[len++] = o->a;
     int tiles = parts_tile(p, parts, len, &at);
     Scope *scope = tiles ? parse_scope(p) : NULL;
     if (!scope) { mem_free(parts); return tiles ? -1 : 0; }
@@ -8754,7 +8739,7 @@ static int definition_recorded(Parser *p, Node *n) {
         for (Node *param = n->args; param && !status; param = param->next)
             status = name_event(p->ctx, e, EV_BIND, S_PARAM, n->scope, param, param);
     if (fn && !status) {
-        status = enter_event(p, 1, inner, fn) || name_event(p->ctx, e, EV_BIND, S_PARAM, NULL, fn->args, fn->args);
+        status = enter_annotation(p, 1, inner, fn->scope);
         for (; i < len && !status; i++) status = events_again(p, parts[i]);
         if (!status) status = event_into(p->ctx, e, EV_LEAVE, 0, NULL);
     }
@@ -8772,7 +8757,7 @@ static int alias_recorded(Parser *p, Node *n) {
     Node **parts = allocate(p->ctx, count * sizeof(*parts));
     if (!parts) return -1;
     if (generic) generic_events(p, generic, parts, &len, 0);
-    parts[len++] = value->b->args->a;
+    parts[len++] = value->args->a;
     int tiles = parts_tile(p, parts, len, &at);
     Scope *scope = tiles ? parse_scope(p) : NULL;
     if (!scope) { mem_free(parts); return tiles ? -1 : 0; }
@@ -8782,8 +8767,7 @@ static int alias_recorded(Parser *p, Node *n) {
     if (generic && !status)
         status = !(inner = generic_scope(p->ctx, generic, scope)) || event_into(p->ctx, e, EV_ENTER, 0, inner) ||
                  generic_events(p, generic, parts, &i, 1);
-    if (!status) status = enter_event(p, 8, inner, value) || name_event(p->ctx, e, EV_BIND, S_PARAM, NULL, value->args, value->args) ||
-                          events_again(p, parts[i]) || event_into(p->ctx, e, EV_LEAVE, 0, NULL);
+    if (!status) status = enter_annotation(p, 8, inner, value->scope) || events_again(p, parts[i]) || event_into(p->ctx, e, EV_LEAVE, 0, NULL);
     mem_free(parts);
     if (generic && !status) status = event_into(p->ctx, e, EV_LEAVE, 0, NULL);
     if (status) return -1;
@@ -16298,7 +16282,7 @@ static size_t emit_line(SPYContext *c, Program *p, int op, Node *n, size_t line,
     if ((op == BC_ATTR || op == BC_SET_TARGET || op == BC_LOAD_TARGET || op == BC_SAVE_TARGET) && n->kind == N_ATTR)
         p->items[pc].attribute = attribute_operand(c, p, n);
     if (op == BC_FUNCTION || op == BC_GENERIC_FUNCTION || op == BC_COMPREHENSION || op == BC_CLASS)
-        p->items[pc].definition = !n ? NULL : n->kind == N_TYPEALIAS ? body_scope(c, n->b) :
+        p->items[pc].definition = !n ? NULL : n->kind == N_TYPEALIAS ? n->b->scope :
                                   n->kind == N_DEF || n->kind == N_LAMBDA || n->kind == N_CLASS || n->kind == N_COMPREHENSION ? body_scope(c, n) : NULL;
     if (op == BC_COMPREHENSION && n->op != N_TUPLE && p->items[pc].definition) {
         Operand *o = operand_new(c, p, "", USE_INLINE, sizeof(Scope *));
@@ -16867,6 +16851,17 @@ static int annotate_define(SPYContext *c, Scope *s, size_t line, Scope *owner, c
     emit(c, s->flat, BC_NONE, NULL, 6); emit(c, s->flat, BC_FLOW, NULL, FLOW_RETURN);
     return c->error_type[0] ? -1 : 0;
 }
+static Node *annotation_holder(Parser *p, Node *entries, size_t line, Scope *owner, const char *name, const char *param, unsigned flags, int lazy) {
+    SPYContext *c = p->ctx;
+    Node *body = node(p, N_ANNOTATIONS);
+    Scope *scope = body ? body->scope = scope_new(c, NULL, S_FUNCTION) : NULL;
+    Program *program = scope ? annotate_begin(c, scope, line, lazy) : NULL;
+    if (!program) return NULL;
+    body->op = lazy; body->args = entries; body->line = line;
+    for (Node *entry = entries; entry && !c->error_type[0]; entry = entry->next) annotate_entry(p, program, lazy, entry);
+    emit_line(c, program, BC_FLOW, NULL, line, FLOW_RETURN);
+    return c->error_type[0] || annotate_define(c, scope, line, owner, name, param, flags, lazy) ? NULL : body;
+}
 static int annotate_end(Parser *p, Node *owner, Scope *body, Scope **out) {
     Scope *annotate = body ? body->annotate : NULL;
     Program *program = annotate ? annotate->flat : NULL;
@@ -16877,15 +16872,6 @@ static int annotate_end(Parser *p, Node *owner, Scope *body, Scope **out) {
     emit_line(p->ctx, program, BC_FLOW, NULL, line, FLOW_RETURN);
     *out = annotate;
     return p->ctx->error_type[0] || annotate_define(p->ctx, annotate, line, owner ? owner->scope : NULL, "__annotate__", "format", F_ANNOTATE, 0) ? -1 : 0;
-}
-static int annotate_program(Parser *p, Node *fn) {
-    SPYContext *c = p->ctx;
-    Node *body = fn->b;
-    Scope *scope = body_scope(c, fn);
-    Program *program = scope ? annotate_begin(c, scope, body->line, body->op == 1) : NULL;
-    for (Node *entry = body->args; program && entry && !c->error_type[0]; entry = entry->next) annotate_entry(p, program, body->op == 1, entry);
-    if (program) emit(c, program, BC_FLOW, body, FLOW_RETURN);
-    return c->error_type[0] || !program ? -1 : 0;
 }
 static size_t emit_display(Parser *p, Node *n) { return emit(p->ctx, p->emitting, BC_NEW, n, SPY_DICT); }
 static size_t display_item(Parser *p, Node *item, size_t start, size_t display) {
