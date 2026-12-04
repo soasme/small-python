@@ -171,9 +171,8 @@ def main():
         "",
         "## Engines",
         "",
-        table(["Engine", "Version", "Executable"], [
-            (name, version(command), f"{os.path.getsize(shutil.which(shlex.split(command)[0])):,} bytes")
-            for name, command in found], left=2),
+        table(["Engine", "Version", "Command"], [
+            (name, version(command), f"`{shown(command, baseline)}`") for name, command in found], left=3),
         "",
         "## Programs",
         "",
