@@ -16842,12 +16842,10 @@ static void annotate_entry(Parser *p, Program *program, int lazy, Node *entry) {
     annotation_steps(p->ctx, program, lazy, program->items[0].line, entry, start);
 }
 static int annotate_define(SPYContext *c, Scope *s, size_t line, Scope *owner, const char *name, const char *param, unsigned flags, int defaulted) {
-    s->line = s->first_line = line; s->form = N_DEF; s->flags = flags; s->annotate = owner;
-    if (!s->site.line) s->op = 0, s->site = (Site){NULL, line, NULL, NULL};
-    char *text = s->signature ? NULL : scope_text(c, s, param);
-    if (!s->signature && (!text || !(s->signature = allocate(c, 2 * sizeof(*s->signature))))) return -1;
-    if (text) s->signature[0] = (Parameter){text, NULL, P_POSONLY, defaulted};
-    if (!s->name && !(s->name = copy_text(c, name, strlen(name)))) return -1;
+    s->line = s->first_line = line; s->form = N_DEF; s->flags = flags; s->annotate = owner; s->site = (Site){NULL, line, NULL, NULL};
+    char *text = scope_text(c, s, param);
+    if (!text || !(s->signature = allocate(c, 2 * sizeof(*s->signature))) || !(s->name = copy_text(c, name, strlen(name)))) return -1;
+    s->signature[0] = (Parameter){text, NULL, P_POSONLY, defaulted};
     emit(c, s->flat, BC_NONE, NULL, 6); emit(c, s->flat, BC_FLOW, NULL, FLOW_RETURN);
     return c->error_type[0] ? -1 : 0;
 }
@@ -17919,7 +17917,7 @@ static int definition_head(SPYContext *c, Node *n) {
     return 0;
 }
 static int compile_generator(SPYContext *c, Node *n) {
-    if (c->error_type[0] || ((n->flags & F_ANNOTATE) && definition_head(c, n))) return -1;
+    if (c->error_type[0]) return -1;
     if (n->kind != N_LAMBDA && !n->scope->flat && !n->scope->doc && !(n->scope->doc = docstring(c, n->b)) && c->error_type[0]) return -1;
     int generator = n->kind != N_CLASS && ((n->kind == N_DEF && n->op) || (n->flags & F_YIELDS));
     Program *p = n->scope->flat;
