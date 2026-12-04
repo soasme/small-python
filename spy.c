@@ -16264,9 +16264,6 @@ static int expanding_below(Node *n, int calls, int below) {
         return (calls && n->op != N_TUPLE) || receiver_expands(n, mode) || (n->op != N_TUPLE && n->asynchronous);
     if ((n->kind == N_FOR || n->kind == N_WITH) && n->op) return 1;
     if (n->kind == N_TYPEALIAS) return calls != 0;
-    if (n->kind == N_DEF || n->kind == N_LAMBDA || n->kind == N_CLASS)
-        return (calls && (n->decorators || n->params || n->kind == N_CLASS)) ||
-               list_expands(n->args, mode) || list_expands(n->decorators, mode);
     if (n->items && n->items->known >> mode & 1) return n->items->expanding >> mode & 1;
     if (below >= 0) return below >> mode & 1;
     return list_expands(n->a, mode) || list_expands(n->b, mode) || list_expands(n->c, mode) || list_expands(n->args, mode);
