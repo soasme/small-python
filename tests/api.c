@@ -1387,6 +1387,10 @@ int main(int argc, char **argv) {
     execute(c, "class Slow:\n    def __iter__(self):\n        for i in range(3000): pass\n        return iter([7])");
     pauses = 0;
     assert(integer(c, run_paused(c, spy_eval(c, "next(iter(Slow()))", "iter.py"), SPY_STOP_STEPS, &pauses)) == 7 && pauses > 1);
+    execute(c, "class Missing(dict):\n    def __missing__(self, key):\n        for i in range(3000): pass\n        return key");
+    pauses = 0;
+    assert(integer(c, run_paused(c, spy_eval(c, "next(map(dict.__getitem__, [Missing()], [7]))", "missing.py"), SPY_STOP_STEPS, &pauses)) == 7 &&
+           pauses > 1);
     execute(c, "class Sized(Slow):\n    def __len__(self):\n        for i in range(3000): pass\n        raise TypeError\n"
                "    def __length_hint__(self):\n        for i in range(3000): pass\n        return 1");
     pauses = 0;

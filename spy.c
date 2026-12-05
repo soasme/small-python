@@ -26544,6 +26544,7 @@ static int class_converts(SPYContext *c, SPYValue *cls) {
     return init ? machine_function(c, init) : !c->error_type[0] && (new_method(c, cls) || described_init(c, cls, 1));
 }
 static int slot_steps(SPYValue *, size_t, SPYValue *const *);
+static int missing_slot(SPYContext *, SPYValue *);
 static int bound_steps(SPYValue *);
 static int filter_steps(SPYContext *c, SPYValue *function) {
     return ((function->type == SPY_CLASS && !builtin_class(c, function)) || function->type == SPY_INSTANCE || metaclassed(function) ||
@@ -26578,7 +26579,7 @@ static int next_calls(SPYContext *c, SPYValue *v) {
          (function->type == SPY_CLASS && builtin_class(c, function))))
         return v->as.iterator.source->as.seq.items[1]->type != SPY_ITERATOR || v->as.iterator.source->as.seq.items[1]->as.iterator.kind != I_RANGE;
     return function && (machine_function(c, function) || (kind == I_FILTER && filter_steps(c, function)) ||
-                        (kind == I_MAP && (bound_function(c, function) || map_steps(function) || function->type == SPY_STATICMETHOD ||
+                        (kind == I_MAP && (bound_function(c, function) || map_steps(function) || missing_slot(c, function) || function->type == SPY_STATICMETHOD ||
                                            function == c->types[SPY_PROPERTY] || (bound_steps(function) && bound_next(c, v, function)) ||
                                            (function->type == SPY_CLASS && class_converts(c, function)))));
 }
@@ -45620,6 +45621,11 @@ static SPYValue *repeat_indexed(SPYContext *c, Machine *m, SPYValue *state, SPYV
     spy_release(index); spy_release(state);
     return value;
 }
+static int missing_slot(SPYContext *c, SPYValue *function) {
+    return function->type == SPY_NATIVE && function->as.native.kwcall == slot_call &&
+           (function->as.native.owner == c->types[SPY_DICT] || function->as.native.owner == c->types[SPY_FROZENDICT]) &&
+           !strcmp(function->as.native.name->as.string.data, "__getitem__");
+}
 static NO_INLINE SPYValue *native_entered_rest(SPYContext *c, Machine *m, SPYValue *callee, size_t argc, SPYValue *const *argv, SPYValue **env) {
     SPYValue *self = NULL, *function, *native = callee->type == SPY_METHOD ? callee->as.method.function : callee;
     if (native->type == SPY_NATIVE && native->as.native.host == 2) {
@@ -45676,9 +45682,7 @@ static NO_INLINE SPYValue *native_entered_rest(SPYContext *c, Machine *m, SPYVal
         return NULL;
     }
     if (callee->as.native.kwcall == slot_call) {
-        int type = callee->as.native.owner == c->types[SPY_DICT] ? SPY_DICT : callee->as.native.owner == c->types[SPY_FROZENDICT] ? SPY_FROZENDICT : -1;
-        SPYValue *base = self->type == SPY_INSTANCE && argc == 1 && type >= 0 &&
-                         !strcmp(callee->as.native.name->as.string.data, "__getitem__") ? builtin_value(c, self, type) : NULL;
+        SPYValue *base = self->type == SPY_INSTANCE && argc == 1 && missing_slot(c, callee) ? builtin_value(c, self, callee->as.native.owner == c->types[SPY_DICT] ? SPY_DICT : SPY_FROZENDICT) : NULL;
         if (!base || !(function = class_lookup(self->as.map.parent, "__missing__")) || !machine_missing(c, function, self) ||
             !native_absent(c, base, argv[0])) return NULL;
         return missing_env(c, function, self, argv[0], env);
