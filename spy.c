@@ -1418,11 +1418,11 @@ static NO_INLINE void release_dead(SPYValue *v) {
 NO_INLINE void spy_release(SPYValue *v) { release(v); }
 static void subtract_edge(SPYValue *v, void *unused) { (void)unused; v->trial--; }
 typedef struct { SPYValue **items; size_t len; } Work;
-static void mark_edge(SPYValue *v, void *data) {
+static NO_INLINE void mark_edge(SPYValue *v, void *data) {
     Work *work = data;
     if (!v->marked && v->listed) { v->marked = 1; work->items[work->len++] = v; }
 }
-static void release_live_edge(SPYValue *v, void *unused) {
+static NO_INLINE void release_live_edge(SPYValue *v, void *unused) {
     (void)unused;
     if (v->marked) v->refs--;
     else if (!v->listed) spy_release(v);
@@ -2648,7 +2648,7 @@ static SPYValue *local_value(SPYValue *env, Name name) {
     }
     return value;
 }
-static SPYValue *name_local(SPYValue *env, const char *name) { return local_value(env, name_of(name)); }
+static NO_INLINE SPYValue *name_local(SPYValue *env, const char *name) { return local_value(env, name_of(name)); }
 static SPYValue *name_text(SPYValue *map, const char *key) {
     SPYValue *text = name_local(map, key);
     return text && text->type == SPY_INSTANCE ? text->as.map.base : text;
@@ -19709,7 +19709,7 @@ static NO_INLINE SPYValue *k_state(SPYContext *c, size_t n, SPYValue **items, Co
     release_all(n + 2, items);
     return state;
 }
-static SPYValue *k_resume(SPYContext *c, Machine *m, SPYValue *state, SPYValue *result) {
+static NO_INLINE SPYValue *k_resume(SPYContext *c, Machine *m, SPYValue *state, SPYValue *result) {
     size_t n = state->as.seq.len;
     Continuation k = (Continuation)(void (*)(void))state->as.seq.items[n - 2]->as.native.call;
     SPYValue *ctx = state->as.seq.items[n - 1] == c->unbound ? NULL : spy_retain(state->as.seq.items[n - 1]);
