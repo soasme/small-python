@@ -1735,7 +1735,10 @@ compiling Python to native code.
 ### 4.3 Runtime values
 
 Values have a type tag, a reference count, an owning context, and a
-type-specific payload:
+type-specific payload. Changing a count is a call to `spy_retain` or
+`spy_release`, except on the paths every program runs (the step loop,
+calls, allocation, map and sequence updates), which change it inline;
+inlining it everywhere would cost about 90 KB of code.
 
 | Type | Representation |
 | --- | --- |
