@@ -10787,13 +10787,16 @@ static SPYValue *iterator_state_call(SPYContext *c, size_t argc, SPYValue *const
     }
     return spy_none(c);
 }
-static SPYValue *range_reduce_call(SPYContext *c, size_t argc, SPYValue *const *argv, void *data) {
-    (void)data;
-    if (argc != 1 || argv[0]->type != SPY_RANGE)
-        return argc ? errorf(c, "TypeError", "descriptor '__reduce__' for 'range' objects doesn't apply to a '%s' object", type_name(argv[0]))
-                    : spy_error(c, "TypeError", "unbound method range.__reduce__() needs an argument");
-    SPYValue *r = argv[0], *bounds[] = {r->as.range.start, r->as.range.stop, r->as.range.step};
-    SPYValue *args = spy_tuple(c, 3, bounds), *items[] = {c->types[SPY_RANGE], args};
+static SPYValue *bounds_reduce(SPYContext *c, size_t argc, SPYValue *const *argv, void *data) {
+    int type = (int)(intptr_t)data;
+    const char *owner = type == SPY_RANGE ? "range" : "slice";
+    if (!argc) return errorf(c, "TypeError", "unbound method %s.__reduce__() needs an argument", owner);
+    SPYValue *r = argv[0];
+    if (r->type != type) return errorf(c, "TypeError", "descriptor '__reduce__' for '%s' objects doesn't apply to a '%s' object", owner, type_name(r));
+    if (argc > 1) return errorf(c, "TypeError", "%s.__reduce__() takes no arguments (%zu given)", owner, argc - 1);
+    SPYValue *bounds[] = {r->as.range.start, r->as.range.stop, r->as.range.step};
+    if (type == SPY_SLICE) { bounds[0] = r->as.slice.start; bounds[1] = r->as.slice.stop; bounds[2] = r->as.slice.step; }
+    SPYValue *args = spy_tuple(c, 3, bounds), *items[] = {c->types[type], args};
     SPYValue *result = args ? spy_tuple(c, 2, items) : NULL;
     spy_release(args);
     return result;
@@ -47056,11 +47059,11 @@ SPYContext *spy_context_new(void) {
         spy_release(method);
         if (status) { spy_release(module); goto fail; }
     }
-    {
+    for (int type = SPY_RANGE; type; type = type == SPY_RANGE ? SPY_SLICE : 0) {
         SPYValue *method = value_new(c, SPY_NATIVE);
         if (!method) { spy_release(module); goto fail; }
-        method->as.native.call = range_reduce_call; method->as.native.method = 1;
-        int status = name_set(c, c->types[SPY_RANGE], "__reduce__", method);
+        method->as.native.call = bounds_reduce; method->as.native.data = (void *)(intptr_t)type; method->as.native.method = 1;
+        int status = name_set(c, c->types[type], "__reduce__", method);
         spy_release(method);
         if (status) { spy_release(module); goto fail; }
     }
