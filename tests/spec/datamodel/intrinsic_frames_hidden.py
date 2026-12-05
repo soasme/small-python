@@ -2,7 +2,8 @@
 # description: evaluating a type alias's value or a type parameter's bound
 # runs the program's code with no observable frame in between: f_back of
 # the evaluating frame and _getframe from inside it reach the frame that
-# asked for the value, and a traceback lists only the program's frames.
+# asked for the value, _getframe counts only the program's frames, and a
+# traceback lists only the program's frames.
 from harness import *
 
 def chain():
@@ -23,6 +24,15 @@ def outer():
 alias, bound = outer()
 assert_eq(alias, (["Alias", "outer", "<module>"], ["callers", "Alias", "outer"]))
 assert_eq(bound, [["T", "outer", "<module>"], ["callers", "T", "outer"]])
+
+def too_deep():
+    depth = len(chain())
+    e = assert_raises(ValueError, host.frame, depth + 1)
+    assert_eq(str(e), "call stack is not deep enough")
+    return depth
+
+type Deep = too_deep()
+assert_eq(Deep.__value__, 3)
 
 type Broken = 1 / 0
 try:
