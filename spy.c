@@ -13339,6 +13339,22 @@ static NO_INLINE SPYValue *native_attribute(SPYContext *c, SPYValue *cls, const 
     spy_release(slot);
     return method;
 }
+static SPYValue *renamed_by_meta(SPYContext *c, SPYValue *cls, const char *name) {
+    SPYValue *found = cls->as.map.meta && class_slot_name(name_of(name)) ? instance_lookup(cls->as.map.meta, name) : NULL;
+    return found != instance_lookup(c->types[SPY_CLASS], name) ? found : NULL;
+}
+static int store_renamed(SPYContext *c, SPYValue *cls, const char *name, SPYValue *value) {
+    SPYValue *own = cls->as.map.namespace ? dictionary_value(c, cls->as.map.namespace) : cls;
+    if (!value) {
+        if (own && env_entry(own, name)) { delete_name(cls, name); return 0; }
+        errorf(c, "AttributeError", "type object '%.*s' has no attribute '%s'", shown(class_tname(cls), 100), class_tname(cls), name);
+        return -1;
+    }
+    SPYValue *key = own ? attribute_key(c, name, strlen(name)) : NULL;
+    int status = key ? map_set(c, own, key, value) : -1;
+    spy_release(key);
+    return status;
+}
 static SPYValue *attribute_value(SPYContext *c, SPYValue *v, const char *name) {
     SPYValue *meta_own = v->type == SPY_CLASS && v->as.map.meta && name[0] == '_' && !type_answers(c, v, name) ?
                          instance_lookup(v->as.map.meta, name) : NULL;
@@ -13731,6 +13747,11 @@ static SPYValue *attribute_value(SPYContext *c, SPYValue *v, const char *name) {
         SPYValue *meta = v->type == SPY_CLASS ? v->as.map.meta : NULL;
         SPYValue *meta_value = meta ? class_lookup(meta, name) : NULL;
         if (data_descriptor_get(meta_value)) return descriptor_get(c, meta_value, v, meta);
+        SPYValue *meta_named = v->type == SPY_CLASS ? renamed_by_meta(c, v, name) : NULL;
+        if (meta_named) {
+            SPYValue *found = instance_lookup(v, name);
+            return found ? descriptor_get(c, found, NULL, v) : descriptor_get(c, meta_named, v, meta);
+        }
         if (!value && !strcmp(name, "__dict__")) {
             if (!instance_has_dict(v)) return errorf(c, "AttributeError", "'%s' object has no attribute '__dict__'", type_name(v));
             SPYValue *dict = v->type == SPY_CLASS && static_type(c, v) ? class_namespace(c, v) : instance_dict(c, v);
@@ -15888,6 +15909,7 @@ static int set_attribute_default(SPYContext *c, SPYValue *object, const char *na
         spy_retain(value); spy_release(*field); *field = value; return 0;
     }
     if (object->type == SPY_CLASS) {
+        if (renamed_by_meta(c, object, name) && !meta_data_descriptor(c, object, name)) return store_renamed(c, object, name, value);
         if (!strcmp(name, "__base__")) { spy_error(c, "AttributeError", "readonly attribute"); return -1; }
         if (!strcmp(name, "__mro__") || !strcmp(name, "__dict__") || !strcmp(name, "__text_signature__")) {
             errorf(c, "AttributeError", "attribute '%s' of 'type' objects is not writable", name); return -1;
@@ -24100,6 +24122,7 @@ static int delete_attribute_default(SPYContext *c, SPYValue *object, const char 
             return -1;
         }
         if (object->type != SPY_INSTANCE && object->type != SPY_CLASS && object->type != SPY_MODULE) return readonly_attribute(c, object, name, NULL);
+        if (object->type == SPY_CLASS && renamed_by_meta(c, object, name)) return store_renamed(c, object, name, NULL);
         if (object->type == SPY_CLASS) {
             static const char *const fixed[] = {"__name__", "__qualname__", "__module__", "__bases__", "__doc__", "__type_params__"};
             for (size_t i = 0; i < sizeof(fixed) / sizeof(*fixed); i++)
