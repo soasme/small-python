@@ -27970,6 +27970,9 @@ static NO_INLINE SPYValue *parts_tuple(SPYContext *c, size_t n, SPYValue **parts
     release_all(n, parts);
     return t;
 }
+static SPYValue *pair_proxied(SPYContext *c, SPYValue *a, SPYValue *b) {
+    return a->type == SPY_MAPPINGPROXY ? proxy_compared(c, spy_retain(a), b) : NULL;
+}
 static void pairs_walk(SPYContext *c, Machine *m, SPYValue *lookup, SPYValue *x, SPYValue *y, size_t at, SPYValue *outer) {
     SPYValue *a = x->as.seq.items[at], *b = y->as.seq.items[at], *function, *walk;
     size_t end;
@@ -27980,9 +27983,13 @@ static void pairs_walk(SPYContext *c, Machine *m, SPYValue *lookup, SPYValue *x,
         outer = walk; x = spy_retain(a); y = spy_retain(b); at = python_pair(c, x, y, 0, &end);
         a = x->as.seq.items[at]; b = y->as.seq.items[at];
     }
+    SPYValue *proxied = pair_proxied(c, a, b);
+    if (!proxied && c->error_type[0]) { release_all(4, (SPYValue *[]){lookup, x, y, outer}); return; }
+    if (proxied) a = proxied;
     SPYValue *left = (function = rich_function(c, a, b, R_EQ)) ? a : b, *right = left == a ? b : a;
     if (!function) function = rich_reflection(c, b, a, R_EQ);
     walk = parts_tuple(c, 7, (SPYValue *[]){lookup, x, y, int_value(c, (int64_t)at + 1), outer, spy_retain(left), spy_retain(right)});
+    spy_release(proxied);
     SPYValue *args[2];
     if (walk) callk(c, m, function, rich_args(c, &function, left, right, args), args, pairs_compared, walk);
 }
@@ -30839,15 +30846,18 @@ static NO_INLINE SPYValue *equal_call(SPYContext *c, Machine *m, SPYValue *x, SP
         *env = NULL;
         return c->unbound;
     }
+    SPYValue *proxied = pair_proxied(c, a, b);
+    if (!proxied && c->error_type[0]) goto fail;
+    if (proxied) a = proxied;
     function = rich_function(c, a, b, R_EQ);
     SPYValue *left = function ? a : b, *right = function ? b : a;
     if (!function) function = rich_reflection(c, b, a, R_EQ);
     SPYValue *args[2];
     size_t n = rich_args(c, &function, left, right, args);
-    if (machine_push(c, m, spy_retain(x)) || machine_push(c, m, spy_retain(y)) || machine_push(c, m, int_value(c, (int64_t)at + 1)) ||
-        machine_push(c, m, spy_retain(left)) || machine_push(c, m, spy_retain(right)) || machine_push(c, m, spy_retain(c->pairing))) {
-        release_all(n, args); goto fail;
-    }
+    int failed = machine_push(c, m, spy_retain(x)) || machine_push(c, m, spy_retain(y)) || machine_push(c, m, int_value(c, (int64_t)at + 1)) ||
+                 machine_push(c, m, spy_retain(left)) || machine_push(c, m, spy_retain(right)) || machine_push(c, m, spy_retain(c->pairing));
+    spy_release(proxied);
+    if (failed) { release_all(n, args); goto fail; }
     if ((*env = function_env(c, function, n, args, NULL, 1))) return spy_retain(function);
 fail:
     machine_cut(m, len);
