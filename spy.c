@@ -713,6 +713,10 @@ static int intrinsic_frame(struct ActiveFrame *frame) {
     SPYValue *unit = frame_unit(frame);
     return unit && unit->as.unit.filename && !strcmp(unit->as.unit.filename, "<intrinsics>");
 }
+static ptrdiff_t visible_frame(SPYContext *c, ptrdiff_t i, size_t steps) {
+    for (; i >= 0; i--) if (!intrinsic_frame(&c->frames[i]) && !steps--) return i;
+    return -1;
+}
 static SPYValue *frame_traceback(SPYContext *c, SPYValue *next) {
     SPYValue *frame = frame_object(c, c->py_depth - 1), *entry = frame ? value_new(c, SPY_TRACEBACK) : NULL;
     if (!entry) { spy_release(frame); return NULL; }
@@ -20760,8 +20764,8 @@ static SPYValue *sys_native(SPYContext *c, size_t argc, SPYValue *const *argv, v
             if (spy_as_int(c, argv[0], &depth)) { spy_clear_error(c); return spy_error(c, "OverflowError", "Python int too large to convert to C int"); }
         }
         if (depth < 0) depth = 0;
-        if ((uint64_t)depth >= c->py_depth) return spy_error(c, "ValueError", "call stack is not deep enough");
-        return frame_object(c, c->py_depth - 1 - (size_t)depth);
+        ptrdiff_t at = (uint64_t)depth < c->py_depth ? visible_frame(c, (ptrdiff_t)c->py_depth - 1, (size_t)depth) : -1;
+        return at < 0 ? spy_error(c, "ValueError", "call stack is not deep enough") : frame_object(c, (size_t)at);
     }
     if (argc) return errorf(c, "TypeError", "sys.%s() takes no arguments (%zu given)", names[id], argc);
     if (id == SYS_EXCEPTION) { SPYValue *e = active_exception(c); return spy_retain(e ? e : c->none); }
@@ -38097,7 +38101,8 @@ static SPYValue *frame_attribute(SPYContext *c, SPYValue *frame, const char *nam
         return function_frame(frame) ? frame_locals_construct(c, 1, &frame, NULL) : spy_retain(namespace_map(env));
     if (!strcmp(name, "f_lineno")) return spy_int(c, (int64_t)frame_line(c, frame));
     if (!strcmp(name, "f_back")) {
-        if (frame->as.frame.index > 1) return frame_object(c, frame->as.frame.index - 2);
+        ptrdiff_t at = frame->as.frame.index > 1 ? visible_frame(c, (ptrdiff_t)frame->as.frame.index - 2, 0) : -1;
+        if (at >= 0) return frame_object(c, (size_t)at);
         return spy_retain(frame->as.frame.back && !frame->as.frame.index ? frame->as.frame.back : c->none);
     }
     if (!strcmp(name, "f_code"))
