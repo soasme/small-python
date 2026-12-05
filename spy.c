@@ -293,7 +293,7 @@ struct SPYContext {
     SPYValue **repr_stack;
     size_t repr_len, repr_cap;
     SPYValue *native_types[4];
-    SPYValue *iterator_types[24];
+    SPYValue *iterator_types[25];
     int intrinsics_loading;
     SPYValue *types[SPY_LAST_TYPE + 1];
     struct WeakEntry { SPYValue *target, *ref; } *weak;
@@ -2661,16 +2661,18 @@ static SPYValue *name_text(SPYValue *map, const char *key) {
 enum { I_SEQUENCE, I_ZIP, I_ENUMERATE, I_REVERSED, I_GETITEM, I_MAP, I_RANGE, I_FILTER, I_TEMPLATE, I_CALLABLE };
 enum { IT_ITERATOR, IT_LIST, IT_TUPLE, IT_STR_ASCII, IT_STR, IT_BYTES, IT_BYTEARRAY, IT_DICT_KEY, IT_DICT_VALUE, IT_DICT_ITEM,
        IT_SET, IT_RANGE, IT_LONGRANGE, IT_CALLABLE, IT_LIST_REVERSE, IT_DICT_REVERSE_KEY, IT_DICT_REVERSE_VALUE,
-       IT_DICT_REVERSE_ITEM, IT_TEMPLATE, IT_MAP, IT_ZIP, IT_ENUMERATE, IT_FILTER, IT_REVERSED, IT_COUNT };
+       IT_DICT_REVERSE_ITEM, IT_MEMORY, IT_TEMPLATE, IT_MAP, IT_ZIP, IT_ENUMERATE, IT_FILTER, IT_REVERSED, IT_COUNT };
 static const char *const iterator_names[] = {"iterator", "list_iterator", "tuple_iterator", "str_ascii_iterator", "str_iterator",
     "bytes_iterator", "bytearray_iterator", "dict_keyiterator", "dict_valueiterator", "dict_itemiterator", "set_iterator",
     "range_iterator", "longrange_iterator", "callable_iterator", "list_reverseiterator", "dict_reversekeyiterator",
-    "dict_reversevalueiterator", "dict_reverseitemiterator", "TemplateIter", "map", "zip", "enumerate", "filter", "reversed"};
+    "dict_reversevalueiterator", "dict_reverseitemiterator", "memory_iterator", "TemplateIter", "map", "zip", "enumerate", "filter",
+    "reversed"};
 _Static_assert(sizeof(((SPYValue *)0)->as.seq) <= sizeof(((SPYValue *)0)->as.map), "a tuple's items within fit the value");
 _Static_assert(offsetof(SPYValue, as.seq.within) <= SMALL_VALUE &&
                offsetof(SPYValue, as.seq.within) + TUPLE_SHORT * sizeof(SPYValue *) <= SMALL_VALUE + SHORT_TEXT,
                "a short tuple's fields are cleared and its items fit");
 _Static_assert(sizeof(iterator_names) / sizeof(*iterator_names) == IT_COUNT, "iterator class table");
+_Static_assert(sizeof(((SPYContext *)0)->iterator_types) / sizeof(SPYValue *) == IT_COUNT, "iterator class slots");
 static int long_range_iteration(SPYValue *r, int reversed) {
     if (r->as.range.start->as.integer_data.big || r->as.range.stop->as.integer_data.big ||
         r->as.range.step->as.integer_data.big || r->as.range.length->as.integer_data.big) return 1;
@@ -2687,6 +2689,7 @@ static int iterator_class_id(SPYValue *v) {
     case I_ENUMERATE: return IT_ENUMERATE;
     case I_FILTER: return IT_FILTER;
     case I_CALLABLE: return IT_CALLABLE;
+    case I_GETITEM: if (source->type == SPY_MEMORYVIEW) return IT_MEMORY; break;
     case I_RANGE:
         return (v->as.iterator.size ? v->as.iterator.size == 2 : long_range_iteration(source, 0)) ? IT_LONGRANGE : IT_RANGE;
     case I_REVERSED:
@@ -42421,8 +42424,9 @@ static SPYValue *memory_method(SPYContext *c, size_t argc, SPYValue *const *argv
     case MV_ITER: {
         if (!m->as.memory.ndim) return spy_error(c, "TypeError", "invalid indexing of 0-dim memory");
         if (m->as.memory.ndim > 1) return spy_error(c, "NotImplementedError", "multi-dimensional sub-views are not implemented");
-        SPYValue *items = memory_items(c, m, WALK_FLAT), *iterator = items ? get_iterator(c, items) : NULL;
-        spy_release(items); return iterator;
+        SPYValue *iterator = value_new(c, SPY_ITERATOR);
+        if (iterator) { iterator->as.iterator.source = spy_retain(m); iterator->as.iterator.kind = I_GETITEM; }
+        return iterator;
     }
     case MV_ENTER: return spy_retain(m);
     case MV_BUFFER: {
@@ -47046,7 +47050,7 @@ SPYContext *spy_context_new(void) {
     }
     if (register_native_new(c)) { spy_release(module); goto fail; }
     for (int i = 0; i < IT_COUNT; i++) {
-        if (i == IT_CALLABLE || i == IT_TEMPLATE || (i >= IT_MAP && i != IT_REVERSED)) continue;
+        if (i == IT_CALLABLE || i == IT_MEMORY || i == IT_TEMPLATE || (i >= IT_MAP && i != IT_REVERSED)) continue;
         SPYValue *hint = value_new(c, SPY_NATIVE);
         if (!hint) { spy_release(module); goto fail; }
         hint->as.native.call = iterator_length_hint_call; hint->as.native.data = (void *)(intptr_t)i;
@@ -47063,7 +47067,7 @@ SPYContext *spy_context_new(void) {
     for (size_t i = 0; i < 2 * IT_COUNT; i++) {
         int id = (int)(i / 2), set = i % 2, has = 0;
         for (size_t k = 0; k < sizeof(stateful) / sizeof(*stateful); k++) has |= stateful[k] == id;
-        if (id == IT_TEMPLATE || (set && !has)) continue;
+        if (id == IT_TEMPLATE || id == IT_MEMORY || (set && !has)) continue;
         SPYValue *method = value_new(c, SPY_NATIVE);
         if (!method) { spy_release(module); goto fail; }
         method->as.native.call = iterator_state_call; method->as.native.data = (void *)(intptr_t)(id | set << 8);
