@@ -1529,7 +1529,7 @@ static ALWAYS_INLINE SPYValue *float_value(SPYContext *c, double d) {
     if (v) v->as.real = d;
     return v;
 }
-SPYValue *spy_int(SPYContext *c, int64_t i) { return int_value(c, i); }
+NO_INLINE SPYValue *spy_int(SPYContext *c, int64_t i) { return int_value(c, i); }
 static void integer_view(SPYValue *value, IntView *view) {
     BigInt *big = value->as.integer_data.big;
     if (big) { view->digits = big->digits; view->len = big->len; view->sign = big->sign; return; }
@@ -9933,7 +9933,7 @@ static SPYValue *range_new(SPYContext *c, SPYValue *start, SPYValue *stop, SPYVa
         uint64_t length = 0;
         if (s > 0 && a < b) length = ((uint64_t)b - (uint64_t)a - 1) / (uint64_t)s + 1;
         if (s < 0 && a > b) length = ((uint64_t)a - (uint64_t)b - 1) / (0 - (uint64_t)s) + 1;
-        if (length <= INT64_MAX) range->as.range.length = spy_int(c, (int64_t)length);
+        if (length <= INT64_MAX) range->as.range.length = int_value(c, (int64_t)length);
         else {
             BigInt *big = integer_alloc(c, 2);
             if (big) {
@@ -9942,7 +9942,7 @@ static SPYValue *range_new(SPYContext *c, SPYValue *start, SPYValue *stop, SPYVa
             }
         }
     } else if ((sign > 0 && integer_compare(start, stop) >= 0) || (sign < 0 && integer_compare(start, stop) <= 0))
-        range->as.range.length = spy_int(c, 0);
+        range->as.range.length = int_value(c, 0);
     else {
         SPYValue one = {.type = SPY_INT, .as.integer_data.small = 1};
         SPYValue *distance = integer_add(c, sign > 0 ? stop : start, sign > 0 ? start : stop, 1);
@@ -43463,7 +43463,7 @@ static SPYValue *builtin(SPYContext *c, size_t argc, SPYValue *const *argv, void
         if (argc != 1) goto arity;
         uintptr_t address = (uintptr_t)a;
         if (address > INT64_MAX) return spy_error(c, "OverflowError", "object address exceeds signed 64-bit limit");
-        return spy_int(c, (int64_t)address);
+        return int_value(c, (int64_t)address);
     }
     case B_FILTER: {
         if (argc != 2) return errorf(c, "TypeError", "filter expected 2 arguments, got %zu", argc);
@@ -43503,7 +43503,7 @@ static SPYValue *builtin(SPYContext *c, size_t argc, SPYValue *const *argv, void
         if (a->type == SPY_INSTANCE && a->as.map.base) a = a->as.map.base;
         if (a->type == SPY_BYTES || a->type == SPY_BYTEARRAY) {
             if (a->as.string.len != 1) return errorf(c, "TypeError", "ord() expected a character, but string of length %zu found", a->as.string.len);
-            return spy_int(c, (unsigned char)a->as.string.data[0]);
+            return int_value(c, (unsigned char)a->as.string.data[0]);
         }
         if (a->type != SPY_STRING) return errorf(c, "TypeError", "ord() expected string of length 1, but %s found", type_name(a));
         if (string_length(a) != 1) return errorf(c, "TypeError", "ord() expected a character, but string of length %zu found", string_length(a));
@@ -43512,7 +43512,7 @@ static SPYValue *builtin(SPYContext *c, size_t argc, SPYValue *const *argv, void
         if (width > a->as.string.len) return spy_error(c, "UnicodeError", "invalid UTF-8");
         uint32_t n = s[0] & (width == 1 ? 127 : width == 2 ? 31 : width == 3 ? 15 : 7);
         for (size_t i = 1; i < width; i++) n = (n << 6) | (s[i] & 63);
-        return spy_int(c, n);
+        return int_value(c, n);
     }
     case B_CHR: {
         if (argc != 1) goto arity;
@@ -43573,7 +43573,7 @@ static SPYValue *builtin(SPYContext *c, size_t argc, SPYValue *const *argv, void
         SPYValue *owner = id == B_REVERSED && builtin_base(c, a, "__reversed__", NULL) ? a : NULL;
         if (owner) a = builtin_base(c, a, "__reversed__", NULL);
         if (id == B_REVERSED && a->type == SPY_RANGE) {
-            SPYValue *step = spy_int(c, -1);
+            SPYValue *step = int_value(c, -1);
             SPYValue *slice = step ? slice_new(c, c->none, c->none, step) : NULL;
             SPYValue *range = slice ? range_index(c, a, slice) : NULL;
             SPYValue *iterator = range ? get_iterator(c, range) : NULL;
@@ -43592,7 +43592,7 @@ static SPYValue *builtin(SPYContext *c, size_t argc, SPYValue *const *argv, void
                 if (status) { release(source); return NULL; }
             }
         } else if (id == B_ENUMERATE) {
-            if (!(counter = argc == 2 ? index_object(c, argv[1]) : spy_int(c, 0))) return NULL;
+            if (!(counter = argc == 2 ? index_object(c, argv[1]) : int_value(c, 0))) return NULL;
             if (!(source = get_iterator(c, a))) { release(counter); return NULL; }
         }
         if (id != B_REVERSED) return adapter_new(c, id, source, counter);
@@ -43673,9 +43673,9 @@ static SPYValue *builtin(SPYContext *c, size_t argc, SPYValue *const *argv, void
     case B_RANGE: {
         if (!argc) return spy_error(c, "TypeError", "range expected at least 1 argument, got 0");
         if (argc > 3) return errorf(c, "TypeError", "range expected at most 3 arguments, got %zu", argc);
-        SPYValue *start = argc > 1 ? index_object(c, argv[0]) : spy_int(c, 0);
+        SPYValue *start = argc > 1 ? index_object(c, argv[0]) : int_value(c, 0);
         SPYValue *stop = start ? index_object(c, argv[argc == 1 ? 0 : 1]) : NULL;
-        SPYValue *step = stop ? (argc > 2 ? index_object(c, argv[2]) : spy_int(c, 1)) : NULL;
+        SPYValue *step = stop ? (argc > 2 ? index_object(c, argv[2]) : int_value(c, 1)) : NULL;
         SPYValue *range = step ? range_new(c, start, stop, step) : NULL;
         release(start); release(stop); release(step); return range;
     }
@@ -43714,7 +43714,7 @@ static SPYValue *builtin(SPYContext *c, size_t argc, SPYValue *const *argv, void
             if (builtin_value(c, start, SPY_BYTES)) return spy_error(c, "TypeError", "sum() can't sum bytes [use b''.join(seq) instead]");
             if (builtin_value(c, start, SPY_BYTEARRAY)) return spy_error(c, "TypeError", "sum() can't sum bytearray [use b''.join(seq) instead]");
         }
-        Consumer consumer = {.id = id, .result = id == B_SUM ? (argc == 2 ? retain(argv[1]) : spy_int(c, 0)) : NULL};
+        Consumer consumer = {.id = id, .result = id == B_SUM ? (argc == 2 ? retain(argv[1]) : int_value(c, 0)) : NULL};
         SPYValue *iterator = get_iterator(c, a);
         while (!c->error_type[0] && !pass(c)) {
             SPYValue *item = iterator_next(c, iterator);
@@ -43742,7 +43742,7 @@ static SPYValue *builtin(SPYContext *c, size_t argc, SPYValue *const *argv, void
     }
     case B_INT: case B_FLOAT: {
         if (argc > (id == B_INT ? 2u : 1u)) goto arity;
-        if (!argc) return id == B_INT ? spy_int(c, 0) : spy_float(c, 0);
+        if (!argc) return id == B_INT ? int_value(c, 0) : spy_float(c, 0);
         if (id == B_FLOAT && a->type == SPY_FLOAT) return retain(a);
         SPYValue *base = builtin_base(c, a, id == B_INT ? "__int__" : "__float__", NULL);
         int text = base && (base->type == SPY_STRING || base->type == SPY_BYTES || base->type == SPY_BYTEARRAY);
@@ -43765,7 +43765,7 @@ static SPYValue *builtin(SPYContext *c, size_t argc, SPYValue *const *argv, void
                 double number;
                 return spy_as_float(c, a, &number) ? NULL : spy_float(c, number);
             }
-            if (is_int(a)) return a->type == SPY_BOOL ? spy_int(c, a->as.integer_data.small) : retain(a);
+            if (is_int(a)) return a->type == SPY_BOOL ? int_value(c, a->as.integer_data.small) : retain(a);
             return integer_from_double(c, a->as.real);
         }
         if (a->type == SPY_INSTANCE || metaclassed(a)) {
@@ -43826,7 +43826,7 @@ static SPYValue *builtin(SPYContext *c, size_t argc, SPYValue *const *argv, void
     if (id == B_ABS) {
         if (is_int(a)) {
             if (integer_sign(a) < 0) return integer_negate(c, a);
-            return a->type == SPY_BOOL ? spy_int(c, a->as.integer_data.small) : retain(a);
+            return a->type == SPY_BOOL ? int_value(c, a->as.integer_data.small) : retain(a);
         }
         if (a->type == SPY_FLOAT) return spy_float(c, fabs(a->as.real));
         return errorf(c, "TypeError", "bad operand type for abs(): '%s'", type_name(a));
@@ -43843,7 +43843,7 @@ static SPYValue *builtin(SPYContext *c, size_t argc, SPYValue *const *argv, void
         int64_t value;
         int status = length_result(c, length, &value);
         release(length);
-        return status ? NULL : spy_int(c, value);
+        return status ? NULL : int_value(c, value);
     }
     else if (a->type == SPY_RANGE) {
         if (a->as.range.length->as.integer_data.big) return spy_error(c, "OverflowError", "Python int too large to convert to C ssize_t");
@@ -43851,7 +43851,7 @@ static SPYValue *builtin(SPYContext *c, size_t argc, SPYValue *const *argv, void
     }
     else return errorf(c, "TypeError", "object of type '%s' has no len()", type_name(a));
     if (n > INT64_MAX) return spy_error(c, "OverflowError", "length exceeds signed 64-bit limit");
-    return spy_int(c, (int64_t)n);
+    return int_value(c, (int64_t)n);
 arity:
     return arity_error(c, id, argc);
 }
@@ -45101,7 +45101,7 @@ static SPYValue *builtin_keywords(SPYContext *c, size_t argc, SPYValue *const *a
         int64_t hash;
         if (id == B_OBJECT_HASH) hash = hash_pointer(argv[0]);
         else if (hash_value(c, argv[0], &hash)) return NULL;
-        return spy_int(c, hash);
+        return int_value(c, hash);
     }
     case B_EXCEPTION_NEW: case B_OSERROR_NEW: {
         SPYValue *base = owner->as.native.owner, *cls = argc ? argv[0] : NULL;
