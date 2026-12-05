@@ -884,9 +884,6 @@ class ParamSpecArgs:
             return NotImplemented
         return self.__origin__ == other.__origin__
 
-    def __hash__(self):
-        return hash((ParamSpecArgs, self.__origin__))
-
     __mro_entries__ = _no_subclass('ParamSpecArgs')
 
 
@@ -912,9 +909,6 @@ class ParamSpecKwargs:
         if not _is(other, ParamSpecKwargs):
             return NotImplemented
         return self.__origin__ == other.__origin__
-
-    def __hash__(self):
-        return hash((ParamSpecKwargs, self.__origin__))
 
     __mro_entries__ = _no_subclass('ParamSpecKwargs')
 
