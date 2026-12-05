@@ -118,7 +118,7 @@ typedef struct { const char *name; unsigned flags; size_t line; const char *decl
 typedef struct { size_t clause; uint32_t text; Site site; } LoopName;
 struct Scope { Scope *annotate, *generic; size_t line, first_line; int form, op, asynchronous, flags; char *name, *spelling; SPYValue *doc; Program *code, *flat; Parameter *signature; SPYValue *code_value; const char **statics, **held; Scope *parent, *children, *sibling; Symbol *symbols; TypeParameter *type_params; size_t len, cap, *order, order_len, entry, positional, parameters, positionals, nodes, statics_len, statics_cap, held_len, held_cap; int kind, stars, iterables, cells, kept_len; const char *within, *returned_start, *returned_end; size_t returned_line, clause; LoopName *loops; size_t loops_len, loops_cap; Site site; SPYValue *kept, *static_attributes; char **texts; size_t texts_len, texts_cap; };
 enum { CELLS_FOUND = 1, CLASS_CELL = 2, CLASSDICT_CELL = 4, CELLS_MARKED = 8 };
-enum { KEPT = 4 };
+enum { KEPT = 16 };
 typedef struct { SPYValue *key, *value; int64_t hash; } Entry;
 enum { F_ANNOTATE = 1, F_SIMPLE = 2, F_CONDITIONAL = 4, F_PARENTHESIZED = 8, F_STAR = 16, F_TYPEPARAMS = 32, F_CONSTRAINTS = 64,
        F_LAZY = 128, F_FUTURE = 256, F_SETUP_ANNOTATIONS = 512, F_LAZY_COMPAT = 1024, F_ANNOTATED = 2048,
