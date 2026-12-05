@@ -414,6 +414,7 @@ struct SPYContext {
     int lazy_made;
     struct Events *events;
     SPYValue *hash_call;
+    int buffer_flags;
 };
 enum { SET_LAZY_IMPORTS, SET_LAZY_FILTER, SET_FIRSTITER, SET_FINALIZER, SET_ORIGIN_DEPTH, SET_UNRAISABLE, SET_TRACE, SET_PROFILE };
 static SPYValue *special_method(SPYContext *, SPYValue *, const char *);
@@ -39826,7 +39827,7 @@ static SPYValue *text_expandtabs(SPYContext *c, size_t argc, SPYValue *const *ar
 }
 static SPYValue *buffer_fast(SPYContext *, SPYValue *, size_t *);
 static SPYValue *buffer_item(SPYContext *, SPYValue *, size_t);
-static SPYValue *buffer_kept(SPYContext *, SPYValue *, SPYValue **, SPYValue *);
+static SPYValue *buffer_kept(SPYContext *, SPYValue *, SPYValue **, SPYValue *, int);
 static SPYValue *bytes_join(SPYContext *c, size_t argc, SPYValue *const *argv, SPYValue *keywords, void *data) {
     int type = (int)(intptr_t)data;
     SPYValue *self = method_self(c, argc, argv, type, "join"), *args[1];
@@ -39839,7 +39840,7 @@ static SPYValue *bytes_join(SPYContext *c, size_t argc, SPYValue *const *argv, S
         if (i >= seq->as.seq.len) { spy_error(c, "RuntimeError", "sequence changed size during iteration"); break; }
         SPYValue *item = buffer_item(c, seq, i), *copy, *actual;
         if (!item) break;
-        actual = buffer_kept(c, spy_retain(item), &copy, views);
+        actual = buffer_kept(c, spy_retain(item), &copy, views, 0);
         if (!actual) { spy_clear_error(c); errorf(c, "TypeError", "sequence item %zu: expected a bytes-like object, %s found", i, type_name(item)); }
         else if (seq->as.seq.len != n) spy_error(c, "RuntimeError", "sequence changed size during iteration");
         else if (!i || !append(&out, self->as.string.data, self->as.string.len)) append(&out, actual->as.string.data, actual->as.string.len);
@@ -40469,7 +40470,7 @@ static SPYValue *bytes_from_object(SPYContext *c, SPYValue *a, const char *targe
     if (c->error_type[0]) return NULL;
     if (buffer_exporter(a)) {
         SPYValue *copy;
-        buffer_bytes(c, a, &copy);
+        buffer_kept(c, a, &copy, NULL, BUFFER_FLAGS);
         return copy;
     }
     int text = builtin_value(c, a, SPY_STRING) != NULL;
@@ -40584,7 +40585,7 @@ static SPYValue *int_from_bytes(SPYContext *c, size_t argc, SPYValue *const *arg
     if (exporter && (machine_function(c, exporter) || held_function(c, exporter, args[0]))) {
         SPYValue *bits = spy_int(c, little | is_signed << 1), *ctx = bits ? tuple_of(c, 3, (SPYValue *[]){argv[0], args[0], bits}) : NULL;
         spy_release(bits);
-        return ctx ? special_callk(c, m, exporter, args[0], 1, (SPYValue *[]){spy_int(c, BUFFER_FLAGS)}, NULL, from_bytes_exported, ctx) : NULL;
+        return ctx ? special_callk(c, m, exporter, args[0], 1, (SPYValue *[]){spy_int(c, 0)}, NULL, from_bytes_exported, ctx) : NULL;
     }
     SPYValue *owned, *source = buffer_bytes(c, args[0], &owned);
     if (!source && c->error_type[0]) return NULL;
@@ -41667,7 +41668,7 @@ static SPYValue *buffer_value(SPYValue *op, size_t i) {
     return o[2]->as.integer_data.small >= 0 ? o[1] : o[1]->type == SPY_BOUND_METHOD ? o[1]->as.bound.self :
            o[1]->type == SPY_METHOD ? o[1]->as.method.self : NULL;
 }
-static SPYValue *buffer_held(SPYContext *c, SPYValue *v) {
+static SPYValue *buffer_held(SPYContext *c, SPYValue *v, int flags) {
     if (!c->buffer_views || c->buffer_depth != c->py_depth || !machine_exporter(c, v)) return NULL;
     SPYValue **items = c->buffer_views->as.seq.items;
     for (size_t i = 0, n = 0; i + 1 < c->buffer_views->as.seq.len; i += 2)
@@ -41680,6 +41681,7 @@ static SPYValue *buffer_held(SPYContext *c, SPYValue *v) {
         }
     if (c->buffer_wanted) return spy_error(c, "SystemError", "a buffer is needed first");
     c->buffer_wanted = spy_retain(v);
+    c->buffer_flags = flags;
     c->buffer_mask = 0;
     for (size_t i = 0, n = buffer_values(c->buffer_op); i < n; i++) {
         SPYValue *value = buffer_value(c->buffer_op, i);
@@ -41726,14 +41728,15 @@ static SPYValue *buffer_item(SPYContext *c, SPYValue *seq, size_t i) {
     if (i < read->as.seq.len) return read->as.seq.items[i];
     return sequence_append(c, read, seq->as.seq.items[i]) ? NULL : seq->as.seq.items[i];
 }
-static SPYValue *buffer_bytes(SPYContext *c, SPYValue *v, SPYValue **owned) { return buffer_kept(c, v, owned, NULL); }
-static SPYValue *buffer_kept(SPYContext *c, SPYValue *v, SPYValue **owned, SPYValue *kept) {
+static SPYValue *memory_flagged(SPYContext *, SPYValue *, int);
+static SPYValue *buffer_bytes(SPYContext *c, SPYValue *v, SPYValue **owned) { return buffer_kept(c, v, owned, NULL, 0); }
+static SPYValue *buffer_kept(SPYContext *c, SPYValue *v, SPYValue **owned, SPYValue *kept, int flags) {
     *owned = NULL;
     if (own_buffer(v)) {
-        SPYValue *held = buffer_held(c, v);
+        SPYValue *held = buffer_held(c, v, flags);
         if (held) return *owned = memory_check(c, held) ? NULL : memory_bytes(c, held);
         if (c->error_type[0]) return NULL;
-        SPYValue *view = memory_from(c, v);
+        SPYValue *view = memory_flagged(c, v, flags);
         if (view) *owned = memory_check(c, view) ? NULL : memory_bytes(c, view);
         if (view && (kept ? sequence_append(c, kept, view) : memory_release(c, view))) { spy_release(*owned); *owned = NULL; }
         spy_release(view);
@@ -41758,13 +41761,14 @@ static SPYValue *memory_exported(SPYContext *c, SPYValue *object, SPYValue *view
     m->as.memory.obj = spy_retain(object); m->as.memory.view = view;
     return m;
 }
-static SPYValue *memory_from(SPYContext *c, SPYValue *object) {
+static SPYValue *memory_from(SPYContext *c, SPYValue *object) { return memory_flagged(c, object, BUFFER_FLAGS); }
+static SPYValue *memory_flagged(SPYContext *c, SPYValue *object, int bits) {
     if (object->type == SPY_MEMORYVIEW) return memory_check(c, object) ? NULL : memory_copy(c, object, object->as.memory.ndim);
     if (own_buffer(object)) {
-        SPYValue *held = buffer_held(c, object);
+        SPYValue *held = buffer_held(c, object, bits);
         if (held) return memory_check(c, held) ? NULL : memory_copy(c, held, held->as.memory.ndim);
         if (c->error_type[0]) return NULL;
-        SPYValue *flags = spy_int(c, BUFFER_FLAGS), *view = flags ? call_special(c, object, "__buffer__", 1, &flags) : NULL;
+        SPYValue *flags = spy_int(c, bits), *view = flags ? call_special(c, object, "__buffer__", 1, &flags) : NULL;
         spy_release(flags);
         return memory_exported(c, object, view);
     }
@@ -41896,7 +41900,7 @@ static SPYValue *buffered_go(SPYContext *c, Machine *m, SPYValue *op, SPYValue *
     c->buffer_wanted = NULL;
     spy_release(value); spy_clear_error(c);
     uint64_t mask = c->buffer_mask;
-    SPYValue *function = machine_exporter(c, wanted), *flags = spy_int(c, BUFFER_FLAGS), *bits = int_value(c, (int64_t)mask);
+    SPYValue *function = machine_exporter(c, wanted), *flags = spy_int(c, c->buffer_flags), *bits = int_value(c, (int64_t)mask);
     SPYValue *state = flags && bits ? spy_tuple(c, 4, (SPYValue *[]){op, views, wanted, bits}) : NULL;
     spy_release(bits);
     if (!state) { release_all(2, (SPYValue *[]){flags, wanted}); return views_release(c, m, op, views, 0, NULL, stepped); }
@@ -42522,7 +42526,7 @@ static int byte_value(SPYContext *c, SPYValue *value, unsigned char *out) {
     spy_release(index); return -bad;
 }
 static int collect_bytes(SPYContext *c, SPYValue *source, Buffer *out, const char *refusal, int hints) {
-    SPYValue *copy, *actual = buffer_bytes(c, source, &copy);
+    SPYValue *copy, *actual = buffer_kept(c, source, &copy, NULL, hints ? 0 : BUFFER_FLAGS);
     if (actual) { int status = append(out, actual->as.string.data, actual->as.string.len); spy_release(copy); return status; }
     if (c->error_type[0]) return -1;
     if (builtin_value(c, source, SPY_STRING)) { spy_error(c, "TypeError", "expected iterable of integers; got: 'str'"); return -1; }
@@ -43247,7 +43251,7 @@ static SPYValue *source_exported(SPYContext *c, Machine *m, SPYValue *ctx, SPYVa
     return NULL;
 }
 static SPYValue *source_exportk(SPYContext *c, Machine *m, SPYValue *source, SPYValue *ctx) {
-    return special_callk(c, m, machine_exporter(c, source), source, 1, (SPYValue *[]){spy_int(c, BUFFER_FLAGS)}, NULL, source_exported, ctx);
+    return special_callk(c, m, machine_exporter(c, source), source, 1, (SPYValue *[]){spy_int(c, 0)}, NULL, source_exported, ctx);
 }
 static SPYValue *divmod_declined(SPYContext *c, SPYValue *a, SPYValue *b) {
     SPYValue *x = a->type == SPY_INSTANCE && a->as.map.base ? a->as.map.base : a;
