@@ -21,11 +21,14 @@ def _final(name):
     return classmethod(__init_subclass__)
 
 
+_HOME_MODULES = ('types', 'typing', '_io', 'string.templatelib')
+
+
 def _type_name(obj):
     # tname (PLS-315 5.2.6): CPython's C types outside builtins prefix their
     # module; any other class is its name.
     cls = type(obj)
-    if cls.__module__ in ('types', 'typing', '_io', 'string.templatelib'):
+    if cls.__module__ in _HOME_MODULES:
         return f'{cls.__module__}.{cls.__name__}'
     return cls.__name__
 
@@ -1391,7 +1394,7 @@ def _plain_layout(cls):
     for base in cls.__mro__:
         if base is object:
             return True
-        if base.__module__ == 'builtins':
+        if base.__module__ == 'builtins' or base.__module__ in _HOME_MODULES:
             return False
     return True
 
@@ -1429,7 +1432,7 @@ def _slotnames(cls):
 def _object_getstate_default(obj, required):
     cls = type(obj)
     if required and not _plain_layout(cls):
-        raise TypeError(f"cannot pickle {cls.__name__!r} object")
+        raise TypeError(f"cannot pickle {_type_name(obj)!r} object")
     try:
         state = object.__getattribute__(obj, '__dict__')
     except AttributeError:

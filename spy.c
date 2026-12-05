@@ -10793,14 +10793,18 @@ static SPYValue *iterator_state_call(SPYContext *c, size_t argc, SPYValue *const
 }
 static SPYValue *bounds_reduce(SPYContext *c, size_t argc, SPYValue *const *argv, void *data) {
     int type = (int)(intptr_t)data;
-    const char *owner = type == SPY_RANGE ? "range" : "slice";
-    if (!argc) return errorf(c, "TypeError", "unbound method %s.__reduce__() needs an argument", owner);
-    SPYValue *r = argv[0];
-    if (r->type != type) return errorf(c, "TypeError", "descriptor '__reduce__' for '%s' objects doesn't apply to a '%s' object", owner, type_name(r));
+    SPYValue *cls = c->types[type], *r = argc ? argv[0] : NULL;
+    const char *owner = name_text(cls, "__name__")->as.string.data;
+    if (!r) return errorf(c, "TypeError", "unbound method %s.__reduce__() needs an argument", owner);
+    if (r->type != type) return errorf(c, "TypeError", "descriptor '__reduce__' for '%s' objects doesn't apply to a '%s' object", class_tname(cls), type_name(r));
     if (argc > 1) return errorf(c, "TypeError", "%s.__reduce__() takes no arguments (%zu given)", owner, argc - 1);
-    SPYValue *bounds[] = {r->as.range.start, r->as.range.stop, r->as.range.step};
-    if (type == SPY_SLICE) { bounds[0] = r->as.slice.start; bounds[1] = r->as.slice.stop; bounds[2] = r->as.slice.step; }
-    SPYValue *args = spy_tuple(c, 3, bounds), *items[] = {c->types[type], args};
+    SPYValue *fields[4] = {r->as.range.start, r->as.range.stop, r->as.range.step};
+    if (type == SPY_SLICE) { fields[0] = r->as.slice.start; fields[1] = r->as.slice.stop; fields[2] = r->as.slice.step; }
+    if (type == SPY_INTERPOLATION) {
+        fields[0] = r->as.interpolation.value; fields[1] = r->as.interpolation.expression;
+        fields[2] = r->as.interpolation.conversion; fields[3] = r->as.interpolation.format_spec;
+    }
+    SPYValue *args = spy_tuple(c, type == SPY_INTERPOLATION ? 4 : 3, fields), *items[] = {cls, args};
     SPYValue *result = args ? spy_tuple(c, 2, items) : NULL;
     spy_release(args);
     return result;
@@ -21903,6 +21907,12 @@ static int static_type(SPYContext *c, SPYValue *cls) {
     SPYValue *name = name_text(cls, "__name__");
     return builtin_class(c, cls) || (name && name->type == SPY_STRING && name_local(c->classes, name->as.string.data) == cls);
 }
+static int standard_class(SPYContext *c, SPYValue *cls) {
+    if (static_type(c, cls)) return 1;
+    SPYValue *names = c->intrinsics ? namespace_map(c->intrinsics) : NULL;
+    for (size_t i = 0; names && i < names->as.map.len; i++) if (map_items(names)[i].value == cls) return 1;
+    return 0;
+}
 static int class_has_dict(SPYContext *c, SPYValue *cls) {
     if (subclass(cls, c->exceptions[X_BASE_EXCEPTION]) || subclass(cls, c->types[SPY_CLASS]) ||
         subclass(cls, c->types[SPY_CLASSMETHOD]) || subclass(cls, c->types[SPY_STATICMETHOD])) return 1;
@@ -23720,7 +23730,7 @@ static SPYValue *object_reducek(SPYContext *c, Machine *m, int id, size_t argc, 
     if (id == B_OBJECT_REDUCE_EX && spy_as_int(c, argv[1], &protocol)) return k(c, m, ctx, NULL);
     SPYValue *base = c->object, *mro = value_class(c, argv[0])->as.map.mro;
     for (size_t i = 0; mro && i < mro->as.seq.len; i++)
-        if (static_type(c, mro->as.seq.items[i])) { base = mro->as.seq.items[i]; break; }
+        if (standard_class(c, mro->as.seq.items[i])) { base = mro->as.seq.items[i]; break; }
     if (m && !c->intrinsics) {
         SPYValue *which = int_value(c, id), *state = which ? k_state(c, argc + 1, (SPYValue *[5]){which, spy_retain(argv[0]), argc > 1 ? spy_retain(argv[1]) : NULL}, k, ctx) : NULL;
         if (!which) return k(c, m, ctx, NULL);
@@ -47064,7 +47074,7 @@ SPYContext *spy_context_new(void) {
         spy_release(method);
         if (status) { spy_release(module); goto fail; }
     }
-    for (int type = SPY_RANGE; type; type = type == SPY_RANGE ? SPY_SLICE : 0) {
+    for (int type = SPY_RANGE; type; type = type == SPY_RANGE ? SPY_SLICE : type == SPY_SLICE ? SPY_INTERPOLATION : 0) {
         SPYValue *method = value_new(c, SPY_NATIVE);
         if (!method) { spy_release(module); goto fail; }
         method->as.native.call = bounds_reduce; method->as.native.data = (void *)(intptr_t)type; method->as.native.method = 1;
