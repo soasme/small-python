@@ -2398,6 +2398,7 @@ static int hash_result(SPYContext *c, SPYValue *hash, int64_t *result) {
 }
 static int hash_value(SPYContext *c, SPYValue *value, int64_t *result) {
     if (value->type == SPY_STRING && value->as.string.hash) { *result = value->as.string.hash; return 0; }
+    if (is_number(value) || value->type == SPY_STRING || value->type == SPY_BYTES) return hash_object(c, value, result);
     size_t used = stack_excess(c);
     if (used) return stack_overflow(c, used, value->type == SPY_TUPLE ? " while hashing a tuple" :
                                              value->type == SPY_FROZENDICT ? " while hashing a frozendict" : "");
@@ -10229,7 +10230,8 @@ static SPYValue *iterator_next(SPYContext *c, SPYValue *v) {
         return result;
     }
     if (v->as.iterator.done) return NULL;
-    if (deeper(c, "")) return NULL;
+    int nested = v->as.iterator.kind != I_SEQUENCE;
+    if (nested && deeper(c, "")) return NULL;
     SPYValue *source = v->as.iterator.source, *result = NULL;
     switch (v->as.iterator.kind) {
     case I_CALLABLE: {
@@ -10339,7 +10341,7 @@ static SPYValue *iterator_next(SPYContext *c, SPYValue *v) {
         v->as.iterator.done = 1;
         if ((kind == I_SEQUENCE || kind == I_REVERSED) && v->as.iterator.counter) drop_owner(v);
     }
-    c->depth--;
+    c->depth -= nested;
     return result;
 }
 static SPYValue *builtin(SPYContext *, size_t, SPYValue *const *, void *);
