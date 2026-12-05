@@ -40597,7 +40597,7 @@ static SPYValue *int_simple(SPYContext *c, size_t argc, SPYValue *const *argv, S
     int which = (int)(intptr_t)data;
     const char *name = which == 0 ? "as_integer_ratio" : which == 1 ? "is_integer" : "__index__";
     SPYValue *self = method_self(c, argc, argv, SPY_INT, name);
-    if (!self || no_arguments(c, SPY_INT, name, argc - 1, keywords)) return NULL;
+    if (!self || (which == 2 ? wrapper_arguments(c, name, argc - 1, keywords, 0, 0) : no_arguments(c, SPY_INT, name, argc - 1, keywords))) return NULL;
     if (which == 1) return spy_bool(c, 1);
     SPYValue *value = self->type == SPY_BOOL ? spy_int(c, self->as.integer_data.small) : spy_retain(self);
     if (which == 2 || !value) return value;
