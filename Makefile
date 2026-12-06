@@ -26,7 +26,7 @@ ifeq ($(shell uname -s),Linux)
 LDLIBS += -ldl
 endif
 
-.PHONY: all test sanitize test-gc-stress bench clean upstream test-cython cython-report cython-dynamic-report install docs oracle test-binding test-javascript wasm test-spec test-spec-oracle test-build test-build-oracle tla-tools test-tla test-tla-oracle tla-coverage libfuzzer fuzz fuzz-replay coverage test-rust rust-vendor test-go go-vendor test-java java-native test-dotnet dotnet-native
+.PHONY: all test sanitize test-gc-stress test-nesting bench clean upstream test-cython cython-report cython-dynamic-report install docs oracle test-binding test-javascript wasm test-spec test-spec-oracle test-build test-build-oracle tla-tools test-tla test-tla-oracle tla-coverage libfuzzer fuzz fuzz-replay coverage test-rust rust-vendor test-go go-vendor test-java java-native test-dotnet dotnet-native
 all: bin/spy bin/spyc spy-worker libspy.a libspy-std.a
 
 bin/spy: $(OBJDIR)/cli.o $(OBJDIR)/spy-std.o $(OBJDIR)/spy.o
@@ -482,6 +482,17 @@ test-gc-stress:
 	mkdir -p $(GC_STRESS_DIR)
 	$(CC) $(CFLAGS) -DSPY_GC_STRESS=$(GC_STRESS) tests/run-spec.c spy.c $(LDLIBS) -o $(GC_STRESS_DIR)/run-spec
 	SPY_TEST_TIMEOUT=600 python3 tests/spec_runner.py $(GC_STRESS_DIR)/run-spec --strict
+
+# The specification suite and the C API tests built so that a machine started
+# while another runs, with no host function called between them, aborts: a
+# Python call re-entering the evaluator from C cannot pause there.
+NESTING_DIR = $(OBJDIR)/nesting
+test-nesting: examples/fib.so
+	mkdir -p $(NESTING_DIR)
+	$(CC) $(CFLAGS) -DSPY_NESTING_CHECK tests/run-spec.c spy.c $(LDLIBS) -o $(NESTING_DIR)/run-spec
+	$(CC) $(CFLAGS) -DSPY_NESTING_CHECK tests/api.c spy-std.c spy.c $(LDLIBS) -o $(NESTING_DIR)/api
+	$(NESTING_DIR)/api examples/fib.so
+	python3 tests/spec_runner.py $(NESTING_DIR)/run-spec --strict
 
 # Line and branch coverage of make test and the package tests, with clang:
 # code no test executes is code no sanitizer run has checked, so every line of

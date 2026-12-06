@@ -415,6 +415,10 @@ struct SPYContext {
     struct Events *events;
     SPYValue *hash_call;
     int buffer_flags;
+    SPYValue *printer, *displayer;
+#ifdef SPY_NESTING_CHECK
+    size_t hosts, machine_hosts;
+#endif
 };
 enum { SET_LAZY_IMPORTS, SET_LAZY_FILTER, SET_FIRSTITER, SET_FINALIZER, SET_ORIGIN_DEPTH, SET_UNRAISABLE, SET_TRACE, SET_PROFILE };
 static SPYValue *special_method(SPYContext *, SPYValue *, const char *);
@@ -1489,6 +1493,13 @@ static void schedule_collection(SPYContext *c) {
 #ifdef SPY_GC_STRESS
     c->collect_due = c->collection_limit != 0;
     c->collect_listed = c->listed + SPY_GC_STRESS;
+#endif
+}
+static ALWAYS_INLINE void hosting(SPYContext *c, int turn) {
+#ifdef SPY_NESTING_CHECK
+    c->hosts += (size_t)turn;
+#else
+    (void)c; (void)turn;
 #endif
 }
 static ALWAYS_INLINE int stress_waits(SPYContext *c) {
@@ -14050,17 +14061,17 @@ static int type_field(const char *name) {
 }
 static SPYValue *class_getter(SPYContext *c, SPYValue *v, const char *name) {
     SPYValue *meta = v->as.map.meta, *found = meta ? instance_lookup(meta, name) : NULL, *value = found;
-    if (!data_descriptor_get(found) && (value = class_lookup(v, name)) == NULL) value = found;
+    if (!data_descriptor_get(found) && (value = instance_lookup(v, name)) == NULL) value = found;
     if (!value || !(value->type == SPY_INSTANCE || (value == found && value->type == SPY_PROPERTY))) return NULL;
-    if ((type_field(name) && !(value == found && data_descriptor_get(found) && !type_answers(c, v, name)) && !own_doc(name, v, value)) ||
-        (value != found ? builtin_slot_before(c, v, name) != NULL :
-                                    !data_descriptor_get(found) && builtin_descriptor_lookup(c, v, name))) return NULL;
+    int answers = value == found && (data_descriptor_get(found) || renamed_by_meta(c, v, name));
+    if ((type_field(name) && !(answers && !type_answers(c, v, name)) && !own_doc(name, v, value)) ||
+        (value != found ? builtin_slot_before(c, v, name) != NULL : !answers && builtin_descriptor_lookup(c, v, name))) return NULL;
     return python_getter(c, value) ? value : NULL;
 }
 static void getter_args(SPYContext *c, SPYValue *v, const char *name, SPYValue **args) {
     SPYValue *meta = v->type == SPY_CLASS ? v->as.map.meta : NULL;
-    if (v->type == SPY_CLASS && !(meta && class_lookup(meta, name) == args[0] &&
-                                   (data_descriptor_get(args[0]) || class_lookup(v, name) != args[0]))) {
+    if (v->type == SPY_CLASS && !(meta && instance_lookup(meta, name) == args[0] &&
+                                   (data_descriptor_get(args[0]) || instance_lookup(v, name) != args[0]))) {
         args[1] = spy_retain(c->none); args[2] = spy_retain(v);
     } else { args[1] = spy_retain(v); args[2] = spy_retain(meta ? meta : v->as.map.parent); }
 }
@@ -17861,7 +17872,7 @@ static void compile_statement(SPYContext *c, Program *p, Node *n) {
     }
     switch (n->kind) {
     case N_EXPR:
-        if (p->display) emit(c, p, BC_DISPLAY, n, 0);
+        if (p->display) { emit(c, p, BC_DISPLAY, n, 0); emit(c, p, BC_CALLN, n, 1); }
         emit(c, p, BC_POP, n, 0); break;
     case N_ASSIGN:
         if (n->op != '=') {
@@ -20016,6 +20027,10 @@ static NO_INLINE SPYValue *callk_keywords(SPYContext *c, Machine *m, SPYValue *f
         return NULL;
     }
     if (m && !keywords && is_builtin(fn, B_IMPORT) && import_plain(argc, argv)) return importk(c, m, argc, argv, k, ctx);
+    if (m && !keywords && argc <= COMPARE_ARGS) {
+        SPYValue *args = parts_tuple(c, argc, argv);
+        return args ? step_callk(c, m, spy_retain(fn), args, k, ctx) : k(c, m, ctx, NULL);
+    }
     SPYValue *result = keywords ? call_keywords(c, fn, argc, argv, keywords) : call(c, fn, argc, argv);
     release_all(argc, argv);
     return k(c, m, ctx, result);
@@ -20111,7 +20126,10 @@ static SPYValue *call_keywords(SPYContext *c, SPYValue *fn, size_t argc, SPYValu
         fn->as.function.def->kind != S_COMPREHENSION) {
         result = call_function(c, fn, argc, argv, keywords);
     } else if (fn->type == SPY_NATIVE && fn->as.native.kwcall) {
+        int host = fn->as.native.host == 1;
+        hosting(c, host);
         result = fn->as.native.kwcall(c, argc, argv, keywords, fn->as.native.data);
+        hosting(c, -host);
     } else if (fn->type == SPY_BOUND_METHOD && (!keywords || !keywords->as.map.len || keyword_method(fn->as.bound.method))) {
         result = call_method(c, fn->as.bound.self, fn->as.bound.method, fn->as.bound.name, argc, argv, keywords);
     } else if (fn->type == SPY_NATIVE || fn->type == SPY_BOUND_METHOD) {
@@ -20124,7 +20142,12 @@ static SPYValue *call_keywords(SPYContext *c, SPYValue *fn, size_t argc, SPYValu
             if (name) errorf(c, "TypeError", "%s() takes no keyword arguments", name->as.string.data);
             release(name);
         }
-        else result = fn->as.native.call(c, argc, argv, fn->as.native.data);
+        else {
+            int host = fn->as.native.host == 1;
+            hosting(c, host);
+            result = fn->as.native.call(c, argc, argv, fn->as.native.data);
+            hosting(c, -host);
+        }
     } else if (fn->type == SPY_STATICMETHOD) {
         result = call_keywords(c, fn->as.wrapper.function, argc, argv, keywords);
     } else if (builtin_classmethod(fn)) {
@@ -20409,7 +20432,9 @@ static SPYValue *host_continued(SPYContext *c, Machine *m, SPYValue *state, SPYV
     c->k_host = NULL;
     if (c->stopped) { spy_release(result); spy_release(state); return NULL; }
     c->k_machine = m; c->k_entries = c->entries;
+    hosting(c, 1);
     result = k(c, result, state);
+    hosting(c, -1);
     c->k_machine = machine; c->k_entries = entries;
     return result;
 }
@@ -20718,10 +20743,20 @@ static int gc_natives(SPYContext *c, SPYValue *module) {
 }
 enum { SYS_EXCEPTION, SYS_GETRECURSIONLIMIT, SYS_SETRECURSIONLIMIT, SYS_GET_INT_MAX_STR_DIGITS, SYS_WRITE, SYS_FLUSH, SYS_GETFRAME, SYS_FRAME_MODULE,
        SYS_GETREFCOUNT, SYS_GETALLOCATEDBLOCKS };
+static SPYValue *loaded(SPYContext *c, const char *name) {
+    hosting(c, 1);
+    SPYValue *source = c->loader(c, c->loader_data, name);
+    hosting(c, -1);
+    return source;
+}
 static int output_flush(SPYContext *c, int error) {
     int own = error && c->error_write;
     SPYFlush flush = own ? c->error_flush : c->flush;
-    if (!flush || !flush(c, own ? c->error_data : c->write_data)) return 0;
+    if (!flush) return 0;
+    hosting(c, 1);
+    int failed = flush(c, own ? c->error_data : c->write_data);
+    hosting(c, -1);
+    if (!failed) return 0;
     spy_error(c, "OSError", "output flush failed");
     return -1;
 }
@@ -20934,16 +20969,16 @@ static SPYValue *module_begin(SPYContext *c, const char *name, SPYValue **unit_o
     Buffer filename = {.ctx = c};
     if (!init) {
         Buffer probe = {.ctx = c};
-        if (!puts_buffer(&probe, name) && !puts_buffer(&probe, ".__init__")) source = c->loader(c, c->loader_data, probe.data);
+        if (!puts_buffer(&probe, name) && !puts_buffer(&probe, ".__init__")) source = loaded(c, probe.data);
         mem_free(probe.data);
         package = source != NULL;
-        if (!source && !c->error_type[0]) source = c->loader(c, c->loader_data, name);
+        if (!source && !c->error_type[0]) source = loaded(c, name);
         if (!source && !c->error_type[0] && (builtin = host_module(c, name)) < c->host_modules_len) init = c->host_modules[builtin].init;
     }
     if (!init) {
         if (!source && !c->error_type[0]) {
             Buffer probe = {.ctx = c};
-            SPYValue *marker = puts_buffer(&probe, name) || puts_buffer(&probe, ".__namespace__") ? NULL : c->loader(c, c->loader_data, probe.data);
+            SPYValue *marker = puts_buffer(&probe, name) || puts_buffer(&probe, ".__namespace__") ? NULL : loaded(c, probe.data);
             mem_free(probe.data);
             package = namespace = marker != NULL;
             spy_release(marker);
@@ -20996,7 +21031,10 @@ static SPYValue *module_begin(SPYContext *c, const char *name, SPYValue **unit_o
     spy_release(module_name);
     if (unit) { *unit_out = unit; *parent_out = parent; return module; }
     if (init) {
-        if (init(c, module) && !c->error_type[0]) errorf(c, "SystemError", "initialization of %s failed without raising an exception", name);
+        hosting(c, 1);
+        int failed = init(c, module);
+        hosting(c, -1);
+        if (failed && !c->error_type[0]) errorf(c, "SystemError", "initialization of %s failed without raising an exception", name);
         if (!c->error_type[0] && name_local(module, "__path__")) name_set(c, module, "__package__", name_local(module, "__name__"));
     }
     return module_finish(c, name, module, parent, c->error_type[0] != 0);
@@ -22736,6 +22774,14 @@ static SPYValue *breakpoint_builtin(SPYContext *c, size_t argc, SPYValue *const 
         if (c->error_type[0] && !error_is(c, "AttributeError")) return NULL;
         spy_clear_error(c);
         return spy_error(c, "RuntimeError", "lost sys.breakpointhook");
+    }
+    Machine *m = step_machine(c);
+    if (m && argc < 9) {
+        SPYValue *args[9];
+        for (size_t i = 0; i < argc; i++) args[i] = spy_retain(argv[i]);
+        SPYValue *result = callk_keywords(c, m, hook, argc, args, keywords, unchanged, NULL);
+        spy_release(hook);
+        return result;
     }
     SPYValue *result = call_keywords(c, hook, argc, argv, keywords);
     spy_release(hook);
@@ -24708,32 +24754,31 @@ static SPYValue *sys_module(SPYContext *c) {
     SPYValue *sys = name_local(c->modules, "sys");
     return sys && sys->type == SPY_MODULE ? sys : NULL;
 }
-static NO_INLINE int display_value(SPYContext *c, SPYValue *value) {
-    SPYValue *loaded = sys_module(c);
-    if (loaded) {
-        SPYValue *hook = name_local(loaded, "displayhook");
-        if (!hook) { spy_error(c, "RuntimeError", "lost sys.displayhook"); return -1; }
-        spy_release(call(c, hook, 1, &value));
-        return c->error_type[0] ? -1 : 0;
-    }
-    if (value->type == SPY_NONE) return 0;
-    if (name_set(c, c->builtins, "_", c->none)) return -1;
-    SPYValue *text = spy_repr(c, value);
-    if (!text) return -1;
-    SPYValue *sys = sys_module(c), *file = sys ? spy_retain(name_local(sys, "stdout")) : NULL, *newline = NULL;
-    if (sys) {
-        if (!file) spy_error(c, "RuntimeError", "lost sys.stdout");
-        else if (file->type != SPY_NONE && !print_text(c, file, text) && (newline = spy_string(c, "\n", 1)))
-            print_text(c, file, newline);
-        spy_release(file); spy_release(newline);
-    } else if (!output_write(c, 0, text->as.string.data, text->as.string.len)) output_write(c, 0, "\n", 1);
-    spy_release(text);
-    return c->error_type[0] ? -1 : name_set(c, c->builtins, "_", value);
+static SPYValue *display_printed(SPYContext *c, Machine *m, SPYValue *value, SPYValue *result) {
+    (void)m;
+    int failed = !result || name_set(c, c->builtins, "_", value);
+    spy_release(result); spy_release(value);
+    return failed ? NULL : spy_none(c);
 }
-static NO_INLINE SPYValue *display_call(SPYContext *c, Machine *m, SPYValue *value, SPYValue **env) {
-    SPYValue *sys = sys_module(c), *hook = sys ? name_local(sys, "displayhook") : NULL;
-    if (hook && machine_function(c, hook)) return (*env = function_env(c, hook, 1, &value, NULL, 1)) ? spy_retain(hook) : NULL;
-    if (!display_value(c, value)) machine_push(c, m, spy_none(c));
+static SPYValue *display_shown(SPYContext *c, Machine *m, SPYValue *value, SPYValue *text) {
+    SPYValue *args = text ? parts_tuple(c, 1, &text) : NULL;
+    if (!args) { spy_release(value); return NULL; }
+    return step_callk(c, m, spy_retain(c->printer), args, display_printed, value);
+}
+static SPYValue *display_builtin(SPYContext *c, size_t argc, SPYValue *const *argv, void *data) {
+    (void)argc; (void)data;
+    Machine *m = step_machine(c);
+    SPYValue *sys = sys_module(c), *value = argv[0];
+    if (sys) {
+        SPYValue *hook = name_local(sys, "displayhook");
+        return hook ? callk(c, m, hook, 1, (SPYValue *[]){spy_retain(value)}, unchanged, NULL) : spy_error(c, "RuntimeError", "lost sys.displayhook");
+    }
+    if (value->type == SPY_NONE) return spy_none(c);
+    SPYValue *args = name_set(c, c->builtins, "_", c->none) ? NULL : tuple_of(c, 1, &value);
+    return args ? step_callk(c, m, spy_retain(c->field_calls[0]), args, display_shown, spy_retain(value)) : NULL;
+}
+static SPYValue *display_step(SPYContext *c, Machine *m, SPYValue *value) {
+    if (!machine_push(c, m, spy_retain(c->displayer))) return value;
     spy_release(value);
     return NULL;
 }
@@ -32982,6 +33027,7 @@ static NO_INLINE Machine *contains_returned(SPYContext *c, Machine *m, Instructi
     return m;
 }
 static Call *operator_enter(SPYContext *, Machine *, SPYValue *, size_t, SPYValue **, size_t, SPYValue *const *);
+static Call *proxy_enter(SPYContext *, Machine *, int, SPYValue *, SPYValue *, SPYValue *);
 static NO_INLINE int compare_found(SPYContext *c, Machine *m, SPYValue *marker, int op, SPYValue *result, Call **call, SPYValue **operands) {
     int phase = 0, found = 0, length = 0, negated;
     while (m->stack[m->len - 1] == c->unbound) { spy_release(machine_pop(m)); phase++; }
@@ -32996,6 +33042,9 @@ static NO_INLINE int compare_found(SPYContext *c, Machine *m, SPYValue *marker, 
         if (result == c->not_implemented && phase) {
             spy_release(result);
             test = comparison_declined(c, op, a, b);
+        } else if (result == c->not_implemented && b->type == SPY_MAPPINGPROXY && (op == T_EQ || op == T_NE)) {
+            spy_release(result); test = NULL;
+            *call = proxy_enter(c, m, op, a, b, marker);
         } else if (result == c->not_implemented && (function = rich_entry(c, b, rich_reflected[rich_kind(op)], &negated))) {
             SPYValue *args[] = {spy_retain(b), spy_retain(a)};
             spy_release(result); test = NULL;
@@ -33024,6 +33073,19 @@ static NO_INLINE Call *operator_enter(SPYContext *c, Machine *m, SPYValue *funct
     if ((env = function_env(c, function, argc, args, NULL, 1))) {
         Call *call = call_enter(c, spy_retain(function), env, m);
         if (call) { call->m.outermost = CALL_OPERATOR; return call; }
+    }
+fail:
+    machine_cut(m, len);
+    return NULL;
+}
+static NO_INLINE Call *proxy_enter(SPYContext *c, Machine *m, int op, SPYValue *a, SPYValue *b, SPYValue *marker) {
+    size_t len = m->len;
+    SPYValue *pushed[] = {a, b, c->unbound, marker}, *compared;
+    for (size_t i = 0; i < 4; i++)
+        if (machine_push(c, m, spy_retain(pushed[i]))) goto fail;
+    if ((compared = proxy_compared(c, spy_retain(b), a))) {
+        Call *call = compare_enter(c, m, compared, spy_retain(a), rich_kind(op), CALL_OPERATOR);
+        if (call) return call;
     }
 fail:
     machine_cut(m, len);
@@ -33983,6 +34045,12 @@ static NO_INLINE SPYValue *bool_call(SPYContext *c, Machine *m, SPYValue *v, SPY
     machine_cut(m, m->len - (size_t)length - 1);
     return NULL;
 }
+static SPYValue *init_returned(SPYContext *c, Machine *m, SPYValue *ctx, SPYValue *result) {
+    (void)m; (void)ctx;
+    if (result && result->type != SPY_NONE) errorf(c, "TypeError", "__init__() should return None, not '%s'", type_name(result));
+    spy_release(result);
+    return c->error_type[0] ? NULL : c->stepped;
+}
 static SPYValue *constructed(SPYContext *c, Machine *m, SPYValue *cls, SPYValue *args, SPYValue *keywords, SPYValue *result, SPYValue **env) {
     SPYValue *init = (result->type == SPY_INSTANCE && subclass(result->as.map.parent, cls)) ||
                      (result->type == SPY_CLASS && subclass(value_class(c, result), cls)) ? special_method(c, result, "__init__") : NULL;
@@ -34002,11 +34070,9 @@ static SPYValue *constructed(SPYContext *c, Machine *m, SPYValue *cls, SPYValue 
         consume(c, m, B_EXTEND, init, -1, NULL, spy_retain(args->as.seq.items[0]), NULL);
         if (m->block_len == blocks) machine_push(c, m, instance);
         else { m->blocks[m->block_len - 1].consumer->instance = instance; c->consuming = 1; }
-    } else {
-        SPYValue *value = keywords ? call_keywords(c, init, argc, args->as.seq.items, keywords) : call(c, init, argc, args->as.seq.items);
-        if (value && value->type != SPY_NONE) errorf(c, "TypeError", "__init__() should return None, not '%s'", type_name(value));
-        spy_release(value);
-    }
+    } else if (!keywords && argc <= COMPARE_ARGS) {
+        step_callk(c, m, spy_retain(init), spy_retain(args), init_returned, NULL);
+    } else init_returned(c, m, NULL, call_keywords(c, init, argc, args->as.seq.items, keywords));
     spy_release(init); spy_release(args); spy_release(keywords);
     return function;
 }
@@ -34361,7 +34427,7 @@ static SPYValue *class_new_call(SPYContext *c, Machine *m, SPYValue **env) {
             return !ctx || class_inited(c, m, ctx) != c->stepped || c->k_fn ? NULL : machine_pop(m);
         }
         SPYValue *function = constructed(c, m, spy_retain(meta), args, keywords ? spy_retain(keywords) : NULL, cls, env);
-        if (!function) return c->error_type[0] ? NULL : machine_pop(m);
+        if (!function) return c->error_type[0] || c->k_fn ? NULL : machine_pop(m);
         c->entering_init = function; c->entering_kind = CALL_INIT;
         spy_release(function);
         return spy_retain(meta);
@@ -34889,7 +34955,10 @@ static NO_INLINE Machine *checked_returned(SPYContext *c, Machine *m, Instructio
     if (v->type == SPY_TUPLE || v->type == SPY_DICT) {
         SPYValue *keywords = v->type == SPY_DICT ? v : NULL;
         if (keywords) v = machine_pop(m);
-        if (!(function = constructed(c, m, machine_pop(m), v, keywords, result, &env))) return m;
+        if (!(function = constructed(c, m, machine_pop(m), v, keywords, result, &env))) {
+            if (c->k_fn) c->consuming = 1;
+            return m;
+        }
         Call *call = call_enter(c, function, env, m);
         if (!call) return m;
         call->m.outermost = CALL_INIT;
@@ -36218,8 +36287,7 @@ static HOT Result run_steps(SPYContext *c, Machine *m, SPYValue *sent, SPYValue 
             if (!a && !c->error_type[0]) goto consume_generator;
             break;
         CASE(BC_DISPLAY)
-            if ((value = display_call(c, m, machine_pop(m), &callee_env))) goto enter_call;
-            break;
+            machine_push(c, m, display_step(c, m, machine_pop(m))); break;
         CASE(BC_ASSERT)
             a = ins->arg ? machine_pop(m) : NULL;
             raise_assertion(c, a);
@@ -36957,11 +37025,26 @@ static HOT Result run_steps(SPYContext *c, Machine *m, SPYValue *sent, SPYValue 
 #undef NEXT_RELEASE
 #undef YIELD
 #undef THREADED
+#ifdef SPY_NESTING_CHECK
+static void nested_machine(SPYContext *c) {
+    fprintf(stderr, "spy: a machine started inside another without a host function between them, at line %zu\n",
+            c->frame_line ? *c->frame_line : c->line);
+    abort();
+}
+#endif
 static ALWAYS_INLINE Result run_machine(SPYContext *c, Machine *m, SPYValue *sent, SPYValue *thrown,
                                         size_t argc, SPYValue *const *argv) {
+#ifdef SPY_NESTING_CHECK
+    size_t hosts = c->machine_hosts;
+    if (c->machines && c->hosts <= hosts && !c->settings[SET_TRACE] && !c->settings[SET_PROFILE]) nested_machine(c);
+    c->machine_hosts = c->hosts;
+#endif
     c->machines++;
     Result r = run_steps(c, m, sent, thrown, argc, argv);
     c->machines--;
+#ifdef SPY_NESTING_CHECK
+    c->machine_hosts = hosts;
+#endif
     return r;
 }
 static SPYValue *generator_send_args(SPYContext *c, SPYValue *g, SPYValue *sent, SPYValue *thrown,
@@ -46806,6 +46889,7 @@ SPYContext *spy_context_new(void) {
         if (i == B_HASH) c->hash_call = spy_retain(v);
         if (i == B_ASCII) c->ascii_field = spy_retain(v);
         if (i == B_LEN) c->pattern_len = spy_retain(v);
+        if (i == B_PRINT) c->printer = spy_retain(v);
         int status = name_set(c, c->builtins, names[i], v);
         spy_release(v);
         if (status) goto fail;
@@ -47046,6 +47130,9 @@ SPYContext *spy_context_new(void) {
         spy_release(v);
         if (status) { spy_release(module); goto fail; }
     }
+    if (!(c->displayer = value_new(c, SPY_NATIVE))) { spy_release(module); goto fail; }
+    c->displayer->as.native.call = display_builtin; c->displayer->as.native.host = 2;
+    if (!(c->displayer->as.native.name = spy_string(c, "displayhook", 11))) { spy_release(module); goto fail; }
     static const int iterator_natives[] = {B_MAP, B_ZIP, B_ENUMERATE, B_FILTER, B_REVERSED};
     c->iterator_types[IT_ITERATOR] = spy_retain(c->types[SPY_ITERATOR]);
     c->iterator_types[IT_TEMPLATE] = spy_retain(c->types[SPY_TEMPLATE_ITERATOR]);
@@ -47248,7 +47335,10 @@ static int output_write(SPYContext *c, int error, const char *text, size_t n) {
     if (c->output_limit && (c->output_used > c->output_limit || n > c->output_limit - c->output_used))
         return halt(c, SPY_STOP_OUTPUT);
     c->output_used += n;
-    if (!write(c, own ? c->error_data : c->write_data, text, n)) return 0;
+    hosting(c, 1);
+    int failed = write(c, own ? c->error_data : c->write_data, text, n);
+    hosting(c, -1);
+    if (!failed) return 0;
     spy_error(c, "OSError", "output failed");
     return -1;
 }
@@ -47277,7 +47367,11 @@ int spy_set_argv(SPYContext *c, size_t argc, const char *const *argv, size_t ori
 }
 void spy_set_policy(SPYContext *c, SPYPolicy policy, void *data) { c->policy = policy; c->policy_data = data; }
 int spy_policy_check(SPYContext *c, const char *event, SPYValue *args) {
-    if (!c->policy || (!c->policy(c, c->policy_data, event, args) && !c->error_type[0])) return 0;
+    if (!c->policy) return 0;
+    hosting(c, 1);
+    int refused = c->policy(c, c->policy_data, event, args);
+    hosting(c, -1);
+    if (!refused && !c->error_type[0]) return 0;
     errorf(c, "PermissionError", "%s is not allowed by the host policy", event);
     return -1;
 }
@@ -47437,7 +47531,9 @@ static SPYValue *input_builtin(SPYContext *c, size_t argc, SPYValue *const *argv
         if (status || c->error_type[0]) return NULL;
         if (output_flush(c, 0)) return NULL;
     }
+    hosting(c, 1);
     SPYValue *line = c->read_line ? c->read_line(c, c->read_data) : NULL;
+    hosting(c, -1);
     if (!line) return c->error_type[0] ? NULL : spy_error(c, "EOFError", "EOF when reading a line");
     if (line->type != SPY_STRING) {
         errorf(c, "TypeError", "input reader returned %s, not str", type_name(line));

@@ -35,6 +35,16 @@ jobs:
           python-version: '3.15'
       - run: make CC=${{ matrix.compiler }} sanitize
 
+  # No Python call re-enters the evaluator from C (make test-nesting).
+  nesting:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.15'
+      - run: make CC=clang test-nesting
+
   # Every line of the engine must run under the tests (tools/coverage.py).
   coverage:
     runs-on: macos-latest

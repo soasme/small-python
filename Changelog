@@ -4,6 +4,8 @@ Unreleased (0.11.1):
   tests: 2-27% faster and about 400 KB larger; CONFIG_PGO=n builds it plain
 - more behaviours follow CPython 3.15: iter(memoryview), __buffer__ flags,
   metaclass names, pickling of intrinsic types, and sys._getframe
+- pickling methods, mappingproxy equality inside lists and tuples, and
+  metaclass name descriptors pause like other Python calls again
 
 2026-12-04 0.11.0:
 

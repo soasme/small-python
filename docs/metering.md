@@ -543,7 +543,9 @@ function's `spy_call` and the host's other entry points, such as
 `spy_repr` or `spy_get_attr`, that reach Python methods (a host
 function's `spy_callk` call runs on the machine and pauses). The engine counts
 the activations and pauses only in the outermost one, so a pause due
-inside native code waits until that code returns.
+inside native code waits until that code returns. Only host code opens
+such an activation: `make test-nesting` fails when the engine's own C code
+starts a machine inside another.
 
 While a call is paused, other outermost calls run as usual and stop
 rather than pause. Freeing the context stops a paused call: it unwinds

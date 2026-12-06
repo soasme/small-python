@@ -374,6 +374,13 @@ boundary it can). A value the collector fails to trace then fails a test
 instead of waiting for an unlucky schedule. The suite takes about five
 minutes at the default on an M2.
 
+`make test-nesting` runs the specification suite and the C API tests built
+with `SPY_NESTING_CHECK`. That build aborts with the waiting Python line when
+a machine starts while another runs and no host function, continuation,
+loader, module initializer, output, input or policy callback was called
+between them: the engine's own C code then re-entered the evaluator, and
+the Python call it made could not pause. CI runs it on every push.
+
 #### 2.4.5 Fuzzing and coverage
 
 `make fuzz` runs the libFuzzer targets ([fuzz/README](../fuzz/README)) for
