@@ -35638,7 +35638,8 @@ static NO_INLINE int adapted_call(SPYContext *c, Machine *m, SPYValue *v, SPYVal
             return 2;
         adapters_dropped(m, len - 2);
         if (status == 2) return -1;
-        if (status == 0 && !(item = iterator_next(c, inner))) status = -1;
+        SPYValue *next = status > 0 ? *fn : status ? NULL : iterator_next(c, inner);
+        if (!next) status = -1;
         if (status < 0 && strict && !c->error_type[0]) {
             if (checking) v->as.iterator.index = i + 1;
             else if (zip_ended(c, v, i)) return -1;
@@ -35649,8 +35650,7 @@ static NO_INLINE int adapted_call(SPYContext *c, Machine *m, SPYValue *v, SPYVal
             if (strict) v->as.iterator.index = 0;
             return -1;
         }
-        if (status) item = *fn;
-        if ((*fn = adapted_item(c, v, item))) return 3;
+        if ((*fn = adapted_item(c, v, next))) return 3;
         if (c->error_type[0]) return -1;
     }
 }
