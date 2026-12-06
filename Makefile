@@ -11,7 +11,7 @@ OBJDIR = .obj
 
 # Optional development/build settings, following the QuickJS Makefile style.
 # CONFIG_LTO=y
-# CONFIG_PGO=y
+# CONFIG_PGO=n
 # CONFIG_WERROR=y
 ifdef CONFIG_LTO
 CFLAGS += -flto
@@ -111,17 +111,32 @@ $(OBJDIR)/%.o: %.c spy.h
 	mkdir -p $(dir $@)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
-# Profile-guided optimization with clang: the engine is first built with
-# instrumentation and run over the spec tests, never over bench/programs.
-ifdef CONFIG_PGO
-PGO_DATA = $(OBJDIR)/pgo/spy.profdata
-$(OBJDIR)/spy.o: $(PGO_DATA)
-$(OBJDIR)/spy.o: CFLAGS += -fprofile-instr-use=$(PGO_DATA)
-$(PGO_DATA): spy.c spy.h host.h spy-unicode.h spy-intrinsics.h tests/run-spec.c tests/spec_runner.py
+# The engine is profile-guided: spy.o is built instrumented at its own path
+# (gcc names a profile after its object), the specification tests run on it,
+# never bench/programs, and it is built again with their profile. Without
+# python3 (or, with clang, llvm-profdata), or with CONFIG_PGO=n, it is built
+# plain.
+PGO = $(if $(filter Windows_NT,$(OS)),$(shell cygpath -m $(abspath $(OBJDIR))/pgo),$(abspath $(OBJDIR))/pgo)
+LLVM_PROFDATA ?= $(or $(shell xcrun -f llvm-profdata 2>/dev/null || command -v llvm-profdata),llvm-profdata)
+ifneq ($(findstring clang,$(shell $(CC) --version 2>/dev/null)),)
+PGO_TOOLS = $(and $(shell command -v python3),$(shell command -v $(firstword $(LLVM_PROFDATA))))
+PGO_GEN = -fprofile-instr-generate=$(PGO)/%4m.profraw
+PGO_USE = -fprofile-instr-use=$(PGO)/spy.profdata
+PGO_MERGE = $(LLVM_PROFDATA) merge -o $(OBJDIR)/pgo/spy.profdata $(OBJDIR)/pgo/*.profraw
+else
+PGO_TOOLS = $(shell command -v python3)
+PGO_GEN = -fprofile-generate=$(PGO)
+PGO_USE = -fprofile-use=$(PGO) -fprofile-partial-training
+PGO_MERGE = true
+endif
+ifneq ($(if $(filter n,$(CONFIG_PGO)),,$(PGO_TOOLS)),)
+$(OBJDIR)/spy.o: spy.c spy.h tests/run-spec.c host.h tests/spec_runner.py
 	rm -rf $(OBJDIR)/pgo && mkdir -p $(OBJDIR)/pgo
-	$(CC) $(filter-out -fprofile-instr-use=%,$(CFLAGS)) -fprofile-instr-generate=$(abspath $(OBJDIR))/pgo/%4m.profraw tests/run-spec.c spy.c $(LDLIBS) -o $(OBJDIR)/pgo/run-spec
-	python3 tests/spec_runner.py $(OBJDIR)/pgo/run-spec --strict
-	$(LLVM_PROFDATA) merge -o $@ $(OBJDIR)/pgo/*.profraw
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(PGO_GEN) -c spy.c -o $@
+	$(CC) $(CFLAGS) $(LDFLAGS) $(PGO_GEN) tests/run-spec.c $@ $(LDLIBS) -o $(OBJDIR)/pgo/run-spec
+	python3 tests/spec_runner.py $(OBJDIR)/pgo/run-spec > /dev/null
+	$(PGO_MERGE)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(PGO_USE) -c spy.c -o $@
 endif
 
 $(OBJDIR)/cli.o $(OBJDIR)/run-cython.o $(OBJDIR)/tests/run-spec.o: host.h
@@ -454,7 +469,7 @@ sanitize:
 	$(MAKE) clean
 	mkdir -p $(SANITIZE_DIR)
 	$(CC) $(SANITIZE_CFLAGS) -DREPORT='"$(SANITIZE_DIR)/report"' -c tests/sanitize.c -o $(SANITIZE_DIR)/sanitize.o
-	SPY_TEST_TIMEOUT=600 $(MAKE) CFLAGS='$(SANITIZE_CFLAGS)' LDFLAGS='-fsanitize=$(SANITIZERS) $(SANITIZE_DIR)/sanitize.o' test test-binding; \
+	SPY_TEST_TIMEOUT=600 $(MAKE) CONFIG_PGO=n CFLAGS='$(SANITIZE_CFLAGS)' LDFLAGS='-fsanitize=$(SANITIZERS) $(SANITIZE_DIR)/sanitize.o' test test-binding; \
 	status=$$?; if grep -qv 'Sanitizer failed to allocate 0x' $(SANITIZE_DIR)/report; then cat $(SANITIZE_DIR)/report; exit 1; fi; exit $$status
 
 # The specification suite with an automatic collection at the first point one
@@ -478,12 +493,11 @@ test-gc-stress:
 # runs in one process, since its workers would contend for those counters.
 COVERAGE_DIR = $(abspath $(OBJDIR))/coverage
 COVERAGE_PROFILE = -fprofile-instr-generate=$(COVERAGE_DIR)/%c%4m.profraw -fprofile-update=atomic
-LLVM_PROFDATA ?= llvm-profdata
 LLVM_COV ?= llvm-cov
 coverage:
 	$(MAKE) clean
 	mkdir -p $(COVERAGE_DIR)
-	SPY_OOM_JOBS=1 SPY_TEST_TIMEOUT=600 $(MAKE) CC=clang CFLAGS='-O1 -g -std=c11 $(COVERAGE_PROFILE) -fcoverage-mapping -mllvm -runtime-counter-relocation' \
+	SPY_OOM_JOBS=1 SPY_TEST_TIMEOUT=600 $(MAKE) CONFIG_PGO=n CC=clang CFLAGS='-O1 -g -std=c11 $(COVERAGE_PROFILE) -fcoverage-mapping -mllvm -runtime-counter-relocation' \
 		LDFLAGS='$(COVERAGE_PROFILE)' test test-binding
 	$(LLVM_PROFDATA) merge -o $(COVERAGE_DIR)/all.profdata $(COVERAGE_DIR)/*.profraw
 	$(LLVM_COV) report -instr-profile=$(COVERAGE_DIR)/all.profdata ./bin/spy -object ./bin/spyc -object ./tests/run-spec \

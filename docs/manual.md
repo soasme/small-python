@@ -100,16 +100,19 @@ make CC=clang CONFIG_WERROR=y
 make clean
 make CONFIG_LTO=y
 make clean
-make CC=clang CONFIG_PGO=y
+make CONFIG_PGO=n
 ```
 
 Clean before changing compiler or instrumentation flags. The source language
 remains C11; LTO is an optional compiler/linker optimization, not a dependency.
-`CONFIG_PGO=y` is clang's profile-guided optimization: it first builds an
-instrumented copy of the engine under `.obj/pgo`, runs the specification tests
-on it, merges the profile with `llvm-profdata` (set `LLVM_PROFDATA`, for
-example to `xcrun llvm-profdata` on macOS), and compiles `spy.c` with it. The
-profile comes from the specification tests, never from `bench/programs`.
+
+The engine is profile-guided: `make` builds `spy.o` instrumented, runs the
+specification tests on it, and builds it again with the profile they leave.
+The profile comes from the specification tests, never from `bench/programs`.
+The result is 2 to 27% faster than a plain `-O2` build, and about 400 KB larger,
+since the tests run every part of the engine. It needs python3 to run the tests
+and, with clang, `llvm-profdata` (Xcode has it; `LLVM_PROFDATA` names another);
+without them, or with `CONFIG_PGO=n`, the engine is built plain.
 
 An optional installation uses the conventional `PREFIX` and `DESTDIR` variables:
 

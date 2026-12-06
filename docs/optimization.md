@@ -1678,12 +1678,21 @@ strings: 87.7 ms -> 51.6 ms (CPython 61.2 ms).
 
 ### A profile-guided build
 
-`make CC=clang CONFIG_PGO=y` builds the engine twice: once instrumented,
-to run the specification tests, and once with the profile they leave,
-which tells clang which branches are taken and which functions are hot.
-The profile comes from the specification tests, so the bench programs
-do not train their own build. The engine and its behavior are the same;
-the default build is unchanged.
+`make` builds the engine twice: once instrumented, to run the
+specification tests, and once with the profile they leave, which tells
+the compiler (clang or gcc) which branches are taken and which functions
+are hot. The profile comes from the specification tests, so the bench
+programs do not train their own build. The engine and its behavior are
+the same; `CONFIG_PGO=n` builds it plain.
+
+The tests run every line of the engine, so the profile marks little of it
+cold, and the compiler inlines more: on the M2, `bin/spy` grows from 2.14
+to 2.55 MB. A profile from the bench programs alone gives a smaller binary
+(2.06 MB) that is as fast on them, but 4% slower than plain on code they do
+not run; one from the tests is faster everywhere (a mix of exceptions,
+f-strings, sets and `with` statements: 270 -> 198 ms). Compiling the rarely
+run code for size instead (`-pgo-cold-func-opt=minsize`) makes the bench
+programs 14 to 28% slower.
 
 Wall time on the M2 (median of 15 runs), against CPython 3.15 built
 the default way (`-O3`) and with `--enable-optimizations --with-lto`

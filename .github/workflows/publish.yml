@@ -495,7 +495,7 @@ jobs:
           - { os: macos-15-intel, platform: macos-x86_64 }
           - { os: windows-latest, platform: windows-x86_64, ldflags: -static, exe: .exe }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 30
     defaults:
       run:
         shell: bash

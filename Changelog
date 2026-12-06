@@ -1,6 +1,7 @@
 Unreleased (0.11.1):
 
-- a smaller engine: bin/spy is 48 KB smaller on macOS arm64
+- make builds the engine profile-guided, trained on the specification
+  tests: 2-27% faster and about 400 KB larger; CONFIG_PGO=n builds it plain
 - more behaviours follow CPython 3.15: iter(memoryview), __buffer__ flags,
   metaclass names, pickling of intrinsic types, and sys._getframe
 
