@@ -6,6 +6,10 @@ Unreleased (0.11.1):
   metaclass names, pickling of intrinsic types, and sys._getframe
 - pickling methods, mappingproxy equality inside lists and tuples, and
   metaclass name descriptors pause like other Python calls again
+- builtins called back by map, filter, next and sort keys, and the
+  unraisable and async generator hooks, pause like other Python calls
+- an exception a weakref callback raises is reported after the callbacks it
+  set off and before the next statement, as in CPython
 
 2026-12-04 0.11.0:
 

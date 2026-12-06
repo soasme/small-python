@@ -1566,6 +1566,14 @@ def _object_reduce_newobj(obj):
     return newobj, newargs, state, listitems, dictitems
 
 
+def _generator_send(generator, value):
+    return generator.send(value)
+
+
+def _generator_throw(generator, *args):
+    return generator.throw(*args)
+
+
 def _object_common_reduce(obj, protocol, base):
     if protocol >= 2:
         return _object_reduce_newobj(obj)

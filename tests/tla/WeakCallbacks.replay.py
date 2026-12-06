@@ -3,6 +3,7 @@
 from harness import host
 
 host.disable_automatic_collection()
+host.set_unraisable_hook(lambda error: log.append("reported"))
 
 FIELDS = ("program", "outcome")
 CASES = ""  # filled in by tests/tla_check.py, with walks() and states()

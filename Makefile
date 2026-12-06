@@ -491,8 +491,10 @@ test-nesting: examples/fib.so
 	mkdir -p $(NESTING_DIR)
 	$(CC) $(CFLAGS) -DSPY_NESTING_CHECK tests/run-spec.c spy.c $(LDLIBS) -o $(NESTING_DIR)/run-spec
 	$(CC) $(CFLAGS) -DSPY_NESTING_CHECK tests/api.c spy-std.c spy.c $(LDLIBS) -o $(NESTING_DIR)/api
+	$(CC) $(CFLAGS) -DSPY_NESTING_CHECK cli.c spy-std.c spy.c $(LDLIBS) -o $(NESTING_DIR)/spy
 	$(NESTING_DIR)/api examples/fib.so
 	python3 tests/spec_runner.py $(NESTING_DIR)/run-spec --strict
+	$(PYTHON) tests/std.py $(NESTING_DIR)/spy
 
 # Line and branch coverage of make test and the package tests, with clang:
 # code no test executes is code no sanitizer run has checked, so every line of

@@ -415,7 +415,8 @@ struct SPYContext {
     struct Events *events;
     SPYValue *hash_call;
     int buffer_flags;
-    SPYValue *printer, *displayer;
+    SPYValue *printer, *displayer, *unraisables;
+    size_t weak_popped;
 #ifdef SPY_NESTING_CHECK
     size_t hosts, machine_hosts;
 #endif
@@ -1248,14 +1249,17 @@ static int weak_push(SPYContext *c, SPYValue ***items, size_t *len, size_t *cap,
     return 0;
 }
 static SPYValue *name_local(SPYValue *, const char *);
+static int unraisable_due(SPYContext *);
+static void unraisables_reported(SPYContext *);
 static void attend(SPYContext *c) {
-    if (c->weak_calls_len || c->finalize_calls_len || c->stopped) c->quiet_unit = NULL;
+    if (c->weak_calls_len || c->finalize_calls_len || unraisable_due(c) || c->stopped) c->quiet_unit = NULL;
     if (!c->weak_calls_len) c->weak_first = 0;
 }
 static int weak_next(SPYContext *c) { return c->weak_calls_len && (c->weak_first || !c->finalize_calls_len); }
 static SPYValue *weak_pop(SPYContext *c) {
     SPYValue *ref = c->weak_calls[0];
     memmove(c->weak_calls, c->weak_calls + 1, --c->weak_calls_len * sizeof(*c->weak_calls));
+    c->weak_popped++;
     return ref;
 }
 static void weak_dead(SPYContext *c, SPYValue *v, int collecting) {
@@ -15351,6 +15355,32 @@ static SPYValue *search_result(SPYContext *c, int method, SPYValue *seq, size_t 
     }
     return spy_none(c);
 }
+static SPYValue *method_call(SPYContext *, SPYValue *, int, SPYValue *, size_t, SPYValue *const *);
+static SPYValue *callk(SPYContext *, Machine *, SPYValue *, size_t, SPYValue **, Continuation, SPYValue *);
+static int unhooked(SPYContext *c, SPYValue *v) {
+    return v->type == SPY_ASYNC_GENERATOR && !v->as.generator.hooked && c->settings[SET_FIRSTITER];
+}
+static void hooked_now(SPYContext *c, SPYValue *g) {
+    g->as.generator.hooked = 1;
+    g->as.generator.origin = spy_retain(c->settings[SET_FINALIZER]);
+}
+static SPYValue *first_iterated(SPYContext *c, Machine *m, SPYValue *g, Continuation k, SPYValue *state) {
+    hooked_now(c, g);
+    return callk(c, m, c->settings[SET_FIRSTITER], 1, (SPYValue *[]){spy_retain(g)}, k, state);
+}
+static SPYValue *first_stepped(SPYContext *c, Machine *m, SPYValue *state, SPYValue *result) {
+    (void)m; (void)state;
+    int called = result != NULL;
+    spy_release(result);
+    return called ? c->stepped : NULL;
+}
+static SPYValue *asyncgen_hooked(SPYContext *c, Machine *m, SPYValue *state, SPYValue *result) {
+    (void)m;
+    SPYValue **items = state->as.seq.items;
+    SPYValue *value = result ? method_call(c, items[0], (int)items[1]->as.integer_data.small, NULL, items[2]->as.seq.len, items[2]->as.seq.items) : NULL;
+    spy_release(result); spy_release(state);
+    return value;
+}
 static SPYValue *method_call(SPYContext *c, SPYValue *self, int method, SPYValue *name, size_t argc, SPYValue *const *argv) {
     switch (method) {
     case M_FRAME_CLEAR:
@@ -15437,15 +15467,11 @@ static SPYValue *method_call(SPYContext *c, SPYValue *self, int method, SPYValue
     case M_ANEXT: case M_ASEND: case M_ATHROW: case M_ACLOSE: {
         if ((method == M_ASEND && argc != 1) || (method == M_ATHROW && (argc < 1 || argc > 3)) ||
             ((method == M_ANEXT || method == M_ACLOSE) && argc)) break;
-        if (self->type == SPY_ASYNC_GENERATOR && !self->as.generator.hooked) {
-            self->as.generator.hooked = 1;
-            self->as.generator.origin = retain(c->settings[SET_FINALIZER]);
-            if (c->settings[SET_FIRSTITER]) {
-                SPYValue *result = call(c, c->settings[SET_FIRSTITER], 1, &self);
-                if (!result) return NULL;
-                release(result);
-            }
+        if (unhooked(c, self)) {
+            SPYValue *args = tuple_of(c, argc, argv), *state = args ? parts_tuple(c, 3, (SPYValue *[]){retain(self), int_value(c, method), args}) : NULL;
+            return state ? first_iterated(c, step_machine(c), self, asyncgen_hooked, state) : NULL;
         }
+        if (self->type == SPY_ASYNC_GENERATOR && !self->as.generator.hooked) hooked_now(c, self);
         SPYValue *args = value_new(c, SPY_TUPLE);
         if (!args) return NULL;
         for (size_t i = 0; i < argc && !c->error_type[0]; i++) sequence_append(c, args, argv[i]);
@@ -18343,9 +18369,9 @@ static NO_INLINE int tick_full(SPYContext *c, Frame *f, size_t line, int machine
         spy_release(g);
         finalize_ahead(c, waiting);
     }
-    int machined = machine && (weak_next(c) ? weak_machined(c) : c->finalize_calls_len && finalizer(c) != NULL);
+    int machined = machine && ((unraisable_due(c) && !finalizers_wait(c)) || (weak_next(c) ? weak_machined(c) : c->finalize_calls_len && finalizer(c) != NULL));
     if (machined && machine < TICK_DEFER) return 1;
-    if (!machined && (c->weak_calls_len || c->finalize_calls_len)) weak_callbacks(c);
+    if (!machined && (c->weak_calls_len || c->finalize_calls_len || unraisable_due(c))) weak_callbacks(c);
     c->line = line;
     if (c->py_depth) {
         struct ActiveFrame *top = &c->frames[c->py_depth - 1];
@@ -18361,7 +18387,8 @@ static NO_INLINE int tick_full(SPYContext *c, Frame *f, size_t line, int machine
     }
     if (c->stopped) return halt(c, c->stopped);
     if (due(c)) return -1;
-    if (c->filename_from == f->unit && !c->weak_calls_len && !c->finalize_calls_len && !c->pause_due && !c->collect_due) c->quiet_unit = f->unit;
+    if (c->filename_from == f->unit && !c->weak_calls_len && !c->finalize_calls_len && !unraisable_due(c) && !c->pause_due && !c->collect_due)
+        c->quiet_unit = f->unit;
     return 0;
 }
 static int quiet(SPYContext *c, Frame *f) {
@@ -20500,6 +20527,46 @@ static size_t host_module(SPYContext *c, const char *name) {
     while (i < c->host_modules_len && strcmp(c->host_modules[i].name, name)) i++;
     return i;
 }
+static SPYValue *collect_go(SPYContext *, Machine *, SPYValue *);
+static SPYValue *unraisable_reported(SPYContext *c, Machine *m, SPYValue *record, SPYValue *result) {
+    SPYValue *state = spy_retain(record->as.seq.items[5]);
+    spy_release(result); spy_release(record);
+    spy_clear_error(c);
+    c->finalizing = 0;
+    if (state->type != SPY_NONE) return collect_go(c, m, state);
+    spy_release(state);
+    return c->stepped;
+}
+static SPYValue *unraisable_shown(SPYContext *c, Machine *m, SPYValue *record, SPYValue *repr) {
+    SPYValue **items = record->as.seq.items, *message = items[1];
+    spy_clear_error(c);
+    if (message->type == SPY_STRING && repr && repr->type == SPY_STRING) message = concat_text(c, message, repr);
+    else spy_retain(message);
+    SPYValue *traceback = hidden_field(items[3], "__traceback__");
+    SPYValue *args = message ? parts_tuple(c, 5, (SPYValue *[]){spy_retain(value_class(c, items[3])), spy_retain(items[3]),
+                                                                spy_retain(traceback ? traceback : c->none), message, spy_retain(items[4])}) : NULL;
+    SPYValue *hook = spy_retain(items[0]);
+    spy_release(repr);
+    if (!args) { spy_release(hook); return unraisable_reported(c, m, record, NULL); }
+    return step_callk(c, m, hook, args, unraisable_reported, record);
+}
+static SPYValue *unraisable_call(SPYContext *c, Machine *m, SPYValue *then) {
+    SPYValue *queue = c->unraisables, *record = queue->as.seq.items[0], *subject = record->as.seq.items[2];
+    memmove(queue->as.seq.items, queue->as.seq.items + 1, --queue->as.seq.len * sizeof(*queue->as.seq.items));
+    spy_release(record->as.seq.items[5]);
+    record->as.seq.items[5] = then ? then : spy_none(c);
+    c->finalizing = c->calls_len + 1;
+    if (subject->type == SPY_NONE || record->as.seq.items[1]->type == SPY_NONE) return unraisable_shown(c, m, record, NULL);
+    SPYValue *args = tuple_of(c, 1, &subject);
+    return args ? step_callk(c, m, spy_retain(c->field_calls[0]), args, unraisable_shown, record) : unraisable_shown(c, m, record, NULL);
+}
+static int unraisable_due(SPYContext *c) {
+    return c->unraisables && c->unraisables->as.seq.len &&
+           (size_t)c->unraisables->as.seq.items[0]->as.seq.items[5]->as.integer_data.small <= c->weak_popped;
+}
+static void unraisables_reported(SPYContext *c) {
+    while (unraisable_due(c)) unraisable_call(c, NULL, NULL);
+}
 static void report_unraisable(SPYContext *c, const char *text, SPYValue *subject, SPYValue *object) {
     if (c->py_depth) c->traceback_frame = c->frames[c->py_depth - 1].serial;
     SPYValue *error = spy_error_value(c);
@@ -20508,20 +20575,17 @@ static void report_unraisable(SPYContext *c, const char *text, SPYValue *subject
         spy_release(import_module(c, "sys"));
         spy_clear_error(c);
     }
-    SPYValue *hook = error ? spy_retain(c->settings[SET_UNRAISABLE]) : NULL;
-    if (hook) {
-        SPYValue *repr = subject ? spy_repr(c, subject) : NULL;
-        Buffer message = {.ctx = c};
-        if (text) { puts_buffer(&message, text); if (repr) append(&message, repr->as.string.data, repr->as.string.len); }
-        spy_clear_error(c);
-        SPYValue *traceback = attribute(c, error, "__traceback__");
-        SPYValue *args[5] = {value_class(c, error), error, traceback ? traceback : c->none,
-                             message.data ? spy_string(c, message.data, message.len) : spy_none(c), object ? object : c->none};
-        if (args[3]) spy_release(call(c, hook, 5, args));
-        spy_clear_error(c);
-        spy_release(repr); spy_release(traceback); spy_release(args[3]); mem_free(message.data);
-    }
-    spy_release(error); spy_release(hook);
+    SPYValue *hook = error ? c->settings[SET_UNRAISABLE] : NULL;
+    SPYValue *record = hook ? parts_tuple(c, 6, (SPYValue *[]){spy_retain(hook), text ? spy_string(c, text, strlen(text)) : spy_none(c),
+                                                                spy_retain(subject ? subject : c->none), spy_retain(error),
+                                                                spy_retain(object ? object : c->none),
+                                                                int_value(c, (int64_t)(c->weak_popped + c->weak_calls_len))}) : NULL;
+    spy_release(error);
+    if (!record) { spy_clear_error(c); return; }
+    if ((c->unraisables || (c->unraisables = spy_list(c))) && !sequence_append(c, c->unraisables, record)) c->quiet_unit = NULL;
+    spy_release(record);
+    spy_clear_error(c);
+    if (!c->machines || c->settings[SET_TRACE] || c->settings[SET_PROFILE]) unraisables_reported(c);
 }
 static void finalize_ahead(SPYContext *c, size_t waiting) {
     if (!waiting || waiting == c->finalize_calls_len) return;
@@ -20566,8 +20630,12 @@ static void weak_one(SPYContext *c) {
 static void weak_callbacks(SPYContext *c) {
     if (finalizers_wait(c)) return;
     c->weak_running = 1;
-    while (c->finalize_calls_len || c->weak_calls_len) weak_next(c) ? weak_one(c) : finalize_one(c);
+    while (c->finalize_calls_len || c->weak_calls_len) {
+        weak_next(c) ? weak_one(c) : finalize_one(c);
+        unraisables_reported(c);
+    }
     c->weak_running = 0;
+    unraisables_reported(c);
     attend(c);
 }
 static int file_natives(SPYContext *, SPYValue *);
@@ -20623,10 +20691,11 @@ static SPYValue *deleter_callk(SPYContext *c, Machine *m, SPYValue *function, SP
 }
 static SPYValue *collect_called(SPYContext *c, Machine *m, SPYValue *held, SPYValue *result) {
     SPYValue **items = held->as.seq.items, *state = spy_retain(items[0]);
-    int finalizer = items[2]->type == SPY_INT;
+    int finalizer = items[2]->type == SPY_INT, origin = items[1]->type == SPY_ASYNC_GENERATOR;
     c->weak_running = 1;
-    if (!result) report_unraisable(c, finalizer ? "Exception ignored while calling deallocator " : "Exception ignored while calling weakref callback ",
-                                   finalizer ? class_lookup(items[1]->as.map.parent, "__del__") : items[2], NULL);
+    if (!result) report_unraisable(c, origin ? "Exception ignored while finalizing generator " : finalizer ? "Exception ignored while calling deallocator " :
+                                   "Exception ignored while calling weakref callback ",
+                                   origin ? items[1] : finalizer ? class_lookup(items[1]->as.map.parent, "__del__") : items[2], NULL);
     c->weak_running = 0;
     if (c->error_type[0]) spy_clear_error(c);
     c->finalizing = 0;
@@ -20655,6 +20724,7 @@ static SPYValue *collect_go(SPYContext *c, Machine *m, SPYValue *state) {
             if (items[1] == c->none || !c->finalize_calls_len || finalizers_wait(c)) break;
             items[1] = spy_retain(c->booleans[1]); spy_release(c->booleans[0]);
         }
+        if (unraisable_due(c)) return unraisable_call(c, m, state);
         int weak = weak_next(c);
         SPYValue *self = weak ? c->weak_calls[0] : c->finalize_calls_len ? c->finalize_first : NULL, *held = NULL;
         SPYValue *function = !self ? NULL : !weak ? (self->type == SPY_INSTANCE ? finalizer(c) : NULL) :
@@ -20675,6 +20745,14 @@ static SPYValue *collect_go(SPYContext *c, Machine *m, SPYValue *state) {
             if (held) memory_released(c, m, self, held, collect_released, &released);
             spy_release(self);
             return released;
+        }
+        if (!weak && self->type == SPY_ASYNC_GENERATOR && self->as.generator.origin) {
+            finalize_pop(c);
+            held = parts_tuple(c, 3, (SPYValue *[]){state, spy_retain(self), int_value(c, (int64_t)c->finalize_calls_len)});
+            c->finalizing = c->calls_len + 1;
+            if (held) return callk(c, m, self->as.generator.origin, 1, (SPYValue *[]){self}, collect_called, held);
+            spy_release(self);
+            return NULL;
         }
         if (!weak && self->type != SPY_INSTANCE && finalizer(c)) {
             c->k_fn = spy_retain(self); c->k_unit = -1; c->k = collect_closed; c->k_ctx = state;
@@ -26086,8 +26164,10 @@ static NO_INLINE int anext_entered(Machine *m) {
 }
 static NO_INLINE void finalized(SPYContext *, Machine *, SPYValue *);
 static SPYValue *deleted(SPYContext *, Machine *, SPYValue *, SPYValue *);
+static SPYValue *origin_finalized(SPYContext *, Machine *, SPYValue *, SPYValue *);
 static SPYValue *view_finalized(SPYContext *, Machine *, SPYValue *, SPYValue *);
 static NO_INLINE SPYValue *finalizer_call(SPYContext *c, Machine *m, SPYValue **env) {
+    if (unraisable_due(c)) { unraisable_call(c, m, NULL); return NULL; }
     if (weak_next(c)) {
         SPYValue *ref = weak_pop(c), *callback = spy_retain(name_local(ref, "__callback__"));
         if (machine_push(c, m, spy_retain(ref)) || machine_push(c, m, spy_retain(callback))) {
@@ -26107,6 +26187,13 @@ static NO_INLINE SPYValue *finalizer_call(SPYContext *c, Machine *m, SPYValue **
         c->finalizing = c->calls_len + 1;
         if (waiting) memory_released(c, m, self, waiting, view_finalized, &released);
         spy_release(self);
+        return NULL;
+    }
+    if (self->type == SPY_ASYNC_GENERATOR && self->as.generator.origin) {
+        finalize_pop(c);
+        SPYValue *state = parts_tuple(c, 2, (SPYValue *[]){self, int_value(c, (int64_t)c->finalize_calls_len)});
+        c->finalizing = c->calls_len + 1;
+        if (state) callk(c, m, self->as.generator.origin, 1, (SPYValue *[]){spy_retain(self)}, origin_finalized, state);
         return NULL;
     }
     if (self->type != SPY_INSTANCE) {
@@ -26135,6 +26222,12 @@ static SPYValue *deleted(SPYContext *c, Machine *m, SPYValue *waiting, SPYValue 
     spy_release(waiting);
     attend(c);
     return c->stepped;
+}
+static SPYValue *origin_finalized(SPYContext *c, Machine *m, SPYValue *state, SPYValue *result) {
+    if (!result) report_unraisable(c, "Exception ignored while finalizing generator ", state->as.seq.items[0], NULL);
+    SPYValue *waiting = spy_retain(state->as.seq.items[1]);
+    spy_release(state);
+    return deleted(c, m, waiting, result);
 }
 static SPYValue *view_finalized(SPYContext *c, Machine *m, SPYValue *pair, SPYValue *result) {
     return deleted(c, m, buffer_released(c, m, pair, result), NULL);
@@ -26585,37 +26678,30 @@ static NO_INLINE int called_iterator(SPYValue *v) {
                                    v->as.iterator.source->type == SPY_INSTANCE || next_resumes(v->as.iterator.source))) || adapts(v);
 }
 static int filter_fetches(SPYContext *, SPYValue *);
-static int map_steps(SPYValue *);
-static int class_converts(SPYContext *c, SPYValue *cls) {
-    int plain = 0, kind = c->entering_kind;
-    SPYValue *init = class_init(c, cls, &plain);
-    c->entering_kind = kind;
-    return init ? machine_function(c, init) : !c->error_type[0] && (new_method(c, cls) || described_init(c, cls, 1));
-}
-static int slot_steps(SPYValue *, size_t, SPYValue *const *);
 static int missing_slot(SPYContext *, SPYValue *);
-static int bound_steps(SPYValue *);
-static int filter_steps(SPYContext *c, SPYValue *function) {
-    return ((function->type == SPY_CLASS && !builtin_class(c, function)) || function->type == SPY_INSTANCE || metaclassed(function) ||
-            bound_function(c, function) || map_steps(function) || (function->type == SPY_METHOD && slot_steps(function, 0, NULL)) ||
-            bound_steps(function)) &&
-           !c->settings[SET_TRACE] && !c->settings[SET_PROFILE];
+static const uint64_t inert_scalars = UINT64_C(1) << SPY_INT | UINT64_C(1) << SPY_FLOAT | UINT64_C(1) << SPY_BOOL | UINT64_C(1) << SPY_NONE |
+                                      UINT64_C(1) << SPY_STRING | UINT64_C(1) << SPY_BYTES | UINT64_C(1) << SPY_COMPLEX;
+static int inert_callee(SPYContext *c, SPYValue *callee) {
+    static const uint64_t pure = UINT64_C(1) << B_LEN | UINT64_C(1) << B_STR | UINT64_C(1) << B_REPR | UINT64_C(1) << B_INT |
+                                 UINT64_C(1) << B_FLOAT | UINT64_C(1) << B_BOOL | UINT64_C(1) << B_ABS | UINT64_C(1) << B_ORD |
+                                 UINT64_C(1) << B_CHR | UINT64_C(1) << B_TYPE | UINT64_C(1) << B_CALLABLE | UINT64_C(1) << B_ID |
+                                 UINT64_C(1) << B_ASCII | UINT64_C(1) << B_COMPLEX | UINT64_C(1) << B_BIN | UINT64_C(1) << B_OCT |
+                                 UINT64_C(1) << B_HEX | UINT64_C(1) << B_HASH | UINT64_C(1) << B_ROUND | UINT64_C(1) << B_TUPLE |
+                                 UINT64_C(1) << B_LIST;
+    SPYValue *owner = callee->type == SPY_NATIVE && callee->as.native.method ? callee->as.native.owner : NULL;
+    return callee->type == SPY_BOUND_METHOD ? !callee->as.bound.module && inert_scalars >> callee->as.bound.self->type & 1 :
+           owner ? owner == c->types[SPY_STRING] || owner == c->types[SPY_BYTES] || owner == c->types[SPY_INT] || owner == c->types[SPY_FLOAT] :
+           callee->type == SPY_NATIVE ? callee->as.native.call == builtin && pure >> (intptr_t)callee->as.native.data & 1 :
+           callee == c->types[SPY_INT] || callee == c->types[SPY_FLOAT] || callee == c->types[SPY_STRING] || callee == c->types[SPY_BOOL] ||
+           callee == c->types[SPY_BYTES] || callee == c->types[SPY_COMPLEX] || callee == c->types[SPY_TUPLE] || callee == c->types[SPY_LIST];
+}
+static int inert_call(SPYContext *c, SPYValue *callee, size_t argc, SPYValue *const *argv) {
+    int known = inert_callee(c, callee);
+    for (size_t i = 0; known && i < argc; i++) known = inert_scalars >> argv[i]->type & 1;
+    return known;
 }
 static ALWAYS_INLINE int consumer_of(SPYContext *, SPYValue *, int, size_t, SPYValue *const *);
 static int keyed_lookup(SPYValue *, int);
-static NO_INLINE int bound_next(SPYContext *c, SPYValue *v, SPYValue *function) {
-    if (keyed_lookup(function, -1)) return 1;
-    SPYValue *source = v->as.iterator.source, *items = source->as.seq.len == 2 ? source->as.seq.items[1] : NULL;
-    if (!items || items->type != SPY_ITERATOR || items->as.iterator.kind != I_SEQUENCE || items->as.iterator.done) return 1;
-    size_t at = items->as.iterator.index;
-    items = items->as.iterator.source;
-    if (items->type != SPY_LIST && items->type != SPY_TUPLE) return 1;
-    if (at >= items->as.seq.len) return 0;
-    SPYValue *item = items->as.seq.items[at];
-    int method = function->as.bound.method;
-    if ((method == M_JOIN || method == M_EXTEND) && (item->type == SPY_LIST || item->type == SPY_TUPLE || item->type == SPY_STRING)) return 0;
-    return consumer_of(c, function, -1, 1, &item) >= 0;
-}
 static int next_calls(SPYContext *c, SPYValue *v) {
     if (v->type != SPY_ITERATOR) return 0;
     int kind = v->as.iterator.kind;
@@ -26623,14 +26709,7 @@ static int next_calls(SPYContext *c, SPYValue *v) {
     if (kind == I_CALLABLE) return !v->as.iterator.done;
     if (kind == I_FILTER && !v->as.iterator.done && filter_fetches(c, v)) return 1;
     SPYValue *function = (kind == I_MAP || kind == I_FILTER) && v->as.iterator.source->as.seq.len ? v->as.iterator.source->as.seq.items[0] : NULL;
-    if (kind == I_FILTER && function && !v->as.iterator.done && !machine_function(c, function) &&
-        (function->type == SPY_NONE || (function->type == SPY_NATIVE && function->as.native.call == builtin) ||
-         (function->type == SPY_CLASS && builtin_class(c, function))))
-        return v->as.iterator.source->as.seq.items[1]->type != SPY_ITERATOR || v->as.iterator.source->as.seq.items[1]->as.iterator.kind != I_RANGE;
-    return function && (machine_function(c, function) || (kind == I_FILTER && filter_steps(c, function)) ||
-                        (kind == I_MAP && (bound_function(c, function) || map_steps(function) || missing_slot(c, function) || function->type == SPY_STATICMETHOD ||
-                                           function == c->types[SPY_PROPERTY] || (bound_steps(function) && bound_next(c, v, function)) ||
-                                           (function->type == SPY_CLASS && class_converts(c, function)))));
+    return function && (kind == I_MAP || machine_function(c, function) || (kind == I_FILTER && !v->as.iterator.done));
 }
 static SPYValue *hash_entry(SPYContext *, SPYValue *);
 static ALWAYS_INLINE int hashed_item(SPYContext *c, SPYValue *item) {
@@ -27331,7 +27410,8 @@ static NO_INLINE SPYValue *finalizer(SPYContext *c) {
         return NULL;
     if (self->type == SPY_GENERATOR || self->type == SPY_COROUTINE)
         return self->as.generator.started && throws_in(c, self, NULL) && !close_quietly(c, self) ? self : NULL;
-    if (self->type == SPY_ASYNC_GENERATOR && !self->as.generator.origin)
+    if (self->type == SPY_ASYNC_GENERATOR && self->as.generator.origin) return self;
+    if (self->type == SPY_ASYNC_GENERATOR)
         return suspended(self) && self->as.generator.started && raises_at(innermost(self->as.generator.machine)) &&
                !close_quietly(c, self) ? self : NULL;
     if (self->type == SPY_MEMORYVIEW) return release_function(c, self) ? self : NULL;
@@ -27594,8 +27674,8 @@ static SPYValue *key_comparison(SPYContext *c, Consumer *s, SPYValue *key) {
     SPYValue *function = rich_function(c, key, s->result, rich);
     return function && machine_function(c, function) ? function : NULL;
 }
-static int key_converts(SPYContext *c, SPYValue *key, size_t n, SPYValue *const *items) {
-    if (!((key->type == SPY_NATIVE && key->as.native.call == builtin) || (key->type == SPY_CLASS && builtin_class(c, key)))) return 0;
+static int key_steps(SPYContext *c, SPYValue *key, size_t n, SPYValue *const *items) {
+    if (!inert_callee(c, key)) return 1;
     SPYValue *source = items[0];
     size_t at = 0;
     if (n == 1 && source->type == SPY_ITERATOR && source->as.iterator.kind == I_SEQUENCE && !source->as.iterator.done) {
@@ -27605,10 +27685,10 @@ static int key_converts(SPYContext *c, SPYValue *key, size_t n, SPYValue *const 
     if (n == 1 && (source->type == SPY_LIST || source->type == SPY_TUPLE)) { n = source->as.seq.len; items = source->as.seq.items; }
     else if (n == 1 && (source->type == SPY_SET || source->type == SPY_FROZENSET || source->type == SPY_DICT || source->type == SPY_FROZENDICT)) {
         Entry *keys = map_items(source);
-        for (size_t i = at; i < source->as.map.len; i++) if (keys[i].key->type == SPY_INSTANCE) return 1;
+        for (size_t i = at; i < source->as.map.len; i++) if (!(inert_scalars >> keys[i].key->type & 1)) return 1;
         return 0;
     } else at = 0;
-    for (size_t i = at; i < n; i++) if (items[i]->type == SPY_INSTANCE) return 1;
+    for (size_t i = at; i < n; i++) if (!(inert_scalars >> items[i]->type & 1)) return 1;
     return 0;
 }
 static SPYValue *key_function(SPYContext *c, SPYValue *key) {
@@ -27625,6 +27705,13 @@ static NO_INLINE SPYValue *key_enter(SPYContext *c, Machine *m, Consumer *s, SPY
         return status > 0 ? fn : NULL;
     }
     if (!function && c->error_type[0]) { spy_release(item); return NULL; }
+    if (!function && !inert_call(c, key, 1, &item) && !c->settings[SET_TRACE] && !c->settings[SET_PROFILE]) {
+        SPYValue *given = tuple_of(c, 1, &item);
+        spy_release(item);
+        if (!given) return NULL;
+        c->k_fn = spy_retain(key); c->k_env = given; c->k = NULL; c->k_ctx = NULL; c->k_unit = 2 + COMPARE_CALL + 1; c->k_kind = CALL_KEY;
+        return spy_retain(c->unbound);
+    }
     if (!function) {
         SPYValue *result = call(c, key, 1, &item);
         spy_release(item);
@@ -27722,7 +27809,7 @@ static NO_INLINE int key_consumer(SPYContext *c, Machine *m, SPYValue *callee, s
     }
     int length = 0, truth = keyed == KEY_SORT && reverse && (reverse->type == SPY_INSTANCE || metaclassed(reverse)) &&
                             truth_function(c, reverse, &length);
-    if (!truth && (key ? !key_function(c, key) && !key_converts(c, key, method ? 1 : positional, method ? &callee : argv) :
+    if (!truth && (key ? !key_function(c, key) && !key_steps(c, key, method ? 1 : positional, method ? &callee : argv) :
                          keyed != KEY_SORT || !instance_sort(c, method ? callee : argv[0]))) return 0;
     SPYValue *items = NULL, *keys = NULL;
     Consumer *consumer = allocate(c, sizeof(*consumer));
@@ -28551,11 +28638,6 @@ static ALWAYS_INLINE int keyed_lookup(SPYValue *callee, int method) {
     if (method < 0 && callee->type == SPY_BOUND_METHOD && !callee->as.bound.module) { method = callee->as.bound.method; callee = callee->as.bound.self; }
     return callee->type == SPY_DICT && eq_keyed(callee) && (method == M_GET || method == M_SETDEFAULT || method == M_DICT_POP);
 }
-static ALWAYS_INLINE int consuming_bound(SPYValue *callee) {
-    return callee->type == SPY_BOUND_METHOD && !callee->as.bound.module &&
-           (callee->as.bound.method == M_JOIN || callee->as.bound.method == M_EXTEND || callee->as.bound.method == M_UPDATE);
-}
-static ALWAYS_INLINE int bound_steps(SPYValue *callee) { return keyed_lookup(callee, -1) || consuming_bound(callee); }
 static ALWAYS_INLINE int may_hash(SPYValue *callee, int method, size_t argc, SPYValue *const *argv) {
     int keyed = keyed_lookup(callee, method);
     if (method < 0 && callee->type == SPY_BOUND_METHOD && !callee->as.bound.module) method = callee->as.bound.method;
@@ -28644,7 +28726,8 @@ static SPYValue *exception_texter(SPYContext *c, SPYValue *callee, SPYValue *v) 
 }
 static int anext_steps(SPYValue *callee, int method) {
     SPYValue *self = callee->type == SPY_BOUND_METHOD && !callee->as.bound.module ? callee->as.bound.self : method >= 0 ? callee : NULL;
-    return self && self->type == SPY_ANEXT_AWAITABLE && self->as.iterator.source->type == SPY_INSTANCE;
+    return self && ((self->type == SPY_ANEXT_AWAITABLE && self->as.iterator.source->type == SPY_INSTANCE) ||
+                    (self->type == SPY_ASYNC_GENERATOR && !self->as.generator.hooked));
 }
 static ALWAYS_INLINE SPYValue *init_enter(SPYContext *c, Machine *m, SPYValue *callee, SPYValue *init, int plain, size_t argc, SPYValue **argv, SPYValue **env) {
     SPYValue *self = init_instance(c, callee, plain, argc, argv, NULL);
@@ -28700,11 +28783,6 @@ static ALWAYS_INLINE int machine_builtin(SPYValue *callee) {
             callee->as.native.kwcall == open_builtin);
 }
 static SPYValue *descriptor_method(SPYContext *, size_t, SPYValue *const *, SPYValue *, void *);
-static int map_steps(SPYValue *callee) {
-    if (callee->type == SPY_METHOD) callee = callee->as.method.function;
-    return machine_builtin(callee) || is_builtin(callee, B_SORTED) || is_builtin(callee, B_MIN) || is_builtin(callee, B_MAX) ||
-           (callee->type == SPY_NATIVE && (callee->as.native.host == 2 || callee->as.native.kwcall == descriptor_method));
-}
 static SPYValue *check_next(SPYContext *, Machine *, SPYValue *, SPYValue *);
 static SPYValue *check_read(SPYContext *c, Machine *m, SPYValue *state, SPYValue *method) {
     if (!method) return check_next(c, m, state, NULL);
@@ -35292,16 +35370,23 @@ static NO_INLINE int filter_truth(SPYContext *c, Machine *m, SPYValue *v, SPYVal
     return status;
 }
 static NO_INLINE int filter_builtin(SPYContext *c, Machine *m, SPYValue *v, SPYValue *function, SPYValue **fn, SPYValue **env) {
-    if (!((function->type == SPY_NATIVE && function->as.native.call == builtin) || (function->type == SPY_CLASS && builtin_class(c, function))))
-        return 0;
+    int converts = (function->type == SPY_NATIVE && function->as.native.call == builtin) || (function->type == SPY_CLASS && builtin_class(c, function));
     SPYValue *item, *found[2], *method;
     int status;
     while ((item = filter_next(c, m, v, fn, env, &status))) {
-        if (item->type == SPY_INSTANCE && (method = conversion_method(c, function, 1, &item, found))) {
+        if (converts && item->type == SPY_INSTANCE && (method = conversion_method(c, function, 1, &item, found))) {
             v->as.iterator.counter = item;
             if (convert_call(c, m, method, item, found[0], found[1], fn, env) > 0) return 1;
             v->as.iterator.counter = NULL; spy_release(item);
             return -1;
+        }
+        if (!c->error_type[0] && !inert_call(c, function, 1, &item) && !c->settings[SET_TRACE] && !c->settings[SET_PROFILE]) {
+            SPYValue *args = tuple_of(c, 1, &item);
+            if (!args) { spy_release(item); return -1; }
+            v->as.iterator.counter = item;
+            c->k_fn = spy_retain(function); c->k_env = args; c->k = NULL; c->k_ctx = NULL; c->k_unit = 2 + COMPARE_CALL + 1;
+            *fn = spy_retain(c->unbound);
+            return 1;
         }
         SPYValue *test = c->error_type[0] ? NULL : call(c, function, 1, &item);
         int keep = test && truthy(test);
@@ -35317,16 +35402,7 @@ static NO_INLINE int filter_call(SPYContext *c, Machine *m, SPYValue *v, SPYValu
     int status;
     if (v->as.iterator.counter && !v->as.iterator.index) return 0;
     if (function->type == SPY_NONE || function == c->types[SPY_BOOL]) return filter_truth(c, m, v, fn, env);
-    if (!machine_function(c, function)) {
-        if (!filter_steps(c, function)) return filter_builtin(c, m, v, function, fn, env);
-        if (!(item = filter_next(c, m, v, fn, env, &status))) return status;
-        SPYValue *args = value_new(c, SPY_TUPLE);
-        if (!args || sequence_append(c, args, item)) { spy_release(args); spy_release(item); return -1; }
-        v->as.iterator.counter = item;
-        c->k_fn = spy_retain(function); c->k_env = args; c->k = NULL; c->k_ctx = NULL; c->k_unit = 2 + COMPARE_CALL + 1;
-        *fn = spy_retain(c->unbound);
-        return 1;
-    }
+    if (!machine_function(c, function)) return filter_builtin(c, m, v, function, fn, env);
     if (!(item = filter_next(c, m, v, fn, env, &status))) return status;
     v->as.iterator.counter = item;
     if (!(*env = function_env(c, function, 1, &item, NULL, 0))) {
@@ -35628,13 +35704,6 @@ static NO_INLINE int init_convert(SPYContext *c, Machine *m, SPYValue *cls, SPYV
     *fn = spy_retain(init);
     return 1;
 }
-static NO_INLINE int slot_steps(SPYValue *callee, size_t n, SPYValue *const *items) {
-    SPYValue *function = callee->type == SPY_METHOD ? callee->as.method.function : callee;
-    if (function->type != SPY_NATIVE || function->as.native.kwcall != slot_call) return 0;
-    for (size_t i = 0; i < n; i++)
-        if (items[i]->type == SPY_INSTANCE || metaclassed(items[i])) return 1;
-    return callee != function && (callee->as.method.self->type == SPY_INSTANCE || metaclassed(callee->as.method.self));
-}
 static NO_INLINE int map_convert(SPYContext *c, Machine *m, SPYValue *v, SPYValue **fn, SPYValue **env) {
     SPYValue *callee = v->as.iterator.source->as.seq.items[0], *items = zip_items(c, v), *item;
     if (!items) return -1;
@@ -35650,14 +35719,7 @@ static NO_INLINE int map_convert(SPYContext *c, Machine *m, SPYValue *v, SPYValu
         return status;
     }
     if (!c->error_type[0] && items->as.seq.len <= COMPARE_ARGS && !c->settings[SET_TRACE] && !c->settings[SET_PROFILE] &&
-        (map_steps(callee) || is_builtin(callee, B_NEXT) || callee->type == SPY_STATICMETHOD || callee == c->types[SPY_PROPERTY] ||
-         (callee->type == SPY_CLASS && (described_new(c, callee, 0) || described_init(c, callee, 1) ||
-                                        built_call(c, callee, 0, items->as.seq.len, items->as.seq.items))) ||
-         index_arguments(c, callee, -1, items->as.seq.len, items->as.seq.items) ||
-         (items->as.seq.len == 2 && is_builtin(callee, B_ROUND) && is_number(items->as.seq.items[0]) && index_function(c, items->as.seq.items[1])) ||
-         (items->as.seq.len && self_slot(c, callee, items->as.seq.items[0])) || slot_steps(callee, items->as.seq.len, items->as.seq.items) ||
-         keyed_lookup(callee, -1) || (consuming_bound(callee) && consumer_of(c, callee, -1, items->as.seq.len, items->as.seq.items) >= 0) ||
-         (items->as.seq.len == 1 && repr_job(c, is_builtin(callee, B_ASCII) ? c->field_calls[0] : callee, items->as.seq.items[0])))) {
+        !inert_call(c, callee, items->as.seq.len, items->as.seq.items)) {
         c->k_fn = spy_retain(callee); c->k_env = items; c->k = NULL; c->k_ctx = NULL;
         c->k_unit = 2 + (is_builtin(callee, B_SORTED) ? COMPARE_KEYWORD : COMPARE_CALL) + (int)items->as.seq.len;
         *fn = spy_retain(c->unbound);
@@ -35784,10 +35846,7 @@ static NO_INLINE int next_call_of(SPYContext *c, Machine *m, SPYValue *v, SPYVal
         if (v->as.iterator.kind == I_GETITEM || v->as.iterator.kind == I_REVERSED) return getitem_call(c, m, v, fn, env);
         SPYValue *callee = v->as.iterator.kind == I_MAP && v->as.iterator.source->as.seq.len ? v->as.iterator.source->as.seq.items[0] : NULL;
         if (!callee) return 0;
-        if (!(function = machine_function(c, callee) ? callee : bound_function(c, callee)))
-            return callee->type == SPY_NATIVE || callee->type == SPY_CLASS || callee->type == SPY_STATICMETHOD ||
-                   (callee->type == SPY_METHOD && callee->as.method.function->type == SPY_NATIVE) || (bound_steps(callee) && bound_next(c, v, callee)) ?
-                   map_convert(c, m, v, fn, env) : 0;
+        if (!(function = machine_function(c, callee) ? callee : bound_function(c, callee))) return map_convert(c, m, v, fn, env);
         if (!(args = zip_items(c, v))) return -1;
         if (function != callee) {
             SPYValue *bound = value_alloc(c, SPY_TUPLE, args->as.seq.len + 1);
@@ -36515,6 +36574,9 @@ static HOT Result run_steps(SPYContext *c, Machine *m, SPYValue *sent, SPYValue 
                     release(absent);
                     if (!value) break;
                     special = CALL_ITER; goto enter_special;
+                } else if (UNLIKELY(unhooked(c, iterator)) && first_iterated(c, m, iterator, first_stepped, NULL) != c->stepped) {
+                    if (c->k_fn) { pc--; goto enter_k; }
+                    break;
                 } else a = call_special(c, iterator, "__anext__", 0, NULL);
                 if (a && a->type == SPY_INSTANCE && !m->delegate) {
                     if (machine_push(c, m, a)) break;
@@ -37047,6 +37109,12 @@ static ALWAYS_INLINE Result run_machine(SPYContext *c, Machine *m, SPYValue *sen
 #endif
     return r;
 }
+static NO_INLINE SPYValue *generator_driven(SPYContext *c, SPYValue *g, SPYValue *sent, SPYValue *thrown, size_t argc, SPYValue *const *argv) {
+    SPYValue *driver = intrinsic(c, thrown ? "_generator_throw" : "_generator_send"), *args[4] = {g, sent ? sent : c->none};
+    size_t n = thrown ? 1 + (argc < 3 ? argc : 3) : 2;
+    for (size_t i = 1; thrown && i < n; i++) args[i] = argv[i - 1];
+    return driver ? call(c, driver, n, args) : NULL;
+}
 static SPYValue *generator_send_args(SPYContext *c, SPYValue *g, SPYValue *sent, SPYValue *thrown,
                                     size_t argc, SPYValue *const *argv) {
     if (g->as.generator.running) return spy_error(c, "ValueError", g->type == SPY_COROUTINE ? "coroutine already executing" : "generator already executing");
@@ -37058,6 +37126,9 @@ static SPYValue *generator_send_args(SPYContext *c, SPYValue *g, SPYValue *sent,
     if (!g->as.generator.started && !thrown && sent && sent->type != SPY_NONE)
         return errorf(c, "TypeError", "can't send non-None value to a just-started %s",
                       g->type == SPY_COROUTINE ? "coroutine" : g->type == SPY_ASYNC_GENERATOR ? "async generator" : "generator");
+    Machine *machine = g->as.generator.machine;
+    if (!c->machines && machine && machine->awaiting >= AWAIT_DELEGATE && g->type != SPY_ASYNC_GENERATOR && !c->settings[SET_TRACE] && !c->settings[SET_PROFILE])
+        return generator_driven(c, g, sent, thrown, argc, argv);
     if (!g->as.generator.started && thrown) {
         size_t line = c->line;
         if (enter_frame(c, g->as.generator.env, g)) return NULL;
@@ -43378,6 +43449,14 @@ static SPYValue *aiter_made(SPYContext *c, Machine *m, SPYValue *value, SPYValue
     spy_release(value);
     return result;
 }
+static SPYValue *anext_made(SPYContext *, Machine *, SPYValue *, SPYValue *);
+static SPYValue *anext_hooked(SPYContext *c, Machine *m, SPYValue *state, SPYValue *result) {
+    SPYValue *a = spy_retain(state->as.seq.items[0]), *fallback = state->as.seq.items[1] == c->unbound ? NULL : spy_retain(state->as.seq.items[1]);
+    spy_release(state);
+    if (result) { spy_release(result); result = call_special(c, a, "__anext__", 0, NULL); }
+    spy_release(a);
+    return anext_made(c, m, fallback, result);
+}
 static SPYValue *anext_made(SPYContext *c, Machine *m, SPYValue *fallback, SPYValue *result) {
     (void)m;
     if (!fallback || !result) { spy_release(fallback); return result; }
@@ -43702,6 +43781,10 @@ static SPYValue *builtin(SPYContext *c, size_t argc, SPYValue *const *argv, void
         if (function) return special_callk(c, m, function, a, 0, NULL, machine_function(c, function) ? NULL : async_absence(c, a, id == B_AITER ? "__aiter__" : "__anext__"),
                                            id == B_AITER ? aiter_made : anext_made, fallback);
         if (id == B_AITER) { release(fallback); return async_iterator(c, a, 0); }
+        if (unhooked(c, a)) {
+            SPYValue *state = parts_tuple(c, 2, (SPYValue *[]){retain(a), fallback ? fallback : retain(c->unbound)});
+            return state ? first_iterated(c, m, a, anext_hooked, state) : NULL;
+        }
         return anext_made(c, NULL, fallback, call_special(c, a, "__anext__", 0, NULL));
     }
     case B_ZIP: case B_ENUMERATE: case B_REVERSED: case B_MAP: {
@@ -47429,7 +47512,7 @@ static SPYValue *eval_source(SPYContext *c, const char *source, const char *file
 }
 static SPYValue *source_end(SPYContext *c, SPYValue *unit, Result result) {
     spy_release(unit);
-    if (result.flow != FLOW_ERROR && (c->weak_calls_len || c->finalize_calls_len)) weak_callbacks(c);
+    if (result.flow != FLOW_ERROR && (c->weak_calls_len || c->finalize_calls_len || unraisable_due(c))) weak_callbacks(c);
     if (result.flow == FLOW_ERROR) { spy_release(result.value); return NULL; }
     return result.value ? result.value : spy_none(c);
 }
@@ -47469,7 +47552,7 @@ int spy_exec(SPYContext *c, const char *source, const char *filename) {
     SPYValue *v = eval_source(c, source, filename, 0);
     int status = v ? 0 : -1;
     spy_release(v);
-    if (!status && (c->weak_calls_len || c->finalize_calls_len)) weak_callbacks(c);
+    if (!status && (c->weak_calls_len || c->finalize_calls_len || unraisable_due(c))) weak_callbacks(c);
     leave(c, NULL);
     return status;
 }

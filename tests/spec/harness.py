@@ -311,6 +311,10 @@ class Host:
         called with it, when obj becomes unreachable, before its finalizer."""
         return __import__("weakref").ref(obj, callback)
 
+    def set_unraisable_hook(self, hook):
+        """HostReportUnraisable (B.4.3) calls hook with each exception."""
+        self._sys().unraisablehook = lambda report: hook(report.exc_value)
+
     def int_max_str_digits(self):
         """The int string limit (22.1.8, B.6)."""
         return self._sys().get_int_max_str_digits()
@@ -363,6 +367,9 @@ class EngineHost(Host):
 
     def weak_reference(self, obj, callback=None):
         return _WeakReference(self.primitives, obj, callback)
+
+    def set_unraisable_hook(self, hook):
+        self.primitives._setting("unraisablehook", lambda kind, error, traceback, message, subject: hook(error))
 
 
 class _WeakReference:
