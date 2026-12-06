@@ -164,14 +164,28 @@ DERIVED_PREFIXES = ("HANGUL SYLLABLE ", "CJK UNIFIED IDEOGRAPH-", "TANGUT IDEOGR
                     "EGYPTIAN HIEROGLYPH-", "KHITAN SMALL SCRIPT CHARACTER-", "NUSHU CHARACTER-")
 
 
+SHORT = 200
+
+
+def leb128(value):
+    out = bytearray()
+    while True:
+        out.append((value & 127) | (128 if value > 127 else 0))
+        value >>= 7
+        if not value:
+            return out
+
+
 def name_tables():
     """Character names and aliases for \\N{...}, as a word dictionary.
 
-    Words are length-prefixed and numbered by frequency. Each record is the
-    code point's delta from the previous record (LEB128), a byte holding the
-    number of leading words shared with the previous record and the number
-    of words that follow, and those words: ids below 128 take one byte,
-    others two (0x80 | high, low)."""
+    Words are length-prefixed and numbered by frequency. Each record starts
+    with a byte holding a flag (0x80) for a code point one past the previous
+    record's, the number of leading words shared with the previous record
+    (three bits) and the number of words that follow (four bits). Without
+    the flag the code point's delta from the previous record follows
+    (LEB128). Then come the words: ids below SHORT take one byte, others two
+    (SHORT + high, low)."""
     derived, entries = [], []
     for code in range(0x110000):
         name = unicodedata.name(chr(code), None)
@@ -203,22 +217,21 @@ def name_tables():
     for code, name in entries:
         delta = code - previous
         previous = code
-        while True:
-            records.append((delta & 127) | (128 if delta > 127 else 0))
-            delta >>= 7
-            if not delta:
-                break
         current = name.split(' ')
         shared = 0
-        while shared < min(len(current), len(before)) and current[shared] == before[shared]:
+        while shared < min(len(current), len(before), 7) and current[shared] == before[shared]:
             shared += 1
-        assert len(current) < 16
-        records.append(shared << 4 | len(current) - shared)
+        assert len(current) - shared < 16
+        records.append((128 if delta == 1 else 0) | shared << 4 | len(current) - shared)
+        if delta != 1:
+            records += leb128(delta)
         for word in current[shared:]:
             index = ids[word]
-            records += bytes([index]) if index < 128 else bytes([128 | index >> 8, index & 255])
+            records += bytes([index]) if index < SHORT else bytes([SHORT + ((index - SHORT) >> 8), (index - SHORT) & 255])
         before = current
-    content = array('uint8_t', 'unicode_name_words', list(text), 32)
+    assert len(words) <= SHORT + (256 - SHORT) * 256
+    content = f'enum {{ UNICODE_NAME_SHORT = {SHORT} }};\n'
+    content += array('uint8_t', 'unicode_name_words', list(text), 32)
     content += array('uint8_t', 'unicode_names', list(records), 32)
     content += f'static const uint32_t unicode_derived_names[][3] = {{\n' + ''.join(
         f'    {{0x{start:x}, 0x{end:x}, {prefix}}},\n' for start, end, prefix in derived) + '};\n'

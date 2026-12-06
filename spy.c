@@ -5186,6 +5186,24 @@ static int hangul_part(const char **s, int count, int column) {
     *s += best;
     return found;
 }
+enum { NAME_WORDS = 22 };
+static size_t name_record(size_t at, unsigned *code, int *words, size_t *count) {
+    unsigned head = unicode_names[at++], delta = 1;
+    if (!(head & 128))
+        for (unsigned shift = delta = 0; ; shift += 7) {
+            unsigned byte = unicode_names[at++];
+            delta |= (byte & 127) << shift;
+            if (!(byte & 128)) break;
+        }
+    *code += delta;
+    *count = head >> 4 & 7;
+    for (size_t added = head & 15; added; added--) {
+        int id = unicode_names[at++];
+        if (id >= UNICODE_NAME_SHORT) id = UNICODE_NAME_SHORT + ((id - UNICODE_NAME_SHORT) << 8 | unicode_names[at++]);
+        words[(*count)++] = id;
+    }
+    return at;
+}
 static int unicode_name_word(const char *word, size_t len) {
     int id = 0;
     for (const uint8_t *s = unicode_name_words; s < unicode_name_words + sizeof(unicode_name_words); s += 1 + *s, id++)
@@ -5224,33 +5242,19 @@ static int unicode_lookup(const char *name, size_t len, unsigned *code) {
                 return unicode_derived_names[i][2] == prefix ? (*code = value, 1) : 0;
         return 0;
     }
-    int wanted[15];
-    size_t size = 0;
+    int wanted[NAME_WORDS], words[NAME_WORDS];
+    size_t size = 0, count;
     for (const char *word = upper; ; ) {
         const char *stop = strchr(word, ' ');
         size_t length = stop ? (size_t)(stop - word) : strlen(word);
-        if (size == 15 || (wanted[size++] = unicode_name_word(word, length)) < 0) return 0;
+        if (size == NAME_WORDS || (wanted[size++] = unicode_name_word(word, length)) < 0) return 0;
         if (!stop) break;
         word = stop + 1;
     }
     unsigned current = 0;
-    size_t matched = 0;
     for (size_t at = 0; at < sizeof(unicode_names);) {
-        unsigned delta = 0;
-        for (unsigned shift = 0; ; shift += 7) {
-            unsigned char byte = unicode_names[at++];
-            delta |= (unsigned)(byte & 127) << shift;
-            if (!(byte & 128)) break;
-        }
-        current += delta;
-        size_t count = unicode_names[at] >> 4;
-        if (matched > count) matched = count;
-        for (size_t added = unicode_names[at++] & 15; added; added--, count++) {
-            int id = unicode_names[at++];
-            if (id >= 128) id = (id & 127) << 8 | unicode_names[at++];
-            if (matched == count && count < size && id == wanted[count]) matched++;
-        }
-        if (matched == size && count == size) { *code = current; return 1; }
+        at = name_record(at, &current, words, &count);
+        if (count == size && !memcmp(words, wanted, size * sizeof(*words))) { *code = current; return 1; }
     }
     return 0;
 }
@@ -39908,24 +39912,13 @@ static NO_INLINE int unicode_name(unsigned code, char *name) {
             sprintf(name, "%s%04X", unicode_derived_prefixes[unicode_derived_names[i][2]], code);
             return 1;
         }
-    int words[15];
+    int words[NAME_WORDS];
     size_t count = 0;
     unsigned current = 0;
     for (size_t at = 0; at < sizeof(unicode_names) && current <= code;) {
-        unsigned delta = 0;
-        for (unsigned shift = 0; ; shift += 7) {
-            unsigned char byte = unicode_names[at++];
-            delta |= (unsigned)(byte & 127) << shift;
-            if (!(byte & 128)) break;
-        }
-        current += delta;
-        count = unicode_names[at] >> 4;
-        for (size_t added = unicode_names[at++] & 15; added; added--) {
-            int id = unicode_names[at++];
-            if (id >= 128) id = (id & 127) << 8 | unicode_names[at++];
-            words[count++] = id;
-        }
-        if (current != code || !delta) continue;
+        unsigned previous = current;
+        at = name_record(at, &current, words, &count);
+        if (current != code || current == previous) continue;
         char *out = name;
         for (size_t w = 0; w < count; w++) {
             const uint8_t *word = unicode_name_words;
