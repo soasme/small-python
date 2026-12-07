@@ -13,6 +13,8 @@ Unreleased (0.11.1):
   yield from, builtins as __call__, descriptors on builtin subclasses pause
 - a binary operator whose left method answers NotImplemented calls it once
 - set add, remove and discard reaching an element's Python __eq__ pause
+- a refused throw() into a yield from whose delegate has no throw keeps the
+  generator in the yield from, as in CPython
 - an exception a weakref callback raises is reported after the callbacks it
   set off and before the next statement, as in CPython
 

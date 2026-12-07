@@ -26446,12 +26446,16 @@ static SPYValue *throw_asked(SPYContext *c, Machine *m, SPYValue *ctx, SPYValue 
     if (method) result = callk(c, m, method, argc, given, throw_returned, spy_retain(g));
     else {
         chain_running(g, inner, 0);
-        if (error_is(c, "AttributeError")) {
-            spy_clear_error(c);
+        int absent = error_is(c, "AttributeError");
+        if (absent) spy_clear_error(c);
+        if (absent && !throw_refused(c, g, argc, given)) {
             delegate_drop(inner);
             consume_traced(c, m, B_THROW, g, M_THROW, NULL, given[0], argc > 1 ? given[1] : NULL, argc > 2 ? given[2] : NULL);
             if (argc > 2) spy_release(given[2]);
-        } else release_all(argc, given);
+        } else {
+            if (absent) spy_release(thrown_exception(c, argc, given));
+            release_all(argc, given);
+        }
     }
     spy_release(method); spy_release(ctx);
     return result;
@@ -27247,7 +27251,7 @@ static void consume_traced(SPYContext *c, Machine *m, int id, SPYValue *callee, 
     size_t thrown = traceback ? 3 : start ? 2 : 1;
     SPYValue *const thrown_args[] = {generator, start ? start : c->none, traceback};
     int refused = id == B_THROW && thrower && generator ? throw_refused(c, thrower, thrown, thrown_args) : 0;
-    if (refused < 2 && thrown > 1 && id == B_THROW && thrower && generator && thrower->as.generator.machine &&
+    if (refused < 2 && (thrown > 1 || refused) && id == B_THROW && thrower && generator && thrower->as.generator.machine &&
         (refused ? !refuses(innermost(thrower->as.generator.machine)) :
                    !subclass(generator, c->exceptions[X_GENERATOR_EXIT]) && passes(c, innermost(thrower->as.generator.machine)))) {
         throw_passed(c, m, thrower, thrown, thrown_args);
