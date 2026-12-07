@@ -19,6 +19,9 @@ Unreleased (0.11.1):
   items
 - str.translate with a table whose __getitem__ is Python code pauses
 - int.from_bytes of an object with a Python __iter__ or __getitem__ pauses
+- throw() into an unstarted or finished generator pauses in the exception's
+  Python __init__; throw() into a finished coroutine no longer makes the
+  exception or crashes on refused arguments, raising RuntimeError as CPython
 - list.extend, list.__iadd__, str.join and __init__ of list, set and dict
   called through the class with a generator or Python-hashed items pause
 - set add, remove and discard reaching an element's Python __eq__ pause

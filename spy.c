@@ -26000,6 +26000,7 @@ static SPYValue *raise_given(SPYContext *c, Machine *m, SPYValue *thrown, size_t
     return NULL;
 }
 static SPYValue *generator_throw(SPYContext *c, SPYValue *g, size_t argc, SPYValue *const *argv) {
+    if (g->type == SPY_COROUTINE && g->as.generator.done && !g->as.generator.running) return spy_error(c, "RuntimeError", "cannot reuse already awaited coroutine");
     int delegating = !g->as.generator.running && g->as.generator.machine && g->as.generator.machine->awaiting >= AWAIT_DELEGATE;
     SPYValue *exception = delegating ? c->unbound : thrown_exception(c, argc, argv);
     SPYValue *result = exception ? generator_send_args(c, g, NULL, exception, argc, argv) : NULL;
@@ -26318,6 +26319,19 @@ static int exception_like(SPYContext *c, SPYValue *v) {
     return k && subclass(k, c->exceptions[X_BASE_EXCEPTION]);
 }
 static int thrown_raw(SPYContext *, SPYValue *, SPYValue *);
+static int throw_calls(SPYContext *, size_t, SPYValue *const *);
+static NO_INLINE int throw_unrun(SPYContext *c, SPYValue *g, size_t argc, SPYValue *const *argv) {
+    return (g->type == SPY_GENERATOR || g->type == SPY_COROUTINE) && !g->as.generator.running &&
+           (g->as.generator.done ? g->type == SPY_GENERATOR : !g->as.generator.started) &&
+           argc && argc <= 3 && throw_calls(c, argc, argv);
+}
+static SPYValue *unrun_thrown(SPYContext *c, Machine *m, SPYValue *g, SPYValue *exception) {
+    (void)m;
+    if (exception && !g->as.generator.done) generator_close(g);
+    if (exception) raise_thrown(c, exception, NULL);
+    spy_release(exception); spy_release(g);
+    return NULL;
+}
 static NO_INLINE int throw_refused(SPYContext *c, SPYValue *g, size_t argc, SPYValue *const *argv) {
     SPYValue *e = argv[0], *k = e->type == SPY_INSTANCE ? e->as.map.parent : e;
     if (argc > 3 || (g->type != SPY_GENERATOR && g->type != SPY_COROUTINE)) return 0;
@@ -27004,12 +27018,13 @@ static NO_INLINE int consumer_id(SPYContext *c, SPYValue *callee, int method, si
         return argc ? -1 : callee->type == SPY_ASYNC_GENERATOR ?
                !callee->as.generator.origin && suspended(callee) && callee->as.generator.started && raises_at(innermost(callee->as.generator.machine)) ? B_CLOSE : -1 :
                delegable(callee) && callee->as.generator.started && throws_in(c, callee, NULL) && !close_quietly(c, callee) ? B_CLOSE : -1;
+    if (method == M_THROW && throw_unrun(c, callee, argc, argv)) return B_THROW;
     if (method == M_CLOSE || method == M_THROW)
     {
         int refused = method == M_THROW && argc ? throw_refused(c, callee, argc, argv) : 0;
         if (refused)
             return refused == 1 ? (suspended(callee) && (refuses(innermost(callee->as.generator.machine)) || (argc == 1 && thrown_raw(c, callee, argv[0])))) ||
-                                  (argc > 1 && !callee->as.generator.running && passes(c, innermost(callee->as.generator.machine))) ? B_THROW : -1 :
+                                  (argc > 1 && suspended(callee) && passes(c, innermost(callee->as.generator.machine))) ? B_THROW : -1 :
                    !callee->as.generator.running && !callee->as.generator.done &&
                    (callee->as.generator.machine->operation || exit_closes(c, callee->as.generator.machine->delegate)) ? B_THROW : -1;
         return (argc == (method == M_THROW) || (argc >= 2 && method == M_THROW && argv[0]->type == SPY_CLASS &&
@@ -27252,6 +27267,11 @@ static void consume_traced(SPYContext *c, Machine *m, int id, SPYValue *callee, 
     SPYValue *thrower = method == M_THROW ? callee : callee->type == SPY_BOUND_METHOD && callee->as.bound.method == M_THROW ? callee->as.bound.self : NULL;
     size_t thrown = traceback ? 3 : start ? 2 : 1;
     SPYValue *const thrown_args[] = {generator, start ? start : c->none, traceback};
+    if (id == B_THROW && thrower && generator && throw_unrun(c, thrower, thrown, thrown_args)) {
+        throw_callk(c, m, thrown, thrown_args, unrun_thrown, spy_retain(thrower));
+        spy_release(generator); spy_release(start); spy_release(defaulted);
+        return;
+    }
     int refused = id == B_THROW && thrower && generator ? throw_refused(c, thrower, thrown, thrown_args) : 0;
     if (refused < 2 && (thrown > 1 || refused) && id == B_THROW && thrower && generator && thrower->as.generator.machine &&
         (refused ? !refuses(innermost(thrower->as.generator.machine)) :
