@@ -20050,9 +20050,12 @@ static SPYValue *described_init(SPYContext *c, SPYValue *cls, int called) {
            (called || !meta || class_lookup(meta, "__call__") == name_local(c->types[SPY_CLASS], "__call__")) &&
            slot_new(c, cls) == native_slot_new(c, cls) ? init : NULL;
 }
+static NO_INLINE int metaclass_inits(SPYContext *, SPYValue *, int, size_t);
+static SPYValue *metaclass_callk(SPYContext *, Machine *, SPYValue *, SPYValue *const *, SPYValue *);
 static NO_INLINE SPYValue *class_described(SPYContext *c, Machine *m, SPYValue *cls, int called, size_t argc, SPYValue *const *argv,
                                            SPYValue *keywords, Continuation k, SPYValue *ctx) {
     if (cls->as.map.native && plain_arguments(argc, argv)) return NULL;
+    if (k == unchanged && metaclass_inits(c, cls, called, argc)) return metaclass_callk(c, m, cls, argv, keywords);
     SPYValue *converted = keywords ? c->unbound : class_converted(c, m, cls, called, argc, argv, k, ctx);
     if (converted != c->unbound) return converted;
     SPYValue *init = argc > 8 ? NULL : described_init(c, cls, called), *self, *copies[8];
@@ -20409,7 +20412,7 @@ static int called_machine(SPYContext *c, SPYValue *cls, size_t argc, SPYValue *c
     int plain;
     SPYValue *init = called_init(c, cls, &plain);
     return init ? machine_function(c, init) : new_called(c, cls, 1) != NULL || class_based(c, cls, argc, argv) || described_init(c, cls, 1) ||
-                  (argc <= 8 && described_new(c, cls, 1));
+                  (argc <= 8 && described_new(c, cls, 1)) || metaclass_inits(c, cls, 1, argc);
 }
 static NO_INLINE SPYValue *class_init(SPYContext *c, SPYValue *cls, int *plain) {
     SPYValue *init = plain_init(c, cls);
@@ -24045,7 +24048,7 @@ static SPYValue *class_made_k(SPYContext *c, Machine *m, SPYValue *state, SPYVal
     return class_next(c, state);
 }
 enum { BUILD_FUNC, BUILD_NAME, BUILD_BASES, BUILD_ARGUMENTS, BUILD_ORIGINAL, BUILD_RESOLVED, BUILD_AT, BUILD_HAD, BUILD_READ,
-       BUILD_META, BUILD_TUPLE, BUILD_NAMESPACE, BUILD_ENV, BUILD_SOURCE, BUILD_KEYWORDS, BUILD_CELL, BUILD_CALLBACKS, BUILD_STAGE, BUILD_LEN };
+       BUILD_META, BUILD_TUPLE, BUILD_NAMESPACE, BUILD_ENV, BUILD_SOURCE, BUILD_KEYWORDS, BUILD_CELL, BUILD_CALLBACKS, BUILD_PREPARE, BUILD_STAGE, BUILD_LEN };
 enum { BUILD_RESOLVING, BUILD_PREPARING, BUILD_RUNNING, BUILD_MAKING, BUILD_CALLING };
 static SPYValue *build_go(SPYContext *, Machine *, SPYValue *);
 static SPYValue *orig_setter(SPYContext *c, SPYValue *namespace, SPYValue *original) {
@@ -24065,6 +24068,12 @@ static SPYValue *build_entries(SPYContext *c, Machine *m, SPYValue *state, SPYVa
 static SPYValue *build_read(SPYContext *c, Machine *m, SPYValue *state, SPYValue *method) {
     if (!method && error_is(c, "AttributeError")) { spy_clear_error(c); method = spy_none(c); }
     return build_put(c, m, state, BUILD_READ, method, BUILD_RESOLVING);
+}
+static NO_INLINE SPYValue *build_prepare_read(SPYContext *c, Machine *m, SPYValue *state, SPYValue *value) {
+    if (!value && error_is(c, "AttributeError")) { spy_clear_error(c); value = spy_retain(c->unbound); }
+    if (!value) { spy_release(state); return NULL; }
+    spy_release(state->as.seq.items[BUILD_PREPARE]); state->as.seq.items[BUILD_PREPARE] = value;
+    return build_go(c, m, state);
 }
 static SPYValue *build_prepared(SPYContext *c, Machine *m, SPYValue *state, SPYValue *namespace) {
     return build_put(c, m, state, BUILD_NAMESPACE, namespace, BUILD_PREPARING);
@@ -24097,22 +24106,33 @@ static SPYValue *build_go(SPYContext *c, Machine *m, SPYValue *state) {
     SPYValue *func = items[BUILD_FUNC], *name = items[BUILD_NAME], *parent = func->as.function.env;
     int stage = (int)items[BUILD_STAGE]->as.integer_data.small;
     if (stage == BUILD_RESOLVING) {
-        size_t at = (size_t)items[BUILD_AT]->as.integer_data.small;
-        SPYValue *read = items[BUILD_READ] == c->unbound ? NULL : items[BUILD_READ];
-        int had = items[BUILD_HAD] == c->booleans[1];
-        int changed = update_bases(c, items[BUILD_BASES], items[BUILD_ORIGINAL], items[BUILD_RESOLVED], &at, &had, &call_, &env, read);
-        SPYValue *next = changed >= 0 ? spy_int(c, (int64_t)at) : NULL;
-        if (next) { spy_release(items[BUILD_AT]); items[BUILD_AT] = next; }
-        if (read) { spy_release(items[BUILD_READ]); items[BUILD_READ] = spy_retain(c->unbound); }
-        spy_release(items[BUILD_HAD]); items[BUILD_HAD] = spy_retain(c->booleans[had]);
-        if (!next) { spy_release(call_); if (env) release_locals(env); spy_release(state); return NULL; }
-        if (changed == 3)
-            return attribute_callk(c, m, items[BUILD_ORIGINAL]->as.seq.items[at], "__mro_entries__", call_, build_read, state);
-        if (changed == 2) { c->k_fn = call_; c->k_env = env; c->k = build_entries; c->k_ctx = state; return NULL; }
+        int resumed = items[BUILD_PREPARE] != c->missing, changed = resumed && items[BUILD_ORIGINAL] != c->none;
+        if (!resumed) {
+            size_t at = (size_t)items[BUILD_AT]->as.integer_data.small;
+            SPYValue *read = items[BUILD_READ] == c->unbound ? NULL : items[BUILD_READ];
+            int had = items[BUILD_HAD] == c->booleans[1];
+            changed = update_bases(c, items[BUILD_BASES], items[BUILD_ORIGINAL], items[BUILD_RESOLVED], &at, &had, &call_, &env, read);
+            SPYValue *next = changed >= 0 ? spy_int(c, (int64_t)at) : NULL;
+            if (next) { spy_release(items[BUILD_AT]); items[BUILD_AT] = next; }
+            if (read) { spy_release(items[BUILD_READ]); items[BUILD_READ] = spy_retain(c->unbound); }
+            spy_release(items[BUILD_HAD]); items[BUILD_HAD] = spy_retain(c->booleans[had]);
+            if (!next) { spy_release(call_); if (env) release_locals(env); spy_release(state); return NULL; }
+            if (changed == 3)
+                return attribute_callk(c, m, items[BUILD_ORIGINAL]->as.seq.items[at], "__mro_entries__", call_, build_read, state);
+            if (changed == 2) { c->k_fn = call_; c->k_env = env; c->k = build_entries; c->k_ctx = state; return NULL; }
+        }
         ClassState s;
         SPYValue *prepare = NULL, *original = changed ? spy_retain(items[BUILD_ORIGINAL]) : spy_none(c);
-        if (class_prepare(c, parent, name, items[BUILD_BASES], items[BUILD_ARGUMENTS], original, &s, &prepare, &env, NULL)) {
-            spy_release(state); return NULL;
+        SPYValue *prepared = items[BUILD_PREPARE] == c->missing ? NULL : items[BUILD_PREPARE];
+        int reading = class_prepare(c, parent, name, items[BUILD_BASES], items[BUILD_ARGUMENTS], original, &s, &prepare, &env, &prepared);
+        if (reading < 0) { spy_release(state); return NULL; }
+        if (reading) {
+            SPYValue *meta = spy_retain(s.meta), *result;
+            class_state_free(&s);
+            if (!changed) { spy_release(items[BUILD_ORIGINAL]); items[BUILD_ORIGINAL] = spy_none(c); }
+            result = attribute_callk(c, m, meta, "__prepare__", prepare, build_prepare_read, state);
+            spy_release(meta);
+            return result;
         }
         SPYValue *parts[] = {s.meta, s.tuple, s.namespace, s.env, s.original, s.keywords};
         for (int i = 0; i < 6; i++) { spy_release(items[BUILD_META + i]); items[BUILD_META + i] = parts[i] ? parts[i] : spy_none(c); }
@@ -24166,7 +24186,8 @@ static SPYValue *build_go(SPYContext *c, Machine *m, SPYValue *state) {
 }
 static SPYValue *build_job(SPYContext *c, Machine *m, SPYValue *func, SPYValue *name, SPYValue *bases, SPYValue *arguments) {
     SPYValue *items[BUILD_LEN] = {spy_retain(func), spy_retain(name), bases, arguments, value_new(c, SPY_TUPLE), spy_list(c), spy_int(c, 0)};
-    for (int i = BUILD_HAD; i < BUILD_STAGE; i++) items[i] = spy_retain(i == BUILD_HAD ? c->booleans[0] : i == BUILD_READ ? c->unbound : c->none);
+    for (int i = BUILD_HAD; i < BUILD_STAGE; i++)
+        items[i] = spy_retain(i == BUILD_HAD ? c->booleans[0] : i == BUILD_READ ? c->unbound : i == BUILD_PREPARE ? c->missing : c->none);
     items[BUILD_STAGE] = spy_int(c, BUILD_RESOLVING);
     SPYValue *original = items[BUILD_ORIGINAL];
     if (original && extend_display(c, original, bases)) { spy_release(original); items[BUILD_ORIGINAL] = NULL; }
@@ -24185,6 +24206,19 @@ static SPYValue *type_delegated(SPYContext *c, Machine *m, SPYValue *ctx, SPYVal
     return result;
 }
 static SPYValue *class_make(SPYContext *, Machine *, SPYValue *, size_t, SPYValue *const *, SPYValue *, size_t);
+static NO_INLINE int metaclass_inits(SPYContext *c, SPYValue *meta, int called, size_t argc) {
+    SPYValue *type = c->types[SPY_CLASS], *outer = meta->as.map.meta, *init;
+    return argc == 3 && meta != type && subclass(meta, type) && (called || !outer || class_lookup(outer, "__call__") == name_local(type, "__call__")) &&
+           class_lookup(meta, "__new__") == name_local(type, "__new__") && (init = class_lookup(meta, "__init__")) && machine_function(c, init);
+}
+static NO_INLINE SPYValue *metaclass_callk(SPYContext *c, Machine *m, SPYValue *meta, SPYValue *const *argv, SPYValue *keywords) {
+    SPYValue *ctx = tuple_of(c, 5, (SPYValue *[]){meta, argv[0], argv[1], argv[2], keywords ? keywords : c->none});
+    if (!ctx) return NULL;
+    SPYValue *args = parts_tuple(c, 4, (SPYValue *[]){spy_retain(meta), spy_retain(argv[0]), spy_retain(argv[1]), spy_retain(argv[2])});
+    SPYValue *given = keywords && args ? parts_tuple(c, 2, (SPYValue *[]){args, spy_retain(keywords)}) : args;
+    if (!given) return type_delegated(c, m, ctx, NULL);
+    return comparek(c, m, spy_retain(name_local(c->types[SPY_CLASS], "__new__")), given, keywords ? COMPARE_STAR : COMPARE_CALL + 4, type_delegated, ctx);
+}
 static SPYValue *entries_read(SPYContext *c, Machine *m, SPYValue *ctx, SPYValue *entries) {
     SPYValue **items = ctx->as.seq.items, *result = NULL;
     if (entries) entries_found(c, entries);
@@ -30090,7 +30124,7 @@ static SPYValue *class_stack_call(SPYContext *c, Machine *m, SPYValue *callee, s
         return step_callk(c, m, spy_retain(init), args, native_inited, self);
     }
     SPYValue *allocate = !init && !c->error_type[0] ? new_called(c, callee, called) : NULL;
-    if (!allocate && !init && !c->error_type[0] && argc <= 8 && described_new(c, callee, called)) {
+    if (!allocate && !init && !c->error_type[0] && argc <= 8 && (described_new(c, callee, called) || metaclass_inits(c, callee, called, argc))) {
         SPYValue *result = class_described(c, m, callee, called, argc, argv, NULL, unchanged, NULL);
         machine_cut(m, m->len - argc - 1);
         return result;
@@ -30806,12 +30840,12 @@ static NO_INLINE SPYValue *keyword_call(SPYContext *c, Machine *m, SPYValue **en
     int plain = 0, init = 0, called = 0;
     ptrdiff_t at;
     SPYValue *pair[2];
-    if (direct && string_keys(c, keywords) && called_machine(c, direct, 0, NULL)) {
+    if (direct && string_keys(c, keywords) && (called_machine(c, direct, 0, NULL) || metaclass_inits(c, direct, 1, args->as.seq.len))) {
         spy_retain(direct); spy_release(callee);
         callee = direct; called = 1;
     }
     SPYValue *first = !called && args->as.seq.len ? unbound_called(c, callee, args->as.seq.items[0]) : NULL;
-    if (first && string_keys(c, keywords) && called_machine(c, first, 0, NULL)) {
+    if (first && string_keys(c, keywords) && (called_machine(c, first, 0, NULL) || metaclass_inits(c, first, 1, args->as.seq.len - 1))) {
         SPYValue *rest = spy_tuple(c, args->as.seq.len - 1, args->as.seq.items + 1);
         spy_retain(first); spy_release(callee); spy_release(args);
         callee = first; args = rest; called = 1;
