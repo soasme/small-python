@@ -25991,12 +25991,11 @@ static SPYValue *throw_callk(SPYContext *, Machine *, size_t, SPYValue *const *,
 static SPYValue *thrown_raised(SPYContext *, Machine *, SPYValue *, SPYValue *);
 static SPYValue *given_raised(SPYContext *, Machine *, SPYValue *, SPYValue *);
 static void raise_thrownk(SPYContext *, Machine *, SPYValue *);
-static SPYValue *raise_given(SPYContext *c, Machine *m, SPYValue *thrown, size_t argc, SPYValue *const *argv, int *halt) {
+static SPYValue *raise_given(SPYContext *c, Machine *m, SPYValue *thrown, size_t argc, SPYValue *const *argv) {
     if (m && thrown != c->unbound) { raise_thrownk(c, m, thrown); return NULL; }
     if (m && throw_calls(c, argc, argv)) return throw_callk(c, m, argc, argv, given_raised, NULL);
     SPYValue *exception = thrown == c->unbound ? thrown_exception(c, argc, argv) : spy_retain(thrown);
     if (exception) raise_thrown(c, exception, c->handled);
-    else *halt = 1;
     spy_release(exception);
     return NULL;
 }
@@ -26014,7 +26013,7 @@ static SPYValue *iterator_send(SPYContext *c, Machine *m, SPYValue *iterator, SP
     if (iterator->type == SPY_ANEXT_AWAITABLE && thrown && exits(c, thrown == c->unbound ? argv[0] : thrown)) {
         SPYValue *value = awaitable_method(c, iterator, M_CLOSE, 0, NULL);
         spy_release(value);
-        return c->error_type[0] ? NULL : raise_given(c, m, thrown, argc, argv, halt);
+        return c->error_type[0] ? NULL : raise_given(c, m, thrown, argc, argv);
     }
     if (awaitable_iterator(iterator))
         return awaitable_method(c, iterator, thrown ? M_THROW : M_SEND, thrown ? argc : 1,
@@ -26027,12 +26026,12 @@ static SPYValue *iterator_send(SPYContext *c, Machine *m, SPYValue *iterator, SP
         SPYValue *method = attribute(c, iterator, closing ? "close" : "throw");
         if (!method && (closing || error_is(c, "AttributeError"))) {
             if (closing && !error_is(c, "AttributeError")) report_unraisable(c, "Exception ignored while closing generator ", iterator, NULL);
-            spy_clear_error(c); return raise_given(c, m, thrown, argc, argv, halt);
+            spy_clear_error(c); return raise_given(c, m, thrown, argc, argv);
         }
         if (!method) { if (halt) *halt = 1; return NULL; }
         SPYValue *result = call(c, method, closing ? 0 : argc, argv);
         spy_release(method);
-        if (closing) { spy_release(result); return c->error_type[0] ? NULL : raise_given(c, m, thrown, argc, argv, halt); }
+        if (closing) { spy_release(result); return c->error_type[0] ? NULL : raise_given(c, m, thrown, argc, argv); }
         return result;
     }
     if (sent && sent->type != SPY_NONE) {
@@ -36106,7 +36105,7 @@ static NO_INLINE SPYValue *delegate_asked(SPYContext *c, Machine *m, SPYValue *r
         int absent = error_is(c, "AttributeError");
         if (!sending && !closing && !absent) { spy_release(given); return c->unbound; }
         if (closing && !absent) report_unraisable(c, "Exception ignored while closing generator ", m->delegate, NULL);
-        if (!sending) { spy_clear_error(c); raise_given(c, m, given, 1, &given, NULL); }
+        if (!sending) { spy_clear_error(c); raise_given(c, m, given, 1, &given); }
         spy_release(given);
         return NULL;
     }
