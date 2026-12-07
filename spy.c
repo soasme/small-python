@@ -40947,6 +40947,21 @@ static SPYValue *from_bytes_called(SPYContext *c, Machine *m, SPYValue *ctx, SPY
     spy_release(result); spy_release(ctx);
     return made;
 }
+static SPYValue *from_bytes_listed(SPYContext *c, Machine *m, SPYValue *ctx, SPYValue *list) {
+    SPYValue **items = ctx->as.seq.items, *bytes = list ? bytes_from_object(c, list, "bytes") : NULL;
+    SPYValue *made = bytes ? from_bytes_made(c, m, items[0], builtin_value(c, bytes, SPY_BYTES), items[2]->as.integer_data.small & 1,
+                                             items[2]->as.integer_data.small >> 1) : NULL;
+    spy_release(bytes); spy_release(list); spy_release(ctx);
+    return made;
+}
+static SPYValue *from_bytes_iterated(SPYContext *c, Machine *m, SPYValue *ctx, SPYValue *iterator) {
+    SPYValue *source = ctx->as.seq.items[1];
+    if (iterator) iterator = iterator_returned(c, source, iterator, "__iter__");
+    if (iterator) return callk(c, m, c->types[SPY_LIST], 1, (SPYValue *[]){iterator}, from_bytes_listed, ctx);
+    if (error_is(c, "TypeError")) { spy_clear_error(c); errorf(c, "TypeError", "cannot convert '%s' object to bytes", type_name(source)); }
+    spy_release(ctx);
+    return NULL;
+}
 static SPYValue *from_bytes_copied(SPYContext *c, Machine *m, SPYValue *ctx, SPYValue *copy) {
     SPYValue **items = ctx->as.seq.items;
     return from_bytes_made(c, m, items[0], copy, items[2]->as.integer_data.small & 1, items[2]->as.integer_data.small >> 1);
@@ -40996,6 +41011,14 @@ static SPYValue *int_from_bytes(SPYContext *c, size_t argc, SPYValue *const *arg
         SPYValue *result = ctx ? callk(c, m, method, 0, NULL, from_bytes_called, ctx) : NULL;
         spy_release(bits); spy_release(method);
         return result;
+    }
+    SPYValue *iter = !source && m && !c->error_type[0] && args[0]->type == SPY_INSTANCE ? iter_function(c, args[0]) : NULL;
+    if (iter || (!source && m && !c->error_type[0] && getitem_function(c, args[0]))) {
+        SPYValue *bits = spy_int(c, little | is_signed << 1), *ctx = bits ? tuple_of(c, 3, (SPYValue *[]){argv[0], args[0], bits}) : NULL;
+        spy_release(bits);
+        if (!ctx) return NULL;
+        return iter ? callk(c, m, iter, 1, (SPYValue *[]){spy_retain(args[0])}, from_bytes_iterated, ctx) :
+                      callk(c, m, c->types[SPY_LIST], 1, (SPYValue *[]){spy_retain(args[0])}, from_bytes_listed, ctx);
     }
     if (c->error_type[0]) return NULL;
     if (!source) {
