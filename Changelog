@@ -27,6 +27,8 @@ Unreleased (0.11.1):
   bytearray() of such a class make that many zero bytes
 - iter() of a class whose metaclass defines __iter__ or __getitem__ pauses
 - format(container, '') called with a local pauses in its items' __repr__
+- type.__setattr__ and type.__delattr__ pause in a metaclass descriptor's
+  Python __set__ or __delete__
 - throw() into an unstarted or finished generator pauses in the exception's
   Python __init__; throw() into a finished coroutine no longer makes the
   exception or crashes on refused arguments, raising RuntimeError as CPython

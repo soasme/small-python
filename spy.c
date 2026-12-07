@@ -43813,6 +43813,16 @@ static SPYValue *wrapper_repred(SPYContext *c, Machine *m, SPYValue *wrapper, SP
     spy_release(text); spy_release(wrapper);
     return buffer_text(&b, SPY_STRING, status);
 }
+static SPYValue *setter_steps(SPYContext *c, SPYValue *owner, SPYValue *object, const char *name, SPYValue *value) {
+    Machine *m = step_machine(c);
+    SPYValue *descriptor, *function = m ? descriptor_setter(c, owner, name, &descriptor, !value) : NULL, *args[3];
+    if (!function || function == descriptor || !machine_function(c, function)) return c->unbound;
+    size_t n = 0;
+    if (descriptor->type != SPY_PROPERTY) args[n++] = spy_retain(descriptor);
+    args[n++] = spy_retain(object);
+    if (value) args[n++] = spy_retain(value);
+    return callk(c, m, function, n, args, none_returned, NULL);
+}
 static SPYValue *builtin(SPYContext *c, size_t argc, SPYValue *const *argv, void *data) {
     int id = (int)(intptr_t)data;
     SPYValue *a = argc ? argv[0] : NULL;
@@ -43848,17 +43858,9 @@ static SPYValue *builtin(SPYContext *c, size_t argc, SPYValue *const *argv, void
         if (!name) return NULL;
         if (id != B_OBJECT_GETATTRIBUTE && argv[0]->type == SPY_CLASS)
             return errorf(c, "TypeError", "can't apply this %s to type object", id == B_OBJECT_SETATTR ? "__setattr__" : "__delattr__");
-        SPYValue *saved = c->attribute_name, *result, *descriptor, *function;
-        Machine *m = id != B_OBJECT_GETATTRIBUTE && argv[0]->type == SPY_INSTANCE ? step_machine(c) : NULL;
-        if (m && (function = descriptor_setter(c, argv[0]->as.map.parent, name, &descriptor, id == B_OBJECT_DELATTR)) &&
-            function != descriptor && machine_function(c, function)) {
-            SPYValue *args[3];
-            size_t n = 0;
-            if (descriptor->type != SPY_PROPERTY) args[n++] = retain(descriptor);
-            args[n++] = retain(argv[0]);
-            if (id == B_OBJECT_SETATTR) args[n++] = retain(argv[2]);
-            return callk(c, m, function, n, args, none_returned, NULL);
-        }
+        SPYValue *saved = c->attribute_name, *result;
+        if (id != B_OBJECT_GETATTRIBUTE && argv[0]->type == SPY_INSTANCE &&
+            (result = setter_steps(c, argv[0]->as.map.parent, argv[0], name, id == B_OBJECT_SETATTR ? argv[2] : NULL)) != c->unbound) return result;
         c->attribute_name = argv[1];
         if (id == B_OBJECT_GETATTRIBUTE) {
             if (!(result = attribute_value(c, argv[0], name))) attribute_failed(c, argv[0], name);
@@ -43880,6 +43882,9 @@ static SPYValue *builtin(SPYContext *c, size_t argc, SPYValue *const *argv, void
         const char *name = attribute_slot_name(c, "type", method, argc, argv);
         if (!name) return NULL;
         if (id == B_TYPE_GETATTRIBUTE) return attribute_value(c, argv[0], name);
+        SPYValue *stepped = argv[0]->as.map.meta && !static_type(c, argv[0]) ?
+                            setter_steps(c, argv[0]->as.map.meta, argv[0], name, id == B_TYPE_SETATTR ? argv[2] : NULL) : c->unbound;
+        if (stepped != c->unbound) return stepped;
         int status = id == B_TYPE_SETATTR ? set_attribute_default(c, argv[0], name, argv[2]) : delete_attribute_default(c, argv[0], name);
         return status ? NULL : spy_none(c);
     }
@@ -47628,7 +47633,8 @@ SPYContext *spy_context_new(void) {
         method->as.native.call = builtin;
         method->as.native.data = (void *)(intptr_t)constructors[i].id;
         method->as.native.method = constructors[i].method == 1;
-        if (constructors[i].id == B_OBJECT_SETATTR || constructors[i].id == B_OBJECT_DELATTR || constructors[i].id == B_EXCEPTION_REPR ||
+        if (constructors[i].id == B_OBJECT_SETATTR || constructors[i].id == B_OBJECT_DELATTR || constructors[i].id == B_TYPE_SETATTR ||
+            constructors[i].id == B_TYPE_DELATTR || constructors[i].id == B_EXCEPTION_REPR ||
             constructors[i].id == B_EXCEPTION_STR) method->as.native.host = 2;
         if (constructors[i].method == 2) {
             SPYValue *wrapper = method_wrapper(c, method, SPY_CLASSMETHOD);
