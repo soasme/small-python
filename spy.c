@@ -28563,7 +28563,7 @@ static ALWAYS_INLINE SPYValue *static_function(SPYContext *c, SPYValue *v) {
 }
 static int method_wrapped(SPYContext *c, SPYValue *v) {
     SPYValue *function = v->type == SPY_METHOD ? v->as.method.function : NULL;
-    return function && (function->type == SPY_METHOD || (function->type == SPY_INSTANCE && bound_function(c, function)));
+    return function && (function->type == SPY_METHOD || static_called(c, function) || (function->type == SPY_INSTANCE && bound_function(c, function)));
 }
 static int unbind(SPYContext *c, SPYValue **callee, size_t *argc, SPYValue **argv) {
     SPYValue *method = *callee, *function = bound_function(c, method);
