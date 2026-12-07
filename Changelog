@@ -9,8 +9,8 @@ Unreleased (0.11.1):
 - builtins called back by map, filter, next and sort keys, the unraisable,
   breakpoint and async generator hooks, and input()'s prompt pause like
   other Python calls
-- min() and max() of iterators, sets and dicts, throw() with several
-  arguments into a yield from, and builtins used as __call__ pause too
+- min() and max() of iterators, sets, dicts and tuples, throw() into a
+  yield from, builtins as __call__, descriptors on builtin subclasses pause
 - an exception a weakref callback raises is reported after the callbacks it
   set off and before the next statement, as in CPython
 
