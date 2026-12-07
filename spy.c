@@ -26960,7 +26960,8 @@ static NO_INLINE int set_sources(SPYContext *c, SPYValue *set, int which, size_t
     return calls;
 }
 static int next_steps(SPYContext *c, SPYValue *v) {
-    return resumable(v) || next_calls(c, v) || zip_of_generator(v) || adapted_generator(v);
+    return resumable(v) || next_calls(c, v) || zip_of_generator(v) || adapted_generator(v) ||
+           (v->type == SPY_ITERATOR && !v->as.iterator.done && called_iterator(v));
 }
 static SPYValue *updated_storage(SPYContext *c, SPYValue *callee) {
     return callee->type == SPY_BOUND_METHOD && !callee->as.bound.module && callee->as.bound.method == M_UPDATE &&
@@ -30086,6 +30087,10 @@ static NO_INLINE int ordered_natively(SPYValue *v) {
                                      UINT64_C(1) << SPY_STRING | UINT64_C(1) << SPY_BYTES | UINT64_C(1) << SPY_BYTEARRAY |
                                      UINT64_C(1) << SPY_COMPLEX | UINT64_C(1) << SPY_RANGE) ? 1 : 0;
 }
+static NO_INLINE void next_unwrapped(SPYContext *c, SPYValue *callee, size_t argc, SPYValue **argv) {
+    SPYValue *base = argc <= 2 && is_builtin(callee, B_NEXT) ? iterator_base(c, argv[0]) : NULL;
+    if (base) { spy_retain(base); spy_release(argv[0]); argv[0] = base; }
+}
 static NO_INLINE SPYValue *stack_call(SPYContext *c, Machine *m, Instruction *ins, SPYValue **env) {
     size_t argc = (size_t)(ins->arg & CALL_COUNT);
     SPYValue **argv = &m->stack[m->len - argc], *callee = argv[-1], *result;
@@ -30184,6 +30189,7 @@ again:
         release(callee);
         return result;
     }
+    if (argc && UNLIKELY(argv[0]->type == SPY_INSTANCE && argv[0]->as.map.base)) next_unwrapped(c, callee, argc, argv);
     SPYValue *found[2], *convert = argc && (argv[0]->type == SPY_INSTANCE || sequence_iterator(argv[0]) || metaclassed(argv[0]) ||
                                             UNLIKELY(proxy_unwrapped(c, callee, -1, argc, argv))) ?
                                    conversion_method(c, callee, argc, argv, found) : NULL;
@@ -36032,7 +36038,8 @@ static NO_INLINE SPYValue *adapted_chain(SPYContext *c, Machine *m, SPYValue *re
     return result;
 }
 static NO_INLINE int next_call_of(SPYContext *c, Machine *m, SPYValue *v, SPYValue **fn, SPYValue **env) {
-    SPYValue *function, *args;
+    SPYValue *function, *args, *base = v->type == SPY_INSTANCE && v->as.map.base ? iterator_base(c, v) : NULL;
+    if (base) v = base;
     if ((*fn = adapted_generator(v))) return 2;
     if (v->type == SPY_ITERATOR) {
         int status = (v->as.iterator.removed & 1) && zip_of_generator(v) ? zip_fill(c, v, fn) : 0;

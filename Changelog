@@ -13,6 +13,8 @@ Unreleased (0.11.1):
   yield from, builtins as __call__, descriptors on builtin subclasses pause
 - a binary operator whose left method answers NotImplemented calls it once
 - dict.__init__ with a generator merges into the dict instead of replacing it
+- next() and for loops over reversed() and iter() of a Python sequence, and
+  over reversed subclasses, pause in its __getitem__
 - list.extend, list.__iadd__, str.join and __init__ of list, set and dict
   called through the class with a generator or Python-hashed items pause
 - set add, remove and discard reaching an element's Python __eq__ pause
