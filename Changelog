@@ -31,6 +31,7 @@ Unreleased (0.11.1):
   Python __set__ or __delete__
 - __annotations__ of a staticmethod or classmethod wrapping a class with a
   hooked metaclass pauses in the hook
+- eval() and exec() with keyword arguments pause like the positional form
 - throw() into an unstarted or finished generator pauses in the exception's
   Python __init__; throw() into a finished coroutine no longer makes the
   exception or crashes on refused arguments, raising RuntimeError as CPython

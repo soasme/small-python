@@ -43699,6 +43699,12 @@ static SPYValue *run_source(SPYContext *c, int eval, SPYValue *env, SPYValue *un
     spy_release(r.value); return spy_none(c);
 }
 static SPYValue *compile_step(SPYContext *, Machine *, SPYValue *);
+static SPYValue *source_entered(SPYContext *c, int id, SPYValue *unit, SPYValue *env) {
+    if (unit->as.unit.empty) return run_source(c, id == B_EVAL, env, unit);
+    if (unit_call(c, unit, env)) { spy_release(env); spy_release(unit); return NULL; }
+    c->k_fn = unit; c->k_env = env; c->k = code_returned; c->k_ctx = spy_bool(c, id == B_EVAL && unit->as.unit.expression == 1); c->k_unit = 1;
+    return NULL;
+}
 static SPYValue *source_copied(SPYContext *c, Machine *m, SPYValue *ctx, SPYValue *copy) {
     int id = (int)ctx->as.seq.items[0]->as.integer_data.small;
     SPYValue *args = ctx->as.seq.items[1], *argv[3], *env = NULL, *unit;
@@ -43712,11 +43718,7 @@ static SPYValue *source_copied(SPYContext *c, Machine *m, SPYValue *ctx, SPYValu
     argv[0] = copy;
     unit = source_unit(c, m, id, args->as.seq.len, argv, &env);
     spy_release(copy); spy_release(ctx);
-    if (!env) return unit;
-    if (unit->as.unit.empty) return run_source(c, id == B_EVAL, env, unit);
-    if (unit_call(c, unit, env)) { spy_release(env); spy_release(unit); return NULL; }
-    c->k_fn = unit; c->k_env = env; c->k = code_returned; c->k_ctx = spy_bool(c, id == B_EVAL && unit->as.unit.expression == 1); c->k_unit = 1;
-    return NULL;
+    return env ? source_entered(c, id, unit, env) : unit;
 }
 static SPYValue *source_released(SPYContext *c, Machine *m, SPYValue *after, SPYValue *result) {
     SPYValue **a = after->as.seq.items, *ctx = spy_retain(a[0]), *copy = spy_retain(a[1]);
@@ -43992,8 +43994,9 @@ static SPYValue *builtin(SPYContext *c, size_t argc, SPYValue *const *argv, void
         return id == B_POW ? power_slots(c, a, b, modulus) : divmod_declined(c, a, b);
     }
     case B_EVAL: case B_EXEC: case B_EXEC_CLOSURE: {
-        SPYValue *env = NULL, *unit = source_unit(c, step_machine(c), id, argc, argv, &env);
-        return env ? run_source(c, id == B_EVAL, env, unit) : unit;
+        Machine *m = step_machine(c);
+        SPYValue *env = NULL, *unit = source_unit(c, m, id, argc, argv, &env);
+        return !env ? unit : m ? source_entered(c, id, unit, env) : run_source(c, id == B_EVAL, env, unit);
     }
     case B_TYPE: {
         if (argc != 1) return spy_error(c, "TypeError", "type() takes 1 or 3 arguments");
