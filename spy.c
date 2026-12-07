@@ -12559,8 +12559,11 @@ static SPYValue *property_copy(SPYContext *c, SPYValue *self, SPYValue *p, int w
     SPYValue *tuple = tuple_of(c, 4, args);
     return tuple ? step_callk(c, step_machine(c), spy_retain(cls), tuple, property_copied, spy_retain(p)) : NULL;
 }
+static int class_hooked(SPYValue *);
 static int wrapper_computes(SPYValue *v, const char *name) {
     if (!strcmp(name, "__isabstractmethod__")) return !builtin_classmethod(v);
+    if (v->type != SPY_PROPERTY && (!strcmp(name, "__annotations__") || !strcmp(name, "__annotate__")))
+        return v->as.wrapper.function->type == SPY_CLASS && class_hooked(v->as.wrapper.function) && !name_local(v->as.wrapper.attributes, name);
     return v->type == SPY_PROPERTY && !strcmp(name, "__name__") && !v->as.property.name &&
            v->as.property.get->type != SPY_NONE && v->as.property.get->type != SPY_FUNCTION;
 }
@@ -12600,8 +12603,22 @@ static SPYValue *property_named_read(SPYContext *c, Machine *m, SPYValue *state,
     }
     return k_resume(c, m, state, name);
 }
+static SPYValue *wrapper_annotated(SPYContext *c, Machine *m, SPYValue *state, SPYValue *value) {
+    SPYValue *v = state->as.seq.items[0];
+    if (value && name_set(c, v->as.wrapper.attributes, state->as.seq.items[1]->as.string.data, value)) { spy_release(value); value = NULL; }
+    return k_resume(c, m, state, value);
+}
 static SPYValue *wrapper_computed(SPYContext *c, Machine *m, SPYValue *v, const char *name, Continuation k, SPYValue *ctx) {
     SPYValue *items[4] = {v}, *state;
+    if (name[2] == 'a') {
+        items[1] = spy_string(c, name, strlen(name));
+        if (!items[1] || !(state = k_state(c, 2, items, k, spy_retain(ctx)))) { if (!items[1]) spy_release(v); return k(c, m, ctx, NULL); }
+        spy_release(ctx);
+        SPYValue *wrapped = v->as.wrapper.function, *value = attribute_step(c, wrapped, name), *function = c->fallback;
+        if (value || c->error_type[0] || !function) return wrapper_annotated(c, m, state, value);
+        c->fallback = NULL;
+        return attribute_callk(c, m, wrapped, name, function, wrapper_annotated, state);
+    }
     if (name[2] == 'n') {
         if (!(state = k_state(c, 1, items, k, spy_retain(ctx)))) return k(c, m, ctx, NULL);
         spy_release(ctx);
@@ -13159,7 +13176,6 @@ static SPYValue *annotation_dict(SPYContext *c, SPYValue *annotate) {
     }
     return value;
 }
-static int class_hooked(SPYValue *);
 static int type_answers(SPYContext *c, SPYValue *v, const char *name) {
     return !v->as.map.meta || class_lookup(v->as.map.meta, name) == class_lookup(c->types[SPY_CLASS], name);
 }
@@ -13185,8 +13201,8 @@ static int attribute_named(SPYContext *, SPYValue *);
 static int getattr_subject(SPYContext *c, SPYValue *v, SPYValue *name) {
     SPYValue *text = v->type == SPY_INSTANCE || v->type == SPY_CLASS || v->type == SPY_SUPER || v->type == SPY_MODULE ? NULL : builtin_value(c, name, SPY_STRING);
     return (!text ? v->type == SPY_INSTANCE || v->type == SPY_CLASS || v->type == SPY_SUPER || v->type == SPY_MODULE :
-            UNLIKELY(annotated_type(v)) && !strcmp(text->as.string.data, "__annotations__") ? annotate_pending(c, v) != NULL :
-            (v->type == SPY_PROPERTY || v->type == SPY_STATICMETHOD || v->type == SPY_CLASSMETHOD) && wrapper_computes(v, text->as.string.data)) &&
+            (UNLIKELY(annotated_type(v)) && !strcmp(text->as.string.data, "__annotations__") && annotate_pending(c, v)) ||
+            ((v->type == SPY_PROPERTY || v->type == SPY_STATICMETHOD || v->type == SPY_CLASSMETHOD) && wrapper_computes(v, text->as.string.data))) &&
            attribute_named(c, name);
 }
 static SPYValue *annotations_made(SPYContext *c, Machine *m, SPYValue *owner, SPYValue *result) {

@@ -29,6 +29,8 @@ Unreleased (0.11.1):
 - format(container, '') called with a local pauses in its items' __repr__
 - type.__setattr__ and type.__delattr__ pause in a metaclass descriptor's
   Python __set__ or __delete__
+- __annotations__ of a staticmethod or classmethod wrapping a class with a
+  hooked metaclass pauses in the hook
 - throw() into an unstarted or finished generator pauses in the exception's
   Python __init__; throw() into a finished coroutine no longer makes the
   exception or crashes on refused arguments, raising RuntimeError as CPython
