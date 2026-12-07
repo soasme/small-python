@@ -26890,7 +26890,7 @@ static SPYValue *type_init(SPYContext *, size_t, SPYValue *const *, SPYValue *, 
 static int init_extends(SPYValue *callee) {
     SPYValue *function = callee->type == SPY_METHOD ? callee->as.method.function : callee;
     int type = function->type == SPY_NATIVE && function->as.native.kwcall == type_init ? (int)(intptr_t)function->as.native.data : 0;
-    return type == SPY_LIST || type == SPY_SET ? type : 0;
+    return type == SPY_LIST || type == SPY_SET || type == SPY_DICT ? type : 0;
 }
 static void set_clear(SPYValue *set) {
     while (set->as.map.len) set_remove_at(set, map_used(set) - 1);
@@ -27024,7 +27024,8 @@ static NO_INLINE int consumer_id(SPYContext *c, SPYValue *callee, int method, si
                (method == M_SEND || (method == M_NEXT && (callee->type == SPY_GENERATOR || wrapped))) &&
                (method == M_NEXT || callee->as.generator.started || argv[0]->type == SPY_NONE) ? B_NEXT : -1;
     int dicts = callee == c->types[SPY_DICT] || callee == c->types[SPY_FROZENDICT];
-    int mapping = argc && keyed_mapping(c, argv[0]) && (dicts || (method == M_UPDATE && callee->type == SPY_DICT));
+    int init = init_extends(callee);
+    int mapping = argc && keyed_mapping(c, argv[0]) && (dicts || init == SPY_DICT || (method == M_UPDATE && callee->type == SPY_DICT));
     SPYValue *function = callee->type == SPY_METHOD ? callee->as.method.function : NULL;
     int fromkeys = function && callee->as.method.self == c->types[SPY_DICT] && function->type == SPY_NATIVE &&
                    function->as.native.kwcall == dict_fromkeys;
@@ -27035,10 +27036,9 @@ static NO_INLINE int consumer_id(SPYContext *c, SPYValue *callee, int method, si
                                (((intptr_t)function->as.native.data & 255) == 10 && is_set(argv[0]->as.map.base)) :
                    set_sources(c, set_storage(callee->as.method.self), (int)((intptr_t)function->as.native.data & 255), argc, argv)) ?
                   set_ids[(intptr_t)function->as.native.data & 255] : -1;
-    int init = init_extends(callee);
     if (init && callee->type == SPY_METHOD && !builtin_value(c, callee->as.method.self, init)) return -1;
     int sets = callee == c->types[SPY_SET] || callee == c->types[SPY_FROZENSET] || fromkeys || updates != -1 || init == SPY_SET;
-    int pairs = dicts || (method == M_UPDATE && callee->type == SPY_DICT);
+    int pairs = dicts || init == SPY_DICT || (method == M_UPDATE && callee->type == SPY_DICT);
     int bytes = callee == c->types[SPY_BYTES] || callee == c->types[SPY_BYTEARRAY] || bytes_extend(callee);
     if (!argc || (argc > 1 && updates != -1 ? 0 : mapping ? !keys_function(c, argv[0], &(int){0}) && !asked_function(c, argv[0], "keys") :
                   !machine_source(c, argv[0]) && !hint_calls(c, argv[0]) && !(sets && hashed_items(c, argv[0])) && !(bytes && indexed_items(c, argv[0])) &&
@@ -27072,8 +27072,10 @@ static SPYValue *slot_object(SPYContext *c, SPYValue *callee, size_t argc, SPYVa
            !strcmp(function->as.native.name->as.string.data, name) ? self : NULL;
 }
 static NO_INLINE SPYValue *ior_merges(SPYContext *c, SPYValue *callee, size_t argc, SPYValue *const *argv, SPYValue **x) {
-    SPYValue *y = argv[argc - 1], *own = (*x = slot_object(c, callee, argc, argv, SPY_DICT, "__ior__")) ? builtin_value(c, *x, SPY_DICT) : NULL;
-    return own && (plain_instance(y) || keyed_dict(c, y)) ? own : NULL;
+    SPYValue *y = argv[argc - 1], *own;
+    if ((*x = slot_object(c, callee, argc, argv, SPY_DICT, "__ior__"))) return (own = builtin_value(c, *x, SPY_DICT)) && (plain_instance(y) || keyed_dict(c, y)) ? own : NULL;
+    own = (*x = slot_object(c, callee, argc, argv, SPY_LIST, "__iadd__")) ? builtin_value(c, *x, SPY_LIST) : NULL;
+    return own && (y->type == SPY_GENERATOR || y->type == SPY_ITERATOR || plain_instance(y)) ? own : NULL;
 }
 static NO_INLINE SPYValue *percent_slot(SPYContext *c, SPYValue *callee, size_t argc, SPYValue *const *argv) {
     SPYValue *x = slot_object(c, callee, argc, argv, SPY_STRING, "__mod__"), *text = x ? builtin_value(c, x, SPY_STRING) : NULL;
@@ -27345,8 +27347,10 @@ static void consume_traced(SPYContext *c, Machine *m, int id, SPYValue *callee, 
         spy_release(generator); generator = source;
     }
     int which = set_items(id) ? (int)((intptr_t)callee->as.method.function->as.native.data & 255) : -1;
-    if (id == B_EXTEND && init_extends(callee) == SPY_LIST) list_clear(callee = builtin_value(c, callee->as.method.self, SPY_LIST));
-    else if (id == B_EXTEND && init_extends(callee)) set_clear(callee = builtin_value(c, callee->as.method.self, SPY_SET));
+    int extended = id == B_EXTEND ? init_extends(callee) : 0;
+    if (extended) callee = builtin_value(c, callee->as.method.self, extended);
+    if (extended == SPY_LIST) list_clear(callee);
+    else if (extended == SPY_SET) set_clear(callee);
     if ((id == B_EXTEND || which >= 0) && callee->type == SPY_METHOD) callee = set_storage(callee->as.method.self);
     if (!awaited)
         awaited = id != B_NEXT && id != B_THROW ? NULL :
@@ -28867,6 +28871,17 @@ static ALWAYS_INLINE SPYValue *init_enter(SPYContext *c, Machine *m, SPYValue *c
     release(callee);
     return NULL;
 }
+static int builtin_type_id(SPYContext *, SPYValue *);
+static NO_INLINE SPYValue *native_bound(SPYContext *c, SPYValue *callee, SPYValue *self, SPYValue *source) {
+    if (callee->as.native.kwcall == set_method) return set_like(self) ? bind_method(c, self, callee) : NULL;
+    if (callee->as.native.kwcall != slot_call || callee->as.native.slot >> 1 || !callee->as.native.owner ||
+        !(source->type == SPY_GENERATOR || source->type == SPY_ITERATOR || source->type == SPY_INSTANCE)) return NULL;
+    int type = builtin_type_id(c, callee->as.native.owner);
+    SPYValue *value = type == 63 ? NULL : builtin_value(c, self, type);
+    SPYValue *method = value ? bind_instance(attribute_value(c, value, callee->as.native.name->as.string.data), self) : NULL;
+    if (!method && c->error_type[0]) spy_clear_error(c);
+    return method;
+}
 static NO_INLINE SPYValue *stack_call(SPYContext *, Machine *, Instruction *, SPYValue **);
 static NO_INLINE SPYValue *operand_call_rest(SPYContext *c, Machine *m, AttributeOperand *at, SPYValue *callee, int method,
                                              size_t argc, SPYValue **argv, SPYValue **env) {
@@ -29669,6 +29684,7 @@ static ALWAYS_INLINE SPYValue *operand_dispatch(SPYContext *c, Machine *m, Attri
                                                                                         UINT64_C(1) << SPY_MAPPINGPROXY)) ||
                                                        (((argv[0]->type == SPY_TUPLE && argv[0]->listed) || argv[0]->type == SPY_FROZENDICT) && is_builtin(callee, B_HASH)))) ||
                                         (argc == 2 && (argv[1]->type == SPY_INSTANCE || (argv[1]->type == SPY_CLASS && argv[1]->as.map.meta) ||
+                                                       argv[1]->type == SPY_GENERATOR || argv[1]->type == SPY_ITERATOR ||
                                                        ((argv[0]->type == SPY_INSTANCE || metaclassed(argv[0])) && is_builtin(callee, B_ROUND)) ||
                                                        callee->as.native.kwcall == set_method ||
                                                        (callee->as.native.kwcall == set_item_method &&
@@ -30274,8 +30290,7 @@ again:
     int id;
     SPYValue *seq = searched(callee, -1, argc, argv, &id);
     if (seq) return call_searched(c, m, callee, seq, id, argc, argv, argc + 1, env);
-    SPYValue *bound = argc >= 2 && callee->type == SPY_NATIVE && callee->as.native.kwcall == set_method && set_like(argv[0]) ?
-                      bind_method(c, argv[0], callee) : NULL;
+    SPYValue *bound = argc >= 2 && callee->type == SPY_NATIVE ? native_bound(c, callee, argv[0], argv[1]) : NULL;
     size_t from = bound != NULL, given = argc - from;
     SPYValue *x, *own = !bound && argc && argc <= 2 ? ior_merges(c, callee, argc, argv, &x) : NULL;
     if (UNLIKELY(own != NULL)) {
@@ -30498,8 +30513,7 @@ static NO_INLINE SPYValue *stack_method_call(SPYContext *c, Machine *m, Instruct
         return result;
     }
     size_t from = skip + (method >= 0 && !skip), given = argc + 1 - from;
-    SPYValue *bound = callee && !from && method < 0 && given >= 2 && callee->type == SPY_NATIVE && callee->as.native.kwcall == set_method &&
-                      set_like(argv[0]) ? bind_method(c, argv[0], callee) : NULL;
+    SPYValue *bound = callee && !from && method < 0 && given >= 2 && callee->type == SPY_NATIVE ? native_bound(c, callee, argv[0], argv[1]) : NULL;
     id = bound ? consumer_of(c, bound, -1, given - 1, argv + 1) : callee ? consumer_of(c, callee, method, given, argv + from) : -1;
     if (bound && id >= 0) { release(callee); callee = bound; from = 1; given--; }
     else release(bound);
