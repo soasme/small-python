@@ -487,7 +487,7 @@ test-gc-stress:
 # while another runs, with no host function called between them, aborts: a
 # Python call re-entering the evaluator from C cannot pause there.
 NESTING_DIR = $(OBJDIR)/nesting
-test-nesting: examples/fib.so
+test-nesting: examples/fib.so $(if $(MANYAN),,$(TLA_JAR))
 	mkdir -p $(NESTING_DIR)
 	$(CC) $(CFLAGS) -DSPY_NESTING_CHECK tests/run-spec.c spy.c $(LDLIBS) -o $(NESTING_DIR)/run-spec
 	$(CC) $(CFLAGS) -DSPY_NESTING_CHECK tests/api.c spy-std.c spy.c $(LDLIBS) -o $(NESTING_DIR)/api
@@ -495,6 +495,7 @@ test-nesting: examples/fib.so
 	$(NESTING_DIR)/api examples/fib.so
 	python3 tests/spec_runner.py $(NESTING_DIR)/run-spec --strict
 	$(PYTHON) tests/std.py $(NESTING_DIR)/spy
+	python3 tests/tla_check.py $(NESTING_DIR)/run-spec $(TLA_CHECKER)
 
 # Line and branch coverage of make test and the package tests, with clang:
 # code no test executes is code no sanitizer run has checked, so every line of
