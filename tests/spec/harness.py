@@ -359,6 +359,13 @@ class EngineHost(Host):
     def collect(self):
         self.primitives._collect()
 
+    def async_gen_hooks(self):
+        return (self.primitives._setting("firstiter"), self.primitives._setting("finalizer"))
+
+    def set_async_gen_hooks(self, firstiter, finalizer):
+        self.primitives._setting("firstiter", firstiter)
+        self.primitives._setting("finalizer", finalizer)
+
     def set_lazy_import_policy(self, policy):
         self.primitives._setting("lazy_imports_filter", policy)
 

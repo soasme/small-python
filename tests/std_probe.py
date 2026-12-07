@@ -179,6 +179,70 @@ show("asyncgen hooks", lambda: hooked)
 sys.set_asyncgen_hooks(None, None)
 
 
+class Suspend:
+    def __await__(self):
+        yield
+
+
+async def suspending():
+    try:
+        await Suspend()
+        yield 1
+    finally:
+        hooked.append("suspending closed")
+
+
+async def awaits_anext():
+    return await anext(suspending(), "default")
+
+
+def traced_hooks():
+    hooked.clear()
+    sys.set_asyncgen_hooks(firstiter=lambda g: hooked.append("firstiter"),
+                           finalizer=lambda g: hooked.append(("finalizer", g.__name__)))
+    sys.settrace(lambda frame, event, arg: None)
+    running = agen()
+    try:
+        running.__anext__().send(None)
+    except StopIteration:
+        pass
+    del running
+    sys.set_asyncgen_hooks(None, None)
+    for throw in ((GeneratorExit,), (GeneratorExit, None, 5)):
+        waiting = awaits_anext()
+        waiting.send(None)
+        try:
+            waiting.throw(*throw)
+        except BaseException as e:
+            hooked.append(type(e).__name__)
+        del waiting
+    sys.settrace(None)
+    return hooked
+
+
+show("traced asyncgen hooks and anext throws", traced_hooks)
+breakpoints = []
+
+
+class Hooks:
+    def bound(self, *args, **keywords):
+        breakpoints.append(("bound", len(args), sorted(keywords)))
+
+    def __call__(self, *args):
+        breakpoints.append(("instance", len(args)))
+
+
+for hook, keywords in ((lambda *args, **keywords: breakpoints.append(("function", len(args), sorted(keywords))), True),
+                       (Hooks().bound, True), (Hooks(), False)):
+    sys.breakpointhook = hook
+    breakpoint(*range(3))
+    breakpoint(*range(9))
+    if keywords:
+        breakpoint(*range(10), x=1)
+sys.breakpointhook = sys.__breakpointhook__
+show("breakpoint hooks", lambda: breakpoints)
+
+
 async def coroutine():
     pass
 

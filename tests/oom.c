@@ -3765,6 +3765,12 @@ static const char *const programs[] = {
     "exec(''.join(f'def g{j}(d):\\n    z = d.pop(\"o\")\\n    yield ({\"0, \" * j}(z := 0), 0)\\n' for j in range(12)))\n"
     "gens = [g(make()) for n, g in list(globals().items()) if n[:1] == 'g' and n[1:].isdigit()]\n"
     "print(sum(len(next(g)) for g in gens))\n",
+    "class N:\n"
+    "    def __eq__(self, other): return NotImplemented\n"
+    "proxy = type(type.__dict__)({'a': 1})\n"
+    "exec(''.join(f'def g{j}():\\n    yield ({\"0, \" * j}[proxy] == [N()],)\\n' for j in range(12)))\n"
+    "gens = [f() for n, f in list(globals().items()) if n[:1] == 'g' and n[1:].isdigit()]\n"
+    "print(sum(len(next(g)) for g in gens))\n",
 };
 
 static char *read_file(const char *path) {

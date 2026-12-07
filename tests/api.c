@@ -2987,6 +2987,11 @@ int main(int argc, char **argv) {
         while ((item = spy_next(c, iterator))) seen += integer(c, item);
         assert(seen == 3 && !spy_error_type(c)[0]);
         spy_release(iterator);
+        SPYValue *filtered = spy_eval(c, "filter(len, ['', 'a', [], (1,)])", "filter.py");
+        int kept = 0;
+        while (filtered && (item = spy_next(c, filtered))) { kept++; spy_release(item); }
+        assert(kept == 2 && !spy_error_type(c)[0]);
+        spy_release(filtered);
         SPYValue *size = spy_get_attr(c, tuple, "count"), *counted = size ? spy_call(c, size, 1, &one) : NULL;
         assert(integer(c, counted) == 1);
         spy_release(size);

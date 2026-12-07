@@ -15374,6 +15374,7 @@ static SPYValue *first_stepped(SPYContext *c, Machine *m, SPYValue *state, SPYVa
     spy_release(result);
     return called ? c->stepped : NULL;
 }
+static SPYValue *origin_deleted(SPYContext *, Machine *, SPYValue *, SPYValue *);
 static SPYValue *asyncgen_hooked(SPYContext *c, Machine *m, SPYValue *state, SPYValue *result) {
     (void)m;
     SPYValue **items = state->as.seq.items;
@@ -15386,10 +15387,13 @@ static SPYValue *method_call(SPYContext *c, SPYValue *self, int method, SPYValue
     case M_FRAME_CLEAR:
         if (argc) break;
         return frame_clear(c, self);
-    case M_DEL:
+    case M_DEL: {
         if (argc) break;
+        Machine *m = self->type == SPY_ASYNC_GENERATOR && self->as.generator.origin ? step_machine(c) : NULL;
+        if (m) return callk(c, m, self->as.generator.origin, 1, (SPYValue *[]){spy_retain(self)}, origin_deleted, spy_retain(self));
         generator_finalize(c, self);
         return spy_none(c);
+    }
     case M_CODE_LINES: {
         if (argc) break;
         SPYValue *empty = value_new(c, SPY_TUPLE), *iterator = empty ? get_iterator(c, empty) : NULL;
@@ -20041,17 +20045,18 @@ static NO_INLINE SPYValue *callk_keywords(SPYContext *c, Machine *m, SPYValue *f
         SPYValue *result = class_callk(c, m, fn, argc, argv, k, ctx);
         if (result || c->k_fn || c->error_type[0]) return result;
     }
-    if (machine_function(c, function) && (!n || argc < 9)) {
-        SPYValue *args[9], **given = argv;
+    if (machine_function(c, function)) {
+        SPYValue *small[9], **given = !n ? argv : argc < 9 ? small : allocate(c, (argc + 1) * sizeof(*given)), *result = NULL;
+        if (n && !given) { release_all(argc, argv); return k(c, m, ctx, NULL); }
         if (n) {
-            args[0] = spy_retain(fn->type == SPY_METHOD ? fn->as.method.self : fn);
-            if (argc) memcpy(args + 1, argv, argc * sizeof(*argv));
-            given = args;
+            given[0] = spy_retain(fn->type == SPY_METHOD ? fn->as.method.self : fn);
+            if (argc) memcpy(given + 1, argv, argc * sizeof(*argv));
         }
-        if (!m) return callk_now(c, function, n + argc, given, keywords, k, ctx);
-        if (!(c->k_env = function_env(c, function, n + argc, given, keywords, 1))) return k(c, m, ctx, NULL);
-        c->k_fn = spy_retain(function); c->k = k; c->k_ctx = ctx;
-        return NULL;
+        if (!m) result = callk_now(c, function, n + argc, given, keywords, k, ctx);
+        else if (!(c->k_env = function_env(c, function, n + argc, given, keywords, 1))) result = k(c, m, ctx, NULL);
+        else { c->k_fn = spy_retain(function); c->k = k; c->k_ctx = ctx; }
+        if (given != argv && given != small) mem_free(given);
+        return result;
     }
     if (m && !keywords && is_builtin(fn, B_IMPORT) && import_plain(argc, argv)) return importk(c, m, argc, argv, k, ctx);
     if (m && !keywords && argc <= COMPARE_ARGS) {
@@ -22842,6 +22847,15 @@ static SPYValue *lazy_import_builtin(SPYContext *c, size_t argc, SPYValue *const
     mem_free(name); spy_release(text); spy_release(packed);
     return lazy;
 }
+static SPYValue *native_callk(SPYContext *c, SPYValue *fn, size_t argc, SPYValue *const *argv, SPYValue *keywords) {
+    SPYValue *small[9], **args = argc < 9 ? small : allocate(c, argc * sizeof(*args)), *result = NULL;
+    if (args) {
+        for (size_t i = 0; i < argc; i++) args[i] = spy_retain(argv[i]);
+        result = callk_keywords(c, step_machine(c), fn, argc, args, keywords && keywords->as.map.len ? keywords : NULL, unchanged, NULL);
+    }
+    if (args != small) mem_free(args);
+    return result;
+}
 static SPYValue *sys_module(SPYContext *);
 static SPYValue *breakpoint_builtin(SPYContext *c, size_t argc, SPYValue *const *argv, SPYValue *keywords, void *data) {
     (void)data;
@@ -22853,15 +22867,7 @@ static SPYValue *breakpoint_builtin(SPYContext *c, size_t argc, SPYValue *const 
         spy_clear_error(c);
         return spy_error(c, "RuntimeError", "lost sys.breakpointhook");
     }
-    Machine *m = step_machine(c);
-    if (m && argc < 9) {
-        SPYValue *args[9];
-        for (size_t i = 0; i < argc; i++) args[i] = spy_retain(argv[i]);
-        SPYValue *result = callk_keywords(c, m, hook, argc, args, keywords, unchanged, NULL);
-        spy_release(hook);
-        return result;
-    }
-    SPYValue *result = call_keywords(c, hook, argc, argv, keywords);
+    SPYValue *result = native_callk(c, hook, argc, argv, keywords);
     spy_release(hook);
     return result;
 }
@@ -24814,7 +24820,6 @@ static void raise_unchained(SPYContext *c, SPYValue *exception, size_t line) {
     c->line = line;
     if (c->py_depth) c->traceback_frame = c->frames[c->py_depth - 1].serial;
 }
-static int print_text(SPYContext *, SPYValue *, SPYValue *);
 static int print_instances(SPYContext *, SPYValue *, size_t, SPYValue *const *, SPYValue *);
 static SPYValue *entries_file(const Entry *, size_t);
 static int print_call_step(SPYContext *, Machine *, size_t, size_t, SPYValue *, SPYValue **, SPYValue **);
@@ -24856,9 +24861,8 @@ static SPYValue *display_builtin(SPYContext *c, size_t argc, SPYValue *const *ar
     return args ? step_callk(c, m, spy_retain(c->field_calls[0]), args, display_shown, spy_retain(value)) : NULL;
 }
 static SPYValue *display_step(SPYContext *c, Machine *m, SPYValue *value) {
-    if (!machine_push(c, m, spy_retain(c->displayer))) return value;
-    spy_release(value);
-    return NULL;
+    m->stack[m->len++] = spy_retain(c->displayer);
+    return value;
 }
 static SPYValue *conditional_env(Frame *f) {
     SPYValue *env = f->env;
@@ -26228,6 +26232,12 @@ static SPYValue *origin_finalized(SPYContext *c, Machine *m, SPYValue *state, SP
     SPYValue *waiting = spy_retain(state->as.seq.items[1]);
     spy_release(state);
     return deleted(c, m, waiting, result);
+}
+static SPYValue *origin_deleted(SPYContext *c, Machine *m, SPYValue *g, SPYValue *result) {
+    (void)m;
+    if (!result) report_unraisable(c, "Exception ignored while finalizing generator ", g, NULL);
+    spy_release(g); spy_release(result);
+    return spy_none(c);
 }
 static SPYValue *view_finalized(SPYContext *c, Machine *m, SPYValue *pair, SPYValue *result) {
     return deleted(c, m, buffer_released(c, m, pair, result), NULL);
@@ -28724,10 +28734,13 @@ static SPYValue *exception_texter(SPYContext *c, SPYValue *callee, SPYValue *v) 
     if (repr) exception_shown(v, fn->as.native.owner, field, &python);
     return python || (!repr && (exception_str_target(c, v, fn->as.native.owner, &converter) || unicode_error_python(c, v, fn->as.native.owner) >= 0)) ? fn : NULL;
 }
-static int anext_steps(SPYValue *callee, int method) {
-    SPYValue *self = callee->type == SPY_BOUND_METHOD && !callee->as.bound.module ? callee->as.bound.self : method >= 0 ? callee : NULL;
+static int anext_steps(SPYValue *callee, int method, size_t argc, SPYValue *const *argv) {
+    int bound = callee->type == SPY_BOUND_METHOD && !callee->as.bound.module;
+    int descriptor = method < 0 && argc && callee->type == SPY_NATIVE && callee->as.native.method;
+    SPYValue *self = bound ? callee->as.bound.self : descriptor ? argv[0] : method >= 0 ? callee : NULL;
+    if (bound) method = callee->as.bound.method;
     return self && ((self->type == SPY_ANEXT_AWAITABLE && self->as.iterator.source->type == SPY_INSTANCE) ||
-                    (self->type == SPY_ASYNC_GENERATOR && !self->as.generator.hooked));
+                    (self->type == SPY_ASYNC_GENERATOR && (!self->as.generator.hooked || (method == M_DEL && self->as.generator.origin))));
 }
 static ALWAYS_INLINE SPYValue *init_enter(SPYContext *c, Machine *m, SPYValue *callee, SPYValue *init, int plain, size_t argc, SPYValue **argv, SPYValue **env) {
     SPYValue *self = init_instance(c, callee, plain, argc, argv, NULL);
@@ -30153,7 +30166,7 @@ again:
         getter = class_described(c, m, callee, 0, argc, argv, NULL, unchanged, NULL);
     result = id >= 0 || getter || c->error_type[0] || c->k_fn ? getter : class_maker(c, callee, argc, argv) ? class_make(c, m, callee, argc, argv, NULL, 0) :
              init ? plain_construct(c, callee, init, argc, argv, NULL) :
-             (argc == 1 && UNLIKELY(anext_steps(argv[0], M_NEXT)) && is_builtin(callee, B_NEXT)) || UNLIKELY(anext_steps(callee, -1)) ?
+             (argc == 1 && UNLIKELY(anext_steps(argv[0], M_NEXT, 0, NULL)) && is_builtin(callee, B_NEXT)) || UNLIKELY(anext_steps(callee, -1, argc, argv)) ?
              step_native(c, m, callee, -1, NULL, argc, argv, NULL) : step_call(c, m, callee, -1, NULL, argc, argv);
     machine_cut(m, m->len - (size_t)argc - 1);
     if (id >= 0) { consume_traced(c, m, id, consumer, -1, NULL, generator, start, traceback); release(consumer); if (traceback != c->unbound) release(traceback); }
@@ -30363,7 +30376,7 @@ static NO_INLINE SPYValue *stack_method_call(SPYContext *c, Machine *m, Instruct
     if (callee && id < 0 && !(result = method < 0 ? native_entered(c, m, callee, argc + !skip, argv + skip, env) : NULL) &&
         !c->error_type[0] && !c->k_fn)
         result = method < 0 && class_maker(c, callee, argc + !skip, argv + skip) ? class_make(c, m, callee, argc + !skip, argv + skip, NULL, 0) :
-                 UNLIKELY(anext_steps(callee, method)) ? step_native(c, m, callee, method, at, argc + !skip, argv + skip, NULL) :
+                 UNLIKELY(anext_steps(callee, method, argc + !skip, argv + skip)) ? step_native(c, m, callee, method, at, argc + !skip, argv + skip, NULL) :
                  step_call(c, m, callee, method, at, argc + !skip, argv + skip);
     machine_cut(m, m->len - (size_t)argc - 1);
     if (id >= 0) consume_traced(c, m, id, callee, method, method >= 0 ? at->name->global_key : NULL, generator, start, traceback);
@@ -43429,12 +43442,6 @@ static SPYValue *power_slots(SPYContext *c, SPYValue *a, SPYValue *b, SPYValue *
 static SPYValue *attribute_builtin(SPYContext *c, intptr_t id, SPYValue *a, const char *name, size_t argc, SPYValue *const *argv) {
     if (id == B_DELATTR) return delete_attribute(c, a, name) ? NULL : spy_none(c);
     if (id == B_SETATTR) return set_attribute(c, a, name, argv[2]) ? NULL : spy_none(c);
-    SPYValue *method;
-    if ((argc == 3 || id == B_HASATTR) && plain_instance(a) && (instance_access(c, a->as.map.parent, name, &method) & ATTR_READ) == ATTR_OWN) {
-        SPYValue *own = name_local(a, name);
-        if (id == B_HASATTR) return spy_bool(c, !!own);
-        return spy_retain(own ? own : argv[2]);
-    }
     SPYValue *value = attribute(c, a, name);
     if (!value && error_is(c, "AttributeError") && (argc == 3 || id == B_HASATTR)) {
         spy_clear_error(c);
@@ -44075,15 +44082,6 @@ static SPYValue *builtin(SPYContext *c, size_t argc, SPYValue *const *argv, void
     return int_value(c, (int64_t)n);
 arity:
     return arity_error(c, id, argc);
-}
-static int print_text(SPYContext *c, SPYValue *file, SPYValue *text) {
-    if (!text) return -1;
-    if (file) {
-        SPYValue *method = attribute(c, file, "write");
-        SPYValue *result = method ? call(c, method, 1, &text) : NULL;
-        spy_release(method); spy_release(result);
-    } else output_write(c, 0, text->as.string.data, text->as.string.len);
-    return c->error_type[0] ? -1 : 0;
 }
 static int print_state(SPYContext *c, size_t argc, size_t positional, SPYValue *keywords, SPYValue **state) {
     static const char *const names[] = {"sep", "end", "file", "flush"};
@@ -46047,18 +46045,14 @@ static SPYValue *slot_call(SPYContext *c, size_t argc, SPYValue *const *argv, SP
     argc--; argv++;
     if (index < 0) {
         SPYValue *method = bind_instance(attribute_value(c, value, name), self);
-        SPYValue *result = method ? call_keywords(c, method, argc, argv, keywords) : NULL;
+        SPYValue *result = method ? native_callk(c, method, argc, argv, keywords) : NULL;
         spy_release(method); return result;
     }
     if (slots[index].kind == SLOT_CALL) {
-        Machine *m = argc <= 8 ? step_machine(c) : NULL;
-        while (m && value->type == SPY_METHOD && value->as.method.function->type == SPY_NATIVE &&
+        while (value->type == SPY_METHOD && value->as.method.function->type == SPY_NATIVE &&
                value->as.method.function->as.native.kwcall == slot_call && slot_index(value->as.method.function->as.native.name->as.string.data) == index)
             value = value->as.method.self;
-        if (!m) return call_keywords(c, value, argc, argv, keywords);
-        SPYValue *args[8];
-        for (size_t i = 0; i < argc; i++) args[i] = spy_retain(argv[i]);
-        return callk_keywords(c, m, value, argc, args, keywords && keywords->as.map.len ? keywords : NULL, unchanged, NULL);
+        return native_callk(c, value, argc, argv, keywords);
     }
     int kind = slots[index].kind, op = slots[index].op;
     size_t expected = kind == SLOT_UNARY || kind == SLOT_BUILTIN ? 0 : 1;
@@ -47207,7 +47201,7 @@ SPYContext *spy_context_new(void) {
         SPYValue *v = value_new(c, SPY_NATIVE);
         if (!v) { spy_release(module); goto fail; }
         v->as.native.kwcall = host_builtins[i].kwcall; v->as.native.call = host_builtins[i].call;
-        if (!i) v->as.native.host = 2;
+        v->as.native.host = 2;
         v->as.native.name = spy_string(c, host_builtins[i].name, strlen(host_builtins[i].name));
         int status = name_set(c, c->builtins, host_builtins[i].name, v);
         spy_release(v);
@@ -47601,19 +47595,12 @@ SPYValue *spy_error_value(SPYContext *c) {
 SPYValue *spy_raise(SPYContext *c, SPYValue *exception) {
     return same_context(c, exception) ? settled(c, raise_value(c, exception)) : NULL;
 }
-static SPYValue *input_builtin(SPYContext *c, size_t argc, SPYValue *const *argv, SPYValue *keywords, void *data) {
-    (void)data;
-    if (keywords && keywords->as.map.len) return spy_error(c, "TypeError", "input() takes no keyword arguments");
-    if (argc > 1) return errorf(c, "TypeError", "input expected at most 1 argument, got %zu", argc);
-    if (c->policy && policy_event(c, "input", argc, argv)) return NULL;
-    if (output_flush(c, 0)) return NULL;
-    if (argc) {
-        SPYValue *text = stringify(c, argv[0], 0);
-        int status = text ? print_text(c, NULL, text) : -1;
-        spy_release(text);
-        if (status || c->error_type[0]) return NULL;
-        if (output_flush(c, 0)) return NULL;
-    }
+static SPYValue *input_line(SPYContext *c, Machine *m, SPYValue *ctx, SPYValue *prompt) {
+    (void)m; (void)ctx;
+    SPYValue *text = prompt ? builtin_value(c, prompt, SPY_STRING) : NULL;
+    if (text) output_write(c, 0, text->as.string.data, text->as.string.len);
+    spy_release(prompt);
+    if (c->error_type[0] || (text && output_flush(c, 0))) return NULL;
     hosting(c, 1);
     SPYValue *line = c->read_line ? c->read_line(c, c->read_data) : NULL;
     hosting(c, -1);
@@ -47629,6 +47616,15 @@ static SPYValue *input_builtin(SPYContext *c, size_t argc, SPYValue *const *argv
     SPYValue *result = spy_string(c, line->as.string.data, len);
     spy_release(line);
     return result;
+}
+static SPYValue *input_builtin(SPYContext *c, size_t argc, SPYValue *const *argv, SPYValue *keywords, void *data) {
+    (void)data;
+    if (keywords && keywords->as.map.len) return spy_error(c, "TypeError", "input() takes no keyword arguments");
+    if (argc > 1) return errorf(c, "TypeError", "input expected at most 1 argument, got %zu", argc);
+    if (c->policy && policy_event(c, "input", argc, argv)) return NULL;
+    if (output_flush(c, 0)) return NULL;
+    if (!argc) return input_line(c, NULL, NULL, NULL);
+    return callk(c, step_machine(c), c->types[SPY_STRING], 1, (SPYValue *[]){spy_retain(argv[0])}, input_line, NULL);
 }
 static SPYValue *open_builtin(SPYContext *c, size_t argc, SPYValue *const *argv, SPYValue *keywords, void *data) {
     (void)data;
