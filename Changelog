@@ -20,6 +20,8 @@ Unreleased (0.11.1):
 - str.translate with a table whose __getitem__ is Python code pauses
 - int.from_bytes of an object with a Python __iter__ or __getitem__ pauses
 - a method object wrapping a staticmethod pauses in the wrapped function
+- type.__call__ and class calls with a descriptor __new__ or __init__ pause in
+  its Python __get__
 - throw() into an unstarted or finished generator pauses in the exception's
   Python __init__; throw() into a finished coroutine no longer makes the
   exception or crashes on refused arguments, raising RuntimeError as CPython
