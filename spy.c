@@ -26779,7 +26779,7 @@ static int inert_call(SPYContext *c, SPYValue *callee, size_t argc, SPYValue *co
     return known;
 }
 static ALWAYS_INLINE int consumer_of(SPYContext *, SPYValue *, int, size_t, SPYValue *const *);
-static int keyed_lookup(SPYValue *, int);
+static int keyed_lookup(SPYValue *, int, size_t, SPYValue *const *);
 static int next_calls(SPYContext *c, SPYValue *v) {
     if (v->type != SPY_ITERATOR) return 0;
     int kind = v->as.iterator.kind;
@@ -28749,22 +28749,27 @@ static ALWAYS_INLINE int format_reached(SPYContext *c, SPYValue *callee, int met
     return format_callee(callee, method) && format_reaches(c, callee, method, argc, argv);
 }
 static int hashing_call(SPYContext *, SPYValue *, int, size_t, SPYValue *const *, SPYValue **);
-static ALWAYS_INLINE int keyed_lookup(SPYValue *callee, int method) {
-    if (method < 0 && callee->type == SPY_BOUND_METHOD && !callee->as.bound.module) { method = callee->as.bound.method; callee = callee->as.bound.self; }
-    return callee->type == SPY_DICT && eq_keyed(callee) && (method == M_GET || method == M_SETDEFAULT || method == M_DICT_POP);
+static SPYValue *set_item_method(SPYContext *, size_t, SPYValue *const *, SPYValue *, void *);
+static ALWAYS_INLINE int set_keyed(SPYValue *callee, size_t argc, SPYValue *const *argv) {
+    SPYValue *self = callee->type == SPY_METHOD ? callee->as.method.self : argc == 2 ? argv[0] : NULL;
+    return self && set_like(self) && eq_keyed(set_storage(self));
 }
-static ALWAYS_INLINE int may_hash(SPYValue *callee, int method, size_t argc, SPYValue *const *argv) {
-    int keyed = keyed_lookup(callee, method);
-    if (method < 0 && callee->type == SPY_BOUND_METHOD && !callee->as.bound.module) method = callee->as.bound.method;
+static ALWAYS_INLINE int keyed_lookup(SPYValue *callee, int method, size_t argc, SPYValue *const *argv) {
+    if (method < 0 && callee->type == SPY_BOUND_METHOD && !callee->as.bound.module) { method = callee->as.bound.method; callee = callee->as.bound.self; }
+    if (callee->type == SPY_DICT) return eq_keyed(callee) && (method == M_GET || method == M_SETDEFAULT || method == M_DICT_POP);
+    SPYValue *function = callee->type == SPY_METHOD ? callee->as.method.function : callee;
+    return method < 0 && function->type == SPY_NATIVE && function->as.native.kwcall == set_item_method && set_keyed(callee, argc, argv);
+}
+static ALWAYS_INLINE int may_hash(SPYValue *callee, int given, size_t argc, SPYValue *const *argv) {
+    int method = given < 0 && callee->type == SPY_BOUND_METHOD && !callee->as.bound.module ? callee->as.bound.method : given;
     int native = method >= 0 ? method == M_GET || method == M_SETDEFAULT || method == M_DICT_POP :
                  callee->type == SPY_NATIVE || (callee->type == SPY_METHOD && callee->as.method.function->type == SPY_NATIVE);
     uint64_t hashing = UINT64_C(1) << SPY_TUPLE | UINT64_C(1) << SPY_FROZENDICT | UINT64_C(1) << SPY_MEMORYVIEW;
     if (!argc) return callee->type == SPY_METHOD && callee->as.method.self->type == SPY_MEMORYVIEW;
     return native && (instance_like(argv[0]) || (UINT64_C(1) << argv[0]->type & hashing) ||
                       (argc == 2 && (instance_like(argv[1]) || (UINT64_C(1) << argv[1]->type & hashing))) ||
-                      keyed);
+                      keyed_lookup(callee, given, argc, argv));
 }
-static SPYValue *set_item_method(SPYContext *, size_t, SPYValue *const *, SPYValue *, void *);
 static SPYValue *hashed_map(SPYValue *, int, size_t, SPYValue *const *, size_t *);
 static int frozen_drop(SPYContext *, SPYValue *, SPYValue *, SPYValue *);
 static SPYValue *hash_call(SPYContext *, Machine *, SPYValue *, size_t, SPYValue *const *, SPYValue **);
@@ -29649,7 +29654,7 @@ static ALWAYS_INLINE SPYValue *operand_dispatch(SPYContext *c, Machine *m, Attri
                                 (argv[0]->type == SPY_TUPLE && (((method == M_STARTSWITH || method == M_ENDSWITH) && callee->type != SPY_STRING) ||
                                                                 ((method == M_GET || method == M_SETDEFAULT || method == M_DICT_POP) &&
                                                                  argv[0]->listed && !argv[0]->as.seq.plain))) ||
-                                UNLIKELY(keyed_lookup(callee, method)))) ||
+                                UNLIKELY(keyed_lookup(callee, method, argc, argv)))) ||
                       method == M_INDICES ||
                       ((method == M_INDEX || method == M_COUNT || method == M_REMOVE) &&
                        (builtin_value(c, callee, SPY_LIST) || builtin_value(c, callee, SPY_TUPLE)))) ||
@@ -29663,7 +29668,9 @@ static ALWAYS_INLINE SPYValue *operand_dispatch(SPYContext *c, Machine *m, Attri
                                         (argc == 2 && (argv[1]->type == SPY_INSTANCE || (argv[1]->type == SPY_CLASS && argv[1]->as.map.meta) ||
                                                        ((argv[0]->type == SPY_INSTANCE || metaclassed(argv[0])) && is_builtin(callee, B_ROUND)) ||
                                                        callee->as.native.kwcall == set_method ||
-                                                       (((argv[1]->type == SPY_TUPLE && argv[1]->listed) || argv[1]->type == SPY_FROZENDICT) && callee->as.native.kwcall == set_item_method) ||
+                                                       (callee->as.native.kwcall == set_item_method &&
+                                                        ((argv[1]->type == SPY_TUPLE && argv[1]->listed) || argv[1]->type == SPY_FROZENDICT ||
+                                                         (set_like(argv[0]) && eq_keyed(set_storage(argv[0]))))) ||
                                                        (callee->as.native.kwcall == slot_call &&
                                                         (walk_operand(argv[1]) || argv[0]->type == SPY_INSTANCE || argv[1]->type == SPY_SLICE)) ||
                                                        ((argv[1]->type == SPY_LIST || argv[1]->type == SPY_TUPLE) && bytes_joining(callee)) ||
@@ -41615,7 +41622,7 @@ static SPYValue *hashed_map(SPYValue *callee, int method, size_t argc, SPYValue 
     else if (method < 0 && argc == 2) { self = argv[0]; *at = 1; }
     if (!self || function->type != SPY_NATIVE || argc != 1 + *at) return NULL;
     if (dict_getitem(function)) return storage(self) && storage(self)->type == SPY_DICT ? storage(self) : NULL;
-    SPYValue *set = callee->type == SPY_METHOD ? set_storage(self) : self;
+    SPYValue *set = set_storage(self);
     return function->as.native.kwcall == set_item_method && ((intptr_t)function->as.native.data & 255) <= SET_REMOVE && is_set(set) ? set : NULL;
 }
 static NO_INLINE int hashing_call(SPYContext *c, SPYValue *callee, int method, size_t argc, SPYValue *const *argv, SPYValue **key) {
