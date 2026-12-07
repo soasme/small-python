@@ -239,6 +239,21 @@ for hook, keywords in ((lambda *args, **keywords: breakpoints.append(("function"
     breakpoint(*range(9))
     if keywords:
         breakpoint(*range(10), x=1)
+
+
+class Ranked:
+    def __init__(self, rank):
+        self.rank = rank
+
+    def __gt__(self, other):
+        return self.rank > other.rank
+
+
+sys.breakpointhook = sorted
+breakpoints.append(breakpoint([3, 1, 2], key=lambda x: -x))
+sys.breakpointhook = max
+breakpoints.append(breakpoint(*[Ranked(v) for v in (4, 9, 2, 7, 1, 8, 3, 6, 5)]).rank)
+breakpoints.append(breakpoint(Ranked(1), Ranked(3), key=lambda r: -r.rank).rank)
 sys.breakpointhook = sys.__breakpointhook__
 show("breakpoint hooks", lambda: breakpoints)
 

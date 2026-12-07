@@ -289,7 +289,8 @@ These run as machines on the heap, in one native activation of
   `__new__`; those calls also as `type.__call__` bound to the class or
   given it first, the
   `super().__call__` of a metaclass's `__call__`; instances with a
-  Python `__call__`; Python
+  Python `__call__`, or with a builtin function as `__call__`, called as
+  that builtin; Python
   decorators; a class statement's bases' `__mro_entries__`, its
   metaclass `__prepare__` and `__new__`, the Python `__setitem__` and
   `__getitem__` of the namespace `__prepare__` returned for the names
@@ -362,7 +363,12 @@ These run as machines on the heap, in one native activation of
   closed at a `yield` by `throw` (with one argument, or a class, a value
   and a traceback or `None`) or `close`, also in a `yield from` of a
   builtin iterator, and the Python `throw` of an instance a `yield from`
-  waits on that a class thrown in reaches as given, and
+  waits on, also one its Python `__getattr__` returns, that a throw's
+  arguments reach as given, the Python `__init__` of a class thrown with
+  a value at a `yield from` of an instance without `throw`, the Python
+  `close` and `__init__` of a `GeneratorExit` class thrown with a value or
+  a refused traceback, and the close of an `anext` await that such a
+  throw into a coroutine makes, and
   coroutines resumed by `send`, also through their `__await__` wrapper,
   whose `__next__` and `next` of it send `None`;
 - the key functions of `sorted`, `list.sort`, `min` and `max`, also
@@ -503,7 +509,8 @@ These run as machines on the heap, in one native activation of
   one item in a list or tuple, called as its method with that item alone,
   calls on its items, the `__lt__` or `__gt__`
   that `min` or `max` of a list's or tuple's items or of the arguments
-  calls on them, in such calls, and the reflected
+  calls on them, also of an iterator over a list or tuple, a set, a dict
+  or its keys or values, in such calls, and the reflected
   operator or comparison method of an
   instance on the right, called once the left operand, an `int`, `bool`,
   `float` or instance, declines, or first when the left operand is

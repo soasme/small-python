@@ -6,7 +6,8 @@
 # runs the body without calling it again. The finalizer installed at that
 # first iteration is the one called, also by an explicit __del__, also when
 # the generator is collected in a cycle; an exception it raises is reported,
-# not raised. Hooks written in Python, inside functions as at module level.
+# not raised. Hooks written in Python or builtin, inside functions as at
+# module level.
 from harness import *
 
 def step(awaitable):
@@ -66,13 +67,15 @@ if hooks is not None:
                         await anext(g)
                     else:
                         await anext(g, "default")
-                except KeyError as e:
-                    out.append(e.args)
+                except (KeyError, TypeError) as e:
+                    out.append(type(e).__name__)
                 out.append(await anext(g))
             return out
         log.clear()
-        assert_eq(step(failures()), [("first",), 0] * 4)
+        assert_eq(step(failures()), ["KeyError", 0] * 4)
         assert_eq(log.count("failing"), 4)
+        host.set_async_gen_hooks(len, finalize)
+        assert_eq(step(failures()), ["TypeError", 0] * 4)
 
         host.set_async_gen_hooks(first, finalize)
         def deleted():
