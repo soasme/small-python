@@ -29684,7 +29684,7 @@ static ALWAYS_INLINE SPYValue *operand_dispatch(SPYContext *c, Machine *m, Attri
                                                                                         UINT64_C(1) << SPY_MAPPINGPROXY)) ||
                                                        (((argv[0]->type == SPY_TUPLE && argv[0]->listed) || argv[0]->type == SPY_FROZENDICT) && is_builtin(callee, B_HASH)))) ||
                                         (argc == 2 && (argv[1]->type == SPY_INSTANCE || (argv[1]->type == SPY_CLASS && argv[1]->as.map.meta) ||
-                                                       argv[1]->type == SPY_GENERATOR || argv[1]->type == SPY_ITERATOR ||
+                                                       argv[1]->type == SPY_GENERATOR || argv[1]->type == SPY_ITERATOR || init_extends(callee) ||
                                                        ((argv[0]->type == SPY_INSTANCE || metaclassed(argv[0])) && is_builtin(callee, B_ROUND)) ||
                                                        callee->as.native.kwcall == set_method ||
                                                        (callee->as.native.kwcall == set_item_method &&

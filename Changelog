@@ -14,7 +14,7 @@ Unreleased (0.11.1):
 - a binary operator whose left method answers NotImplemented calls it once
 - dict.__init__ with a generator merges into the dict instead of replacing it
 - list.extend, list.__iadd__, str.join and __init__ of list, set and dict
-  called through the class with a generator pause
+  called through the class with a generator or Python-hashed items pause
 - set add, remove and discard reaching an element's Python __eq__ pause
 - a refused throw() into a yield from whose delegate has no throw keeps the
   generator in the yield from, as in CPython

@@ -5,7 +5,8 @@
 # set.__init__ and dict.__init__ through the class, dict.__init__ bound;
 # __init__ of list and set replace the contents, of dict merges; each
 # returns as its bound form does; an error from the generator propagates
-# after the items before it were taken.
+# after the items before it were taken. set.__init__ through the class
+# hashes and compares items, tuples of them too, by their Python methods.
 from harness import *
 log = []
 def gen(*items):
@@ -15,6 +16,15 @@ def gen(*items):
 def failing():
     yield "a"
     raise KeyError("k")
+calls = []
+class Hashed:
+    def __init__(self, v): self.v = v
+    def __hash__(self):
+        calls.append("hash")
+        return self.v
+    def __eq__(self, other):
+        calls.append("eq")
+        return self.v == other.v
 class L(list): pass
 class D(dict): pass
 
@@ -47,6 +57,13 @@ def check():
     assert_raises(KeyError, list.__iadd__, l, failing())
     assert_eq(l, ["a", "a"])
     assert_raises(TypeError, dict.__init__, d, gen(1))
+    hashed = [(Hashed(1), 0), (Hashed(1), 0)]
+    s = {0}
+    set.__init__(s, dict(enumerate(hashed)).values())
+    assert_eq(len(s), 1)
+    set.__init__(s, [Hashed(2), Hashed(2)])
+    assert_eq((len(s), calls), (1, ["hash", "hash", "eq", "hash", "hash", "eq"]))
+    calls.clear()
 
 check()
 def nested():
