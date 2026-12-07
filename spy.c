@@ -29694,6 +29694,10 @@ static ALWAYS_INLINE int attribute_owner(SPYValue *v) {
                                         UINT64_C(1) << SPY_FUNCTION | UINT64_C(1) << SPY_STATICMETHOD | UINT64_C(1) << SPY_CLASSMETHOD));
 }
 static ALWAYS_INLINE SPYValue *searched(SPYValue *, int, size_t, SPYValue *const *, int *);
+static int empty_format(SPYContext *c, SPYValue *callee, SPYValue *spec) {
+    SPYValue *text = is_builtin(callee, B_FORMAT) ? builtin_value(c, spec, SPY_STRING) : NULL;
+    return text && !text->as.string.len;
+}
 static ALWAYS_INLINE SPYValue *operand_dispatch(SPYContext *c, Machine *m, AttributeOperand *at, SPYValue *callee, int method, size_t argc,
                                                 SPYValue **argv, SPYValue **env) {
     if (method < 0 && machine_function(c, callee)) {
@@ -29749,7 +29753,7 @@ static ALWAYS_INLINE SPYValue *operand_dispatch(SPYContext *c, Machine *m, Attri
     if (UNLIKELY(method == M_UPDATE) && argc == 1 && merges(callee, argv[0])) return update_call(c, m, callee, argv[0], env);
     intptr_t id = method < 0 && callee->type == SPY_NATIVE && callee->as.native.call == builtin ? (intptr_t)callee->as.native.data : -1;
     if (method < 0 && ((argc == 1 && repr_job(c, id == B_ASCII ? c->field_calls[0] : callee, argv[0])) ||
-                       id == B_MIN || id == B_MAX || (id == B_PRINT && print_instances(c, callee, argc, argv, NULL))))
+                       (id == B_FORMAT && argc == 2 && empty_format(c, callee, argv[1]) && repr_job(c, callee, argv[0])) || id == B_MIN || id == B_MAX || (id == B_PRINT && print_instances(c, callee, argc, argv, NULL))))
         return operand_call_rest(c, m, at, callee, method, argc, argv, env);
     if (method < 0 && machine_builtin(callee)) return builtin_call(c, m, callee, argc, argv, env);
     SPYValue *result;
@@ -30093,7 +30097,6 @@ static int called_class(SPYContext *c, SPYValue *callee, SPYValue **slot, size_t
     spy_release(callee);
     return 1;
 }
-static int empty_format(SPYContext *, SPYValue *, SPYValue *);
 static NO_INLINE SPYValue *call_searched(SPYContext *c, Machine *m, SPYValue *callee, SPYValue *seq, int id, size_t argc, SPYValue *const *argv,
                                          size_t popped, SPYValue **env) {
     size_t skip = callee->type == SPY_NATIVE, at = 0;
@@ -44925,10 +44928,6 @@ static NO_INLINE SPYValue *format_job(SPYContext *c, Machine *m, SPYValue *calle
     if (state) result = format_from(c, m, state, &function, env);
     spy_release(state);
     return result;
-}
-static int empty_format(SPYContext *c, SPYValue *callee, SPYValue *spec) {
-    SPYValue *text = is_builtin(callee, B_FORMAT) ? builtin_value(c, spec, SPY_STRING) : NULL;
-    return text && !text->as.string.len;
 }
 static NO_INLINE SPYValue *repr_call(SPYContext *c, Machine *m, SPYValue **env) {
     SPYValue *v = m->stack[m->len - 1], *state = spy_list(c), *zero = int_value(c, 0), *function, *result = NULL, *copy = NULL;
