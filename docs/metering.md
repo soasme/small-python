@@ -463,7 +463,15 @@ These run as machines on the heap, in one native activation of
   coroutine, or of an async generator without a finalizer hook,
   suspended at a `yield` or in a `yield from` or `await` of one, and of
   a generator or coroutine in a `yield from` of a builtin iterator or
-  of an instance with a Python `close`;
+  of an instance with a Python `close`; the async generator finalizer
+  hook a dead one is given to, the *firstiter* hook its first `__anext__`,
+  `asend`, `athrow` or `aclose` calls, and the unraisable hook that
+  reports an exception such a close, a `__del__` or a weakref callback
+  raises;
+- a builtin that runs Python code, such as `list` of a generator,
+  `repr` of an instance or a generator's `send`, called by `map`,
+  `filter`, `next` of a map, or as the key of `sorted`, `list.sort`,
+  `min` or `max`;
 - property getters, also of a builtin's or an exception's subclass, and
   `__getattr__`, `__enter__`, `__exit__`, `__bool__`, unary and binary
   operator, comparison, `__getitem__`, `__setitem__`, `__delitem__`
