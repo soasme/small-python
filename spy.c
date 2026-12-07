@@ -11859,7 +11859,8 @@ static SPYValue *binary_declined(SPYContext *c, int op, SPYValue *a, SPYValue *b
     if (op == '*' && left && !repeat_kept(c, a) && repeat_kept(c, b)) return binary_builtin(c, op, y, a);
     if (op == '+' && (x->type == SPY_BYTES || x->type == SPY_BYTEARRAY) && (own_buffer(a) || own_buffer(b)) && concatenable(y))
         return bytes_concat(c, x, a, b);
-    SPYValue *result = y->type == SPY_INSTANCE && class_lookup(y->as.map.parent, o->reflected) ? binary_builtin(c, op, x, y) : binary(c, op, x, y);
+    SPYValue *result = x->type == SPY_INSTANCE || (y->type == SPY_INSTANCE && class_lookup(y->as.map.parent, o->reflected)) ?
+                       binary_builtin(c, op, x, y) : binary(c, op, x, y);
     if (result || strcmp(c->error_type, "TypeError")) return result;
     if (!strncmp(c->error_message, "unsupported operand type(s)", 27)) {
         spy_clear_error(c);
@@ -32813,8 +32814,8 @@ static NO_INLINE SPYValue *operator_call(SPYContext *c, Machine *m, Instruction 
                    (o->token != '%' || base->type == SPY_LIST || base->type == SPY_TUPLE) && (function = item_special(c, y, reflected))) {
             self = y; other = x; phase = OPERATOR_REFLECTED;
         } else function = o ? class_lookup(cls, o->direct) : rich < 0 ? NULL : rich_special(c, x, rich, &negated);
-        if (!function && o && x->type == SPY_INSTANCE && right != cls &&
-            (!x->as.map.base || operator_declines(c, cls, x->as.map.base->type, o, kind == OPERATE_INPLACE, y)) &&
+        if (!function && o && right != cls &&
+            (x->type == SPY_INSTANCE ? !x->as.map.base || operator_declines(c, cls, x->as.map.base->type, o, kind == OPERATE_INPLACE, y) : metaclassed(x)) &&
             !c->error_type[0] && (function = item_special(c, y, reflected))) {
             self = y; other = x; phase = OPERATOR_LAST;
         }
