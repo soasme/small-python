@@ -17,6 +17,7 @@ Unreleased (0.11.1):
   over reversed subclasses, pause in its __getitem__
 - filter() over a generator inside enumerate, zip or map pauses past rejected
   items
+- str.translate with a table whose __getitem__ is Python code pauses
 - list.extend, list.__iadd__, str.join and __init__ of list, set and dict
   called through the class with a generator or Python-hashed items pause
 - set add, remove and discard reaching an element's Python __eq__ pause

@@ -40683,10 +40683,55 @@ static SPYValue *str_maketrans(SPYContext *c, size_t argc, SPYValue *const *argv
     if (c->error_type[0]) { spy_release(table); return NULL; }
     return table;
 }
+static SPYValue *translate_next(SPYContext *, Machine *, SPYValue *, SPYValue *);
+static SPYValue *translate_at(SPYContext *c, Machine *m, SPYValue *state) {
+    SPYValue **items = state->as.seq.items, *self = items[0];
+    size_t at = (size_t)items[3]->as.integer_data.small, width = 1;
+    if (at == self->as.string.len) {
+        SPYValue *result = join_strings(c, items[4]->as.seq.len, items[4]->as.seq.items);
+        spy_release(state);
+        return result;
+    }
+    SPYValue *key = spy_int(c, utf8_decode(self->as.string.data + at, self->as.string.len - at, &width));
+    if (!key) { spy_release(state); return NULL; }
+    return special_callk(c, m, items[2], items[1], 1, (SPYValue *[]){key}, NULL, translate_next, state);
+}
+static SPYValue *translate_next(SPYContext *c, Machine *m, SPYValue *state, SPYValue *value) {
+    SPYValue **items = state->as.seq.items, *self = items[0], *piece = NULL, *next;
+    size_t at = (size_t)items[3]->as.integer_data.small, width = 1;
+    uint32_t code = utf8_decode(self->as.string.data + at, self->as.string.len - at, &width);
+    int64_t mapped;
+    if (!value && (error_is(c, "LookupError") || error_is(c, "KeyError") || error_is(c, "IndexError"))) {
+        spy_clear_error(c);
+        piece = units_value(c, SPY_STRING, &code, 1);
+    } else if (!value || value->type == SPY_NONE) {}
+    else if (is_int(value)) {
+        if (!spy_as_int(c, value, &mapped)) {
+            if (mapped < 0 || mapped > 0x10ffff) spy_error(c, "ValueError", "character mapping must be in range(0x110000)");
+            else piece = units_value(c, SPY_STRING, &(uint32_t){(uint32_t)mapped}, 1);
+        }
+    } else if (builtin_value(c, value, SPY_STRING)) piece = spy_retain(builtin_value(c, value, SPY_STRING));
+    else spy_error(c, "TypeError", "character mapping must return integer, None or str");
+    spy_release(value);
+    if (c->error_type[0] || (piece && sequence_append(c, items[4], piece)) || !(next = int_value(c, (int64_t)(at + width)))) {
+        spy_release(piece); spy_release(state);
+        return NULL;
+    }
+    spy_release(piece); spy_release(items[3]); items[3] = next;
+    return translate_at(c, m, state);
+}
 static SPYValue *str_translate(SPYContext *c, size_t argc, SPYValue *const *argv, SPYValue *keywords, void *data) {
     (void)data;
     SPYValue *self = method_self(c, argc, argv, SPY_STRING, "translate"), *args[1];
     if (!self || parse_arguments(c, "translate", argc - 1, argv + 1, keywords, NULL, 1, 1, 0, args)) return NULL;
+    Machine *m = step_machine(c);
+    SPYValue *function = m ? getitem_function(c, args[0]) : NULL;
+    if (function && machine_function(c, function)) {
+        SPYValue *out = spy_list(c), *at = out ? int_value(c, 0) : NULL;
+        SPYValue *state = at ? tuple_of(c, 5, (SPYValue *[]){self, args[0], function, at, out}) : NULL;
+        spy_release(out); spy_release(at);
+        return state ? translate_at(c, m, state) : NULL;
+    }
     Units text, out = {.ctx = c};
     if (units_from(c, self, &text)) return NULL;
     for (size_t i = 0; i < text.len && !c->error_type[0]; i++) {
@@ -47090,7 +47135,8 @@ static int register_type_methods(SPYContext *c) {
         (name_local(c->types[SPY_FLOAT], "fromhex")->as.wrapper.function->as.native.host = 2,
          name_local(c->types[SPY_BYTES], "fromhex")->as.wrapper.function->as.native.host = 2,
          name_local(c->types[SPY_BYTEARRAY], "fromhex")->as.wrapper.function->as.native.host = 2,
-         name_local(c->types[SPY_LAZY_IMPORT], "resolve")->as.native.host = 2, 0);
+         name_local(c->types[SPY_LAZY_IMPORT], "resolve")->as.native.host = 2,
+         name_local(c->types[SPY_STRING], "translate")->as.native.host = 2, 0);
 }
 static int name_natives(SPYContext *c, SPYValue *namespace, SPYValue *owner) {
     (void)c;
