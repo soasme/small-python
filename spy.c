@@ -1489,7 +1489,8 @@ static size_t collect_once(SPYContext *c, int *only) {
     mem_free(work.items);
     return (size_t)(last - dead);
 }
-static void weak_callbacks(SPYContext *);
+static void weak_callbacks(SPYContext *, int);
+static int tick_machined(SPYContext *);
 static void schedule_collection(SPYContext *c) {
     c->collect_due = 0;
     c->collect_listed = !c->collection_limit || c->collection_limit > SIZE_MAX - c->listed ? SIZE_MAX : c->listed + c->collection_limit;
@@ -1522,7 +1523,7 @@ static size_t collect(SPYContext *c) {
     int kept = 0;
     size_t count = collect_once(c, &kept);
     while (kept && c->finalize_calls_len && !finalizers_wait(c)) {
-        weak_callbacks(c);
+        weak_callbacks(c, 0);
         count += collect_once(c, &kept);
     }
     schedule_collection(c);
@@ -18406,9 +18407,12 @@ static NO_INLINE int tick_full(SPYContext *c, Frame *f, size_t line, int machine
         spy_release(g);
         finalize_ahead(c, waiting);
     }
-    int machined = machine && ((unraisable_due(c) && !finalizers_wait(c)) || (weak_next(c) ? weak_machined(c) : c->finalize_calls_len && finalizer(c) != NULL));
+    int machined = machine && tick_machined(c);
     if (machined && machine < TICK_DEFER) return 1;
-    if (!machined && (c->weak_calls_len || c->finalize_calls_len || unraisable_due(c))) weak_callbacks(c);
+    if (!machined && (c->weak_calls_len || c->finalize_calls_len || unraisable_due(c))) {
+        weak_callbacks(c, machine);
+        if (machine && machine < TICK_DEFER && tick_machined(c)) return 1;
+    }
     c->line = line;
     if (c->py_depth) {
         struct ActiveFrame *top = &c->frames[c->py_depth - 1];
@@ -20691,15 +20695,15 @@ static void weak_one(SPYContext *c) {
     if (c->error_type[0]) report_unraisable(c, "Exception ignored while calling weakref callback ", callback, NULL);
     spy_release(callback); spy_release(ref);
 }
-static void weak_callbacks(SPYContext *c) {
+static void weak_callbacks(SPYContext *c, int machine) {
     if (finalizers_wait(c)) return;
-    c->weak_running = 1;
-    while (c->finalize_calls_len || c->weak_calls_len) {
+    while ((c->finalize_calls_len || c->weak_calls_len) && !(machine && tick_machined(c))) {
+        c->weak_running = 1;
         weak_next(c) ? weak_one(c) : finalize_one(c);
-        unraisables_reported(c);
+        if (!machine) unraisables_reported(c);
+        c->weak_running = 0;
     }
-    c->weak_running = 0;
-    unraisables_reported(c);
+    if (!machine) unraisables_reported(c);
     attend(c);
 }
 static int file_natives(SPYContext *, SPYValue *);
@@ -27597,6 +27601,9 @@ static int weak_machined(SPYContext *c) {
     SPYValue *callback = name_local(c->weak_calls[0], "__callback__");
     return callback && machine_function(c, callback) && !finalizers_wait(c) && !c->error_type[0] && !c->settings[SET_TRACE] &&
            !c->settings[SET_PROFILE] && c->py_depth < c->recursion_limit;
+}
+static int tick_machined(SPYContext *c) {
+    return (unraisable_due(c) && !finalizers_wait(c)) || (weak_next(c) ? weak_machined(c) : c->finalize_calls_len && finalizer(c) != NULL);
 }
 static void finalize_close(SPYContext *c, Machine *m) {
     SPYValue *g = finalize_pop(c);
@@ -47878,7 +47885,7 @@ static SPYValue *eval_source(SPYContext *c, const char *source, const char *file
 }
 static SPYValue *source_end(SPYContext *c, SPYValue *unit, Result result) {
     spy_release(unit);
-    if (result.flow != FLOW_ERROR && (c->weak_calls_len || c->finalize_calls_len || unraisable_due(c))) weak_callbacks(c);
+    if (result.flow != FLOW_ERROR && (c->weak_calls_len || c->finalize_calls_len || unraisable_due(c))) weak_callbacks(c, 0);
     if (result.flow == FLOW_ERROR) { spy_release(result.value); return NULL; }
     return result.value ? result.value : spy_none(c);
 }
@@ -47918,7 +47925,7 @@ int spy_exec(SPYContext *c, const char *source, const char *filename) {
     SPYValue *v = eval_source(c, source, filename, 0);
     int status = v ? 0 : -1;
     spy_release(v);
-    if (!status && (c->weak_calls_len || c->finalize_calls_len || unraisable_due(c))) weak_callbacks(c);
+    if (!status && (c->weak_calls_len || c->finalize_calls_len || unraisable_due(c))) weak_callbacks(c, 0);
     leave(c, NULL);
     return status;
 }

@@ -36,6 +36,8 @@ Unreleased (0.11.1):
   __missing__ or a colliding key's __eq__ pauses
 - calling a metaclass with a Python __init__, and a descriptor __prepare__
   read by __build_class__, pause in __set_name__, __init_subclass__ and __get__
+- a generator closed after a finalizer that runs no Python code pauses in
+  its finally block
 - throw() into an unstarted or finished generator pauses in the exception's
   Python __init__; throw() into a finished coroutine no longer makes the
   exception or crashes on refused arguments, raising RuntimeError as CPython
