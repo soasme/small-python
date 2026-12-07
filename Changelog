@@ -32,6 +32,8 @@ Unreleased (0.11.1):
 - __annotations__ of a staticmethod or classmethod wrapping a class with a
   hooked metaclass pauses in the hook
 - eval() and exec() with keyword arguments pause like the positional form
+- a class body's __module__ read through a builtins mapping's Python
+  __missing__ or a colliding key's __eq__ pauses
 - throw() into an unstarted or finished generator pauses in the exception's
   Python __init__; throw() into a finished coroutine no longer makes the
   exception or crashes on refused arguments, raising RuntimeError as CPython

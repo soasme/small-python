@@ -22634,9 +22634,10 @@ static SPYValue *class_names_of(SPYContext *c, Scope *n, SPYValue *env, SPYValue
     spy_release(params); spy_release(module);
     return names;
 }
-static int class_names_begin(SPYContext *c, Scope *n, SPYValue *env) {
-    SPYValue *names = class_names_of(c, n, env, name_get(c, env, "__name__"));
-    return !names || class_names_store(c, env, names, 0);
+static SPYValue *class_names_named(SPYContext *c, Machine *m, SPYValue *ctx, SPYValue *module) {
+    (void)ctx;
+    SPYValue *env = m->frame.env, *names = class_names_of(c, env->as.map.scope, env, module);
+    return !names || class_names_store(c, env, names, 0) ? NULL : spy_none(c);
 }
 static int class_body_begin(SPYContext *c, SPYValue *unit, Scope *n, SPYValue *env) {
     env->as.map.scope = n;
@@ -34909,7 +34910,8 @@ static NO_INLINE SPYValue *class_part(SPYContext *c, Machine *m, Frame *f, Instr
     Scope *n = ins->definition;
     SPYValue *bases = NULL, *arguments = NULL, *name, *body = NULL;
     if (ins->arg == 9)
-        return hooked_namespace(c, f->env) ? class_names_call(c, m, f, NULL, spy_none(c)) : class_names_begin(c, n, f->env) ? NULL : spy_none(c);
+        return hooked_namespace(c, f->env) ? class_names_call(c, m, f, NULL, spy_none(c)) :
+               name_walk(c, m, f->env, f->env, name_of("__name__"), 1, 0, NULL, class_names_named, NULL);
     if (ins->arg == 6) {
         SPYValue *classcell = NULL;
         n = f->env->as.map.scope;
