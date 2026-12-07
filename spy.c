@@ -39432,7 +39432,8 @@ static SPYValue *import_next(SPYContext *c, Machine *m, SPYValue *state) {
             }
             if (text && strcmp(text->as.string.data, "*") && module->type == SPY_MODULE && !name_local(module, "__getattr__") &&
                 (name = name_local(module, "__name__")) && name->type == SPY_STRING) {
-                if ((value = attribute(c, module, text->as.string.data)) || !error_is(c, "AttributeError")) {
+                if (!lazy_pending(c, module, text->as.string.data) &&
+                    ((value = attribute(c, module, text->as.string.data)) || !error_is(c, "AttributeError"))) {
                     spy_release(value);
                     if (c->error_type[0] || import_advance(c, state)) break;
                     continue;
