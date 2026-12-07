@@ -230,6 +230,16 @@ impl Formatter for Python {
         }
         Ok(())
     }
+    fn write_number_str<W: ?Sized + io::Write>(&mut self, w: &mut W, value: &str) -> io::Result<()> {
+        w.write_all(NON_FINITE.iter().find(|(stored, _)| *stored == value).map_or(value, |(_, written)| written).as_bytes())
+    }
+}
+
+const NON_FINITE: [(&str, &str); 3] = [("0e-0", "NaN"), ("1e-0", "Infinity"), ("-1e-0", "-Infinity")];
+
+fn stored_number(c: Context, text: String) -> Result<Number> {
+    let stored = NON_FINITE.iter().find(|(_, written)| *written == text).map_or(text.as_str(), |(stored, _)| stored);
+    stored.parse().or_else(|_| raise(c, c"ValueError", &format!("{text} is not a JSON number")))
 }
 
 /// What dumps converts with: whether NaN and the infinities are written,
@@ -244,7 +254,7 @@ unsafe fn from_python(c: Context, v: Object, encoder: &mut Encoder) -> Result<Va
     Ok(match spy_type(v) {
         SPY_NONE => Value::Null,
         SPY_BOOL => Value::Bool(spy_truth(c, v) > 0),
-        SPY_INT | SPY_FLOAT => Value::Number(Number::from_string_unchecked(numeral(c, v, encoder.allow_nan)?)),
+        SPY_INT | SPY_FLOAT => Value::Number(stored_number(c, numeral(c, v, encoder.allow_nan)?)?),
         SPY_STRING => Value::String(unicode(c, v)?),
         kind @ (SPY_LIST | SPY_TUPLE | SPY_DICT) => {
             if encoder.path.contains(&v) { return raise(c, c"ValueError", "Circular reference detected"); }
