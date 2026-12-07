@@ -15,6 +15,8 @@ Unreleased (0.11.1):
 - dict.__init__ with a generator merges into the dict instead of replacing it
 - next() and for loops over reversed() and iter() of a Python sequence, and
   over reversed subclasses, pause in its __getitem__
+- filter() over a generator inside enumerate, zip or map pauses past rejected
+  items
 - list.extend, list.__iadd__, str.join and __init__ of list, set and dict
   called through the class with a generator or Python-hashed items pause
 - set add, remove and discard reaching an element's Python __eq__ pause

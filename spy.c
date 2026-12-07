@@ -35551,6 +35551,7 @@ static NO_INLINE int filter_truth(SPYContext *c, Machine *m, SPYValue *v, SPYVal
         if (keep && !c->error_type[0]) { *fn = item; return 3; }
         spy_release(item);
         if (c->error_type[0]) return -1;
+        if ((*fn = adapted_generator(v))) return 2;
     }
     return status;
 }
