@@ -3771,6 +3771,18 @@ static const char *const programs[] = {
     "exec(''.join(f'def g{j}():\\n    yield ({\"0, \" * j}[proxy] == [N()],)\\n' for j in range(12)))\n"
     "gens = [f() for n, f in list(globals().items()) if n[:1] == 'g' and n[1:].isdigit()]\n"
     "print(sum(len(next(g)) for g in gens))\n",
+    "def init(self, *a): self.n = len(a)\n"
+    "def new(cls, *a): return object.__new__(cls)\n"
+    "class D:\n"
+    "    def __init__(self, f): self.f = f\n"
+    "    def __get__(self, o, c): return self.f.__get__(o, c) if o is not None else self.f\n"
+    "class C:\n"
+    "    __new__ = D(new)\n"
+    "    __init__ = D(init)\n"
+    "    __call__ = D(init)\n"
+    "c = C(*range(10))\n"
+    "c(*range(11))\n"
+    "print(c.n, sum(x.n for x in map(C, *[[1]] * 10)), list(map(max, *[[1]] * 10)))\n",
 };
 
 static char *read_file(const char *path) {

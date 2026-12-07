@@ -19861,9 +19861,11 @@ static SPYValue *callk_inited(SPYContext *c, Machine *m, SPYValue *state, SPYVal
 }
 static SPYValue *rich_special(SPYContext *, SPYValue *, int, int *);
 static SPYValue *index_special(SPYContext *, SPYValue *);
-static SPYValue *special_callk_keywords(SPYContext *, Machine *, SPYValue *, SPYValue *, size_t, SPYValue **, SPYValue *, SPYValue *,
+static SPYValue *special_callk_keywords(SPYContext *, Machine *, SPYValue *, SPYValue *, size_t, SPYValue *const *, SPYValue *, SPYValue *,
                                         Continuation, SPYValue *);
 static SPYValue *conversion_absent(SPYContext *, SPYValue *, SPYValue *);
+static NO_INLINE SPYValue *callk_prepended(SPYContext *, Machine *, SPYValue *, SPYValue *, size_t, SPYValue *const *, SPYValue *, Continuation,
+                                            SPYValue *);
 static SPYValue *special_env(SPYContext *, Machine *, SPYValue *, SPYValue *, SPYValue *, SPYValue *, SPYValue **);
 static SPYValue *callk_keywords(SPYContext *, Machine *, SPYValue *, size_t, SPYValue **, SPYValue *, Continuation, SPYValue *);
 static SPYValue *run_function(SPYContext *, SPYValue *, SPYValue *);
@@ -19884,13 +19886,14 @@ static SPYValue *callk_newed(SPYContext *c, Machine *m, SPYValue *state, SPYValu
     int initialized = result && ((result->type == SPY_INSTANCE && subclass(result->as.map.parent, cls)) ||
                                  (result->type == SPY_CLASS && subclass(value_class(c, result), cls)));
     size_t argc = args->as.seq.len;
-    SPYValue *described = initialized && argc <= 8 ? described_init_of(c, result) : NULL;
+    SPYValue *described = initialized ? described_init_of(c, result) : NULL;
     if (described) {
-        SPYValue *copies[8], *next = spy_tuple(c, 3, (SPYValue *[]){result, items[n - 2], items[n - 1]});
-        for (size_t i = 0; next && i < argc; i++) copies[i] = spy_retain(args->as.seq.items[i]);
-        spy_retain(keywords); spy_release(state);
-        SPYValue *made = next ? special_callk_keywords(c, m, described, result, argc, copies, keywords, NULL, callk_inited, next) : NULL;
-        spy_release(result); spy_release(keywords);
+        SPYValue *next = spy_tuple(c, 3, (SPYValue *[]){result, items[n - 2], items[n - 1]}), *made = NULL;
+        if (next) {
+            for (size_t i = 0; i < argc; i++) spy_retain(args->as.seq.items[i]);
+            made = special_callk_keywords(c, m, described, result, argc, args->as.seq.items, keywords, NULL, callk_inited, next);
+        }
+        spy_release(state); spy_release(result);
         return made;
     }
     SPYValue *init = initialized ? special_method(c, result, "__init__") : NULL;
@@ -19914,15 +19917,13 @@ static SPYValue *class_callk(SPYContext *c, Machine *m, SPYValue *cls, size_t ar
     SPYValue *converted = class_converted(c, m, cls, 0, argc, argv, k, ctx);
     if (converted != c->unbound) { release_all(argc, argv); return converted; }
     int plain, kind = c->entering_kind;
-    SPYValue *init = class_init(c, cls, &plain), *allocate = !init && !c->error_type[0] ? new_method(c, cls) : NULL, *args[10];
+    SPYValue *init = class_init(c, cls, &plain), *allocate = !init && !c->error_type[0] ? new_method(c, cls) : NULL;
     c->entering_kind = kind;
     if (init && machine_function(c, init)) {
         SPYValue *self = init_instance(c, cls, plain, argc, argv, NULL), *state;
         if (!self) { release_all(argc, argv); return k(c, m, ctx, NULL); }
         if (!(state = k_state(c, 1, (SPYValue *[]){spy_retain(self), NULL, NULL}, k, ctx))) { spy_release(self); release_all(argc, argv); return NULL; }
-        args[0] = self;
-        if (argc) memcpy(args + 1, argv, argc * sizeof(*argv));
-        return callk(c, m, init, argc + 1, args, callk_inited, state);
+        return callk_prepended(c, m, init, self, argc, argv, NULL, callk_inited, state);
     }
     if (!allocate && !init && !c->error_type[0]) {
         SPYValue *result = class_described(c, m, cls, 0, argc, argv, NULL, k, ctx);
@@ -19933,19 +19934,15 @@ static SPYValue *class_callk(SPYContext *c, Machine *m, SPYValue *cls, size_t ar
     SPYValue *tuple = tuple_of(c, argc, argv);
     SPYValue *state = tuple ? k_state(c, 2, (SPYValue *[]){spy_retain(cls), tuple, NULL, NULL}, k, ctx) : (spy_release(ctx), NULL);
     if (!state) { release_all(argc, argv); return NULL; }
-    args[0] = spy_retain(cls);
-    if (argc) memcpy(args + 1, argv, argc * sizeof(*argv));
-    return callk(c, m, allocate, argc + 1, args, callk_newed, state);
+    return callk_prepended(c, m, allocate, spy_retain(cls), argc, argv, NULL, callk_newed, state);
 }
 static SPYValue *class_new_read(SPYContext *c, Machine *m, SPYValue *state, SPYValue *read) {
     if (!read) return k_resume(c, m, state, NULL);
     size_t n = state->as.seq.len;
-    SPYValue **items = state->as.seq.items, *args = items[1], *keywords = n == 5 ? items[2] : NULL, *argv[9];
-    argv[0] = spy_retain(items[0]);
-    for (size_t i = 0; i < args->as.seq.len; i++) argv[i + 1] = spy_retain(args->as.seq.items[i]);
-    spy_retain(keywords);
-    SPYValue *result = callk_keywords(c, m, read, args->as.seq.len + 1, argv, keywords, callk_newed, state);
-    spy_release(read); spy_release(keywords);
+    SPYValue **items = state->as.seq.items, *args = items[1], *keywords = n == 5 ? items[2] : NULL;
+    for (size_t i = 0; i < args->as.seq.len; i++) spy_retain(args->as.seq.items[i]);
+    SPYValue *result = callk_prepended(c, m, read, spy_retain(items[0]), args->as.seq.len, args->as.seq.items, keywords, callk_newed, state);
+    spy_release(read);
     return result;
 }
 static SPYValue *subclass_instance(SPYContext *, SPYValue *, int, SPYValue *);
@@ -20074,17 +20071,18 @@ static NO_INLINE SPYValue *class_described(SPYContext *c, Machine *m, SPYValue *
     if (k == unchanged && metaclass_inits(c, cls, called, argc)) return metaclass_callk(c, m, cls, argv, keywords);
     SPYValue *converted = keywords ? c->unbound : class_converted(c, m, cls, called, argc, argv, k, ctx);
     if (converted != c->unbound) return converted;
-    SPYValue *init = argc > 8 ? NULL : described_init(c, cls, called), *self, *copies[8];
+    SPYValue *init = described_init(c, cls, called), *self;
     if (init) {
         if (!(self = init_instance(c, cls, 0, argc, argv, NULL))) { spy_release(ctx); return NULL; }
-        SPYValue *state = k_state(c, 1, (SPYValue *[]){spy_retain(self), NULL, NULL}, k, ctx);
-        for (size_t i = 0; i < argc; i++) copies[i] = spy_retain(argv[i]);
-        SPYValue *result = state ? special_callk_keywords(c, m, init, self, argc, copies, keywords, NULL, callk_inited, state) : NULL;
-        if (!state) release_all(argc, copies);
+        SPYValue *state = k_state(c, 1, (SPYValue *[]){spy_retain(self), NULL, NULL}, k, ctx), *result = NULL;
+        if (state) {
+            for (size_t i = 0; i < argc; i++) spy_retain(argv[i]);
+            result = special_callk_keywords(c, m, init, self, argc, argv, keywords, NULL, callk_inited, state);
+        }
         spy_release(self);
         return result;
     }
-    SPYValue *allocator = argc > 8 ? NULL : described_new(c, cls, called), *get = allocator ? descriptor_getter(c, allocator) : NULL;
+    SPYValue *allocator = described_new(c, cls, called), *get = allocator ? descriptor_getter(c, allocator) : NULL;
     int group = !allocator && !keywords ? group_sequence(c, cls, called, argc, argv) : 0;
     if (!allocator && group <= 0) return NULL;
     SPYValue *args = tuple_of(c, argc, argv);
@@ -20109,7 +20107,7 @@ static NO_INLINE SPYValue *callk_keywords(SPYContext *c, Machine *m, SPYValue *f
     SPYValue *function = machine_function(c, fn) || !m ? fn : bound_function(c, fn);
     if (!function) function = fn;
     size_t n = fn != function;
-    if (m && !n && !keywords && fn->type == SPY_CLASS && argc < 9) {
+    if (m && !n && !keywords && fn->type == SPY_CLASS) {
         SPYValue *result = class_callk(c, m, fn, argc, argv, k, ctx);
         if (result || c->k_fn || c->error_type[0]) return result;
     }
@@ -20138,6 +20136,17 @@ static NO_INLINE SPYValue *callk_keywords(SPYContext *c, Machine *m, SPYValue *f
     SPYValue *result = keywords ? call_keywords(c, fn, argc, argv, keywords) : call(c, fn, argc, argv);
     release_all(argc, argv);
     return k(c, m, ctx, result);
+}
+static NO_INLINE SPYValue *callk_prepended(SPYContext *c, Machine *m, SPYValue *fn, SPYValue *first, size_t argc, SPYValue *const *argv,
+                                            SPYValue *keywords, Continuation k, SPYValue *ctx) {
+    size_t n = first != NULL;
+    SPYValue *small[9], **all = n + argc <= 9 ? small : allocate_array(c, n + argc, sizeof(*all));
+    if (!all) { spy_release(first); release_all(argc, argv); return k(c, m, ctx, NULL); }
+    all[0] = first;
+    if (argc) memcpy(all + n, argv, argc * sizeof(*argv));
+    SPYValue *result = callk_keywords(c, m, fn, n + argc, all, keywords, k, ctx);
+    if (all != small) mem_free(all);
+    return result;
 }
 static NO_INLINE SPYValue *callk(SPYContext *c, Machine *m, SPYValue *fn, size_t argc, SPYValue **argv, Continuation k, SPYValue *ctx) {
     return callk_keywords(c, m, fn, argc, argv, NULL, k, ctx);
@@ -20428,7 +20437,7 @@ static int called_machine(SPYContext *c, SPYValue *cls, size_t argc, SPYValue *c
     int plain;
     SPYValue *init = called_init(c, cls, &plain);
     return init ? machine_function(c, init) : new_called(c, cls, 1) != NULL || class_based(c, cls, argc, argv) || described_init(c, cls, 1) ||
-                  (argc <= 8 && described_new(c, cls, 1)) || metaclass_inits(c, cls, 1, argc);
+                  described_new(c, cls, 1) || metaclass_inits(c, cls, 1, argc);
 }
 static NO_INLINE SPYValue *class_init(SPYContext *c, SPYValue *cls, int *plain) {
     SPYValue *init = plain_init(c, cls);
@@ -24014,13 +24023,13 @@ static NO_INLINE SPYValue *reduce_begin(SPYContext *c, Machine *m, SPYValue *sel
 static SPYValue *type_method(SPYContext *, size_t, SPYValue *const *, SPYValue *, void *);
 static SPYValue *native_entered_rest(SPYContext *, Machine *, SPYValue *, size_t, SPYValue *const *, SPYValue **);
 
-static SPYValue *special_callk_keywords(SPYContext *, Machine *, SPYValue *, SPYValue *, size_t, SPYValue **, SPYValue *, SPYValue *,
+static SPYValue *special_callk_keywords(SPYContext *, Machine *, SPYValue *, SPYValue *, size_t, SPYValue *const *, SPYValue *, SPYValue *,
                                         Continuation, SPYValue *);
 static NO_INLINE SPYValue *call_described(SPYContext *c, Machine *m, SPYValue *v, size_t argc, SPYValue *const *argv, SPYValue *keywords) {
-    SPYValue *function = class_lookup(v->as.map.parent, "__call__"), *args[8];
-    if (!function || argc > 8 || machine_function(c, function) || !(descriptor_getter(c, function) || held_function(c, function, v))) return NULL;
-    for (size_t i = 0; i < argc; i++) args[i] = spy_retain(argv[i]);
-    return special_callk_keywords(c, m, function, v, argc, args, keywords, NULL, unchanged, NULL);
+    SPYValue *function = class_lookup(v->as.map.parent, "__call__");
+    if (!function || machine_function(c, function) || !(descriptor_getter(c, function) || held_function(c, function, v))) return NULL;
+    for (size_t i = 0; i < argc; i++) spy_retain(argv[i]);
+    return special_callk_keywords(c, m, function, v, argc, argv, keywords, NULL, unchanged, NULL);
 }
 static ALWAYS_INLINE SPYValue *native_entered(SPYContext *c, Machine *m, SPYValue *callee, size_t argc, SPYValue *const *argv, SPYValue **env) {
     return callee->type == SPY_NATIVE || callee->type == SPY_METHOD ? native_entered_rest(c, m, callee, argc, argv, env) : NULL;
@@ -30147,7 +30156,7 @@ static SPYValue *class_stack_call(SPYContext *c, Machine *m, SPYValue *callee, s
         return step_callk(c, m, spy_retain(init), args, native_inited, self);
     }
     SPYValue *allocate = !init && !c->error_type[0] ? new_called(c, callee, called) : NULL;
-    if (!allocate && !init && !c->error_type[0] && argc <= 8 && (described_new(c, callee, called) || metaclass_inits(c, callee, called, argc))) {
+    if (!allocate && !init && !c->error_type[0] && (described_new(c, callee, called) || metaclass_inits(c, callee, called, argc))) {
         SPYValue *result = class_described(c, m, callee, called, argc, argv, NULL, unchanged, NULL);
         machine_cut(m, m->len - argc - 1);
         return result;
@@ -32713,15 +32722,13 @@ static SPYValue *special_env(SPYContext *c, Machine *m, SPYValue *function, SPYV
     return NULL;
 }
 static SPYValue *special_read(SPYContext *c, Machine *m, SPYValue *state, SPYValue *bound) {
-    SPYValue *args = state->as.seq.items[0], *argv[8];
+    SPYValue *args = state->as.seq.items[0];
     size_t n = state->as.seq.len, argc = args->as.seq.len;
     Continuation k = (Continuation)(void (*)(void))state->as.seq.items[n - 2]->as.native.call;
     SPYValue *ctx = state->as.seq.items[n - 1] == c->unbound ? NULL : spy_retain(state->as.seq.items[n - 1]);
     SPYValue *keywords = n > 4 ? spy_retain(state->as.seq.items[2]) : NULL;
-    for (size_t i = 0; i < argc; i++) argv[i] = spy_retain(args->as.seq.items[i]);
     if (!bound) {
         SPYValue *absent = state->as.seq.items[1], *result = NULL;
-        release_all(argc, argv);
         if (absent != c->none && error_is(c, "AttributeError")) {
             spy_clear_error(c);
             if (absent->type == SPY_TUPLE) absence_error(c, absent);
@@ -32730,28 +32737,23 @@ static SPYValue *special_read(SPYContext *c, Machine *m, SPYValue *state, SPYVal
         spy_release(state); spy_release(keywords);
         return k(c, m, ctx, result);
     }
-    spy_release(state);
-    SPYValue *result = callk_keywords(c, m, bound, argc, argv, keywords, k, ctx);
-    spy_release(bound); spy_release(keywords);
+    for (size_t i = 0; i < argc; i++) spy_retain(args->as.seq.items[i]);
+    SPYValue *result = callk_prepended(c, m, bound, NULL, argc, args->as.seq.items, keywords, k, ctx);
+    spy_release(state); spy_release(bound); spy_release(keywords);
     return result;
 }
-static SPYValue *special_callk_keywords(SPYContext *c, Machine *m, SPYValue *function, SPYValue *self, size_t argc, SPYValue **argv,
+static SPYValue *special_callk_keywords(SPYContext *c, Machine *m, SPYValue *function, SPYValue *self, size_t argc, SPYValue *const *argv,
                                         SPYValue *keywords, SPYValue *absent, Continuation k, SPYValue *ctx) {
-    SPYValue *held = held_function(c, function, self), *all[9];
+    SPYValue *held = held_function(c, function, self);
     if (held) {
         SPYValue *callee, *first = held_self(c, held, self, &callee);
-        size_t n = 0;
         spy_release(absent);
-        if (first) all[n++] = spy_retain(first);
-        if (argc) memcpy(all + n, argv, argc * sizeof(*argv));
-        return callk_keywords(c, m, callee, n + argc, all, keywords, k, ctx);
+        return callk_prepended(c, m, callee, spy_retain(first), argc, argv, keywords, k, ctx);
     }
     SPYValue *get = machine_function(c, function) ? NULL : descriptor_getter(c, function);
     if (!get) {
         spy_release(absent);
-        all[0] = spy_retain(self);
-        if (argc) memcpy(all + 1, argv, argc * sizeof(*argv));
-        return callk_keywords(c, m, function, argc + 1, all, keywords, k, ctx);
+        return callk_prepended(c, m, function, spy_retain(self), argc, argv, keywords, k, ctx);
     }
     SPYValue *tuple = tuple_of(c, argc, argv);
     release_all(argc, argv);
@@ -34470,14 +34472,13 @@ static SPYValue *constructed(SPYContext *c, Machine *m, SPYValue *cls, SPYValue 
     int initialized = (result->type == SPY_INSTANCE && subclass(result->as.map.parent, cls)) ||
                       (result->type == SPY_CLASS && subclass(value_class(c, result), cls));
     size_t argc = args->as.seq.len;
-    SPYValue *described = initialized && argc <= 8 ? described_init_of(c, result) : NULL;
+    SPYValue *described = initialized ? described_init_of(c, result) : NULL;
     SPYValue *init = initialized && !described ? special_method(c, result, "__init__") : NULL, *function = NULL;
     spy_release(cls);
     if (machine_push(c, m, result) || (!init && !described)) { spy_release(args); spy_release(keywords); spy_release(init); return NULL; }
     if (described) {
-        SPYValue *copies[8];
-        for (size_t i = 0; i < argc; i++) copies[i] = spy_retain(args->as.seq.items[i]);
-        special_callk_keywords(c, m, described, result, argc, copies, keywords, NULL, init_returned, NULL);
+        for (size_t i = 0; i < argc; i++) spy_retain(args->as.seq.items[i]);
+        special_callk_keywords(c, m, described, result, argc, args->as.seq.items, keywords, NULL, init_returned, NULL);
     } else if (init->type == SPY_METHOD && machine_function(c, init->as.method.function) && argc < 8) {
         SPYValue *argv[9];
         argv[0] = spy_retain(init->as.method.self);
@@ -36087,10 +36088,12 @@ static NO_INLINE int map_convert(SPYContext *c, Machine *m, SPYValue *v, SPYValu
         spy_release(items);
         return status;
     }
-    if (!c->error_type[0] && items->as.seq.len <= COMPARE_ARGS && !c->settings[SET_TRACE] && !c->settings[SET_PROFILE] &&
-        !inert_call(c, callee, items->as.seq.len, items->as.seq.items)) {
-        c->k_fn = spy_retain(callee); c->k_env = items; c->k = NULL; c->k_ctx = NULL;
-        c->k_unit = 2 + (is_builtin(callee, B_SORTED) ? COMPARE_KEYWORD : COMPARE_CALL) + (int)items->as.seq.len;
+    if (!c->error_type[0] && !c->settings[SET_TRACE] && !c->settings[SET_PROFILE] && !inert_call(c, callee, items->as.seq.len, items->as.seq.items)) {
+        size_t n = items->as.seq.len;
+        SPYValue *given = n > COMPARE_ARGS ? parts_tuple(c, 2, (SPYValue *[]){items, value_new(c, SPY_DICT)}) : items;
+        if (!given) return -1;
+        c->k_fn = spy_retain(callee); c->k_env = given; c->k = NULL; c->k_ctx = NULL;
+        c->k_unit = 2 + (n > COMPARE_ARGS ? COMPARE_STAR : (is_builtin(callee, B_SORTED) ? COMPARE_KEYWORD : COMPARE_CALL) + (int)n);
         *fn = spy_retain(c->unbound);
         return 1;
     }
