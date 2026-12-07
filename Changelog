@@ -25,6 +25,7 @@ Unreleased (0.11.1):
 - a class whose metaclass defines __index__ indexes sequences, sizes range,
   repetition and builtin index arguments pausing in it; bytes() and
   bytearray() of such a class make that many zero bytes
+- iter() of a class whose metaclass defines __iter__ or __getitem__ pauses
 - throw() into an unstarted or finished generator pauses in the exception's
   Python __init__; throw() into a finished coroutine no longer makes the
   exception or crashes on refused arguments, raising RuntimeError as CPython

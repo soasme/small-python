@@ -30260,7 +30260,7 @@ again:
         release(callee);
         return dir_generated(c, m, object);
     }
-    if (argc == 1 && is_builtin(callee, B_ITER) && argv[0]->type == SPY_INSTANCE) {
+    if (argc == 1 && is_builtin(callee, B_ITER) && instance_like(argv[0])) {
         SPYValue *source = argv[0];
         m->len -= 2;
         result = iter_builtin(c, m, source);
