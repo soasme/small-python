@@ -28864,7 +28864,8 @@ static unsigned index_arguments_rest(SPYContext *, SPYValue *, int, size_t, SPYV
 static ALWAYS_INLINE unsigned index_arguments(SPYContext *c, SPYValue *callee, int method, size_t argc, SPYValue *const *argv) {
     if (argc > INDEX_MOST) return 0;
     for (size_t i = 0; i < argc; i++)
-        if (argv[i]->type == SPY_INSTANCE || UNLIKELY(argv[i]->type == SPY_SLICE)) return index_arguments_rest(c, callee, method, argc, argv);
+        if ((UINT64_C(1) << argv[i]->type & (UINT64_C(1) << SPY_INSTANCE | UINT64_C(1) << SPY_SLICE | UINT64_C(1) << SPY_CLASS)) &&
+            (argv[i]->type != SPY_CLASS || UNLIKELY(argv[i]->as.map.meta != NULL))) return index_arguments_rest(c, callee, method, argc, argv);
     return method == M_INDICES || (method < 0 && callee->type == SPY_BOUND_METHOD && callee->as.bound.method == M_INDICES) ?
            index_arguments_rest(c, callee, method, argc, argv) : 0;
 }
@@ -29333,11 +29334,11 @@ static NO_INLINE unsigned index_arguments_rest(SPYContext *c, SPYValue *callee, 
                     callee == c->types[SPY_INT] || callee == c->iterator_types[IT_ENUMERATE] ? argc == 2 ? 2 : 0 :
                     callee->type == SPY_METHOD && callee->as.method.function->type == SPY_NATIVE ?
                     native_indices(c, callee->as.method.function, callee->as.method.self, argc, argv) :
-                    argc == 1 && argv[0]->type == SPY_INSTANCE && (!argv[0]->as.map.base || !is_int(argv[0]->as.map.base)) &&
-                    class_lookup(argv[0]->as.map.parent, "__index__") &&
-                    (callee == c->types[SPY_BYTEARRAY] || (callee == c->types[SPY_BYTES] && !class_lookup(argv[0]->as.map.parent, "__bytes__")));
+                    argc == 1 && instance_like(argv[0]) && (argv[0]->type == SPY_CLASS || !argv[0]->as.map.base || !is_int(argv[0]->as.map.base)) &&
+                    class_lookup(value_class(c, argv[0]), "__index__") &&
+                    (callee == c->types[SPY_BYTEARRAY] || (callee == c->types[SPY_BYTES] && !class_lookup(value_class(c, argv[0]), "__bytes__")));
     if (hex_separator(c, callee, argc, argv) >= 0) return mask | buffers | INDEX_LENGTH;
-    for (size_t i = 0; i < argc; i++) if (index_marked(mask, i) && argv[i]->type == SPY_INSTANCE) return mask | buffers;
+    for (size_t i = 0; i < argc; i++) if (index_marked(mask, i) && instance_like(argv[i])) return mask | buffers;
     return indices && slice_part(c, callee) ? mask | buffers : buffers;
 }
 static int memory_c_contiguous(SPYValue *);
@@ -32800,7 +32801,7 @@ static NO_INLINE SPYValue *operator_call(SPYContext *c, Machine *m, Instruction 
         return special_env(c, m, function, part, NULL, NULL, env);
     SPYValue *count = kind == OPERATE_BINARY && op == '*' ? (repeats(x) ? y : repeats(y) ? x : NULL) :
                       kind == OPERATE_INPLACE && op == T_MULEQ && repeats(x) ? y : NULL;
-    if (count && count->type == SPY_INSTANCE && !class_lookup(value_class(c, count), "__mul__") &&
+    if (count && instance_like(count) && !class_lookup(value_class(c, count), "__mul__") &&
         !class_lookup(value_class(c, count), "__rmul__") && (function = index_special(c, count)) &&
         !operator_push(c, m, count == y ? x : y, count, OPERATOR_INDEX))
         return special_env(c, m, function, count, NULL, NULL, env);
@@ -33723,11 +33724,14 @@ static SPYValue *item_special(SPYContext *c, SPYValue *object, const char *name)
                          NULL : class_lookup(value_class(c, object), name);
     return function && (machine_function(c, function) || descriptor_getter(c, function) || held_function(c, function, object)) ? function : NULL;
 }
+static int index_object_like(SPYContext *c, SPYValue *v) {
+    return v && (v->type == SPY_INSTANCE ? !builtin_value(c, v, SPY_INT) : metaclassed(v));
+}
 static SPYValue *index_function(SPYContext *c, SPYValue *v) {
-    return v && v->type == SPY_INSTANCE && !builtin_value(c, v, SPY_INT) ? item_function(c, v, "__index__") : NULL;
+    return index_object_like(c, v) ? item_function(c, v, "__index__") : NULL;
 }
 static SPYValue *index_special(SPYContext *c, SPYValue *v) {
-    return v && v->type == SPY_INSTANCE && !builtin_value(c, v, SPY_INT) ? item_special(c, v, "__index__") : NULL;
+    return index_object_like(c, v) ? item_special(c, v, "__index__") : NULL;
 }
 static SPYValue *slice_part(SPYContext *c, SPYValue *s) {
     SPYValue *parts[] = {s->as.slice.step, s->as.slice.start, s->as.slice.stop};
@@ -35301,9 +35305,9 @@ static NO_INLINE Machine *checked_returned(SPYContext *c, Machine *m, Instructio
 static ALWAYS_INLINE int index_python(SPYContext *c, SPYValue *a, SPYValue *b) {
     return (UINT64_C(1) << a->type & (UINT64_C(1) << SPY_INSTANCE | UINT64_C(1) << SPY_CLASS | UINT64_C(1) << SPY_DICT |
                                       UINT64_C(1) << SPY_FROZENDICT | UINT64_C(1) << SPY_MAPPINGPROXY) ||
-            UINT64_C(1) << b->type & (UINT64_C(1) << SPY_INSTANCE | UINT64_C(1) << SPY_TUPLE | UINT64_C(1) << SPY_FROZENDICT |
-                                      UINT64_C(1) << SPY_SLICE)) &&
-           (a->type == SPY_INSTANCE || a->type == SPY_CLASS || b->type == SPY_INSTANCE ||
+            UINT64_C(1) << b->type & (UINT64_C(1) << SPY_INSTANCE | UINT64_C(1) << SPY_CLASS | UINT64_C(1) << SPY_TUPLE |
+                                      UINT64_C(1) << SPY_FROZENDICT | UINT64_C(1) << SPY_SLICE)) &&
+           (a->type == SPY_INSTANCE || a->type == SPY_CLASS || b->type == SPY_INSTANCE || metaclassed(b) ||
             ((a->type == SPY_DICT || a->type == SPY_FROZENDICT) && UNLIKELY(eq_keyed(a))) ||
             (b->type == SPY_TUPLE ? key_reaches(c, b) || a->type == SPY_MEMORYVIEW : walk_reaches(c, b)) ||
             (b->type == SPY_SLICE && index_special(c, slice_part(c, b))) || UNLIKELY(proxies_instance(a)));
@@ -40965,7 +40969,7 @@ static SPYValue *index_bytes(SPYContext *c, SPYValue *a, SPYValue *index, const 
     return bytes_from_object(c, a, target);
 }
 static SPYValue *sized_bytes(SPYContext *c, SPYValue *a, const char *target) {
-    if (is_int(a) || (a->type == SPY_INSTANCE && class_lookup(a->as.map.parent, "__index__"))) return index_bytes(c, a, index_object(c, a), target);
+    if (is_int(a) || (instance_like(a) && class_lookup(value_class(c, a), "__index__"))) return index_bytes(c, a, index_object(c, a), target);
     return bytes_from_object(c, a, target);
 }
 static SPYValue *from_bytes_made(SPYContext *c, Machine *m, SPYValue *cls, SPYValue *source, int little, int is_signed) {
