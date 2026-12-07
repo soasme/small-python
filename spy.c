@@ -10503,11 +10503,28 @@ static int sequence_iterator(SPYValue *v) {
     return v->type == SPY_ITERATOR && (v->as.iterator.kind == I_GETITEM || v->as.iterator.kind == I_REVERSED) &&
            !v->as.iterator.done && v->as.iterator.source->type == SPY_INSTANCE;
 }
-static SPYValue *sequence_measured(SPYContext *c, Machine *m, SPYValue *o, SPYValue *length) {
+static SPYValue *index_result(SPYContext *, SPYValue *, SPYValue *);
+static SPYValue *index_function(SPYContext *, SPYValue *);
+static SPYValue *index_taken(SPYContext *c, Machine *m, SPYValue *state, SPYValue *result) {
+    Continuation k;
+    SPYValue *value = spy_retain(state->as.seq.items[0]), *ctx = k_take(c, state, &k), *index = result ? index_result(c, value, result) : NULL;
+    spy_release(value);
+    return k(c, m, ctx, index);
+}
+static SPYValue *indexk(SPYContext *c, Machine *m, SPYValue *v, Continuation k, SPYValue *ctx) {
+    SPYValue *function = index_function(c, v), *state;
+    if (!function) return k(c, m, ctx, v);
+    if (!(state = k_state(c, 1, (SPYValue *[]){spy_retain(v), NULL, NULL}, k, ctx))) { spy_release(v); return NULL; }
+    return callk(c, m, function, 1, (SPYValue *[]){v}, index_taken, state);
+}
+static SPYValue *sequence_counted(SPYContext *c, Machine *m, SPYValue *o, SPYValue *length) {
     int64_t n;
     if (length) length_result(c, length, &n);
     spy_release(length);
     return length_hinted(c, m, o, NULL);
+}
+static SPYValue *sequence_measured(SPYContext *c, Machine *m, SPYValue *o, SPYValue *length) {
+    return length ? indexk(c, m, length, sequence_counted, o) : sequence_counted(c, m, o, NULL);
 }
 static int hint_calls(SPYContext *c, SPYValue *v) {
     SPYValue *o = sequence_iterator(v) ? v->as.iterator.source : v;
@@ -10568,7 +10585,6 @@ static SPYValue *slice_new(SPYContext *c, SPYValue *start, SPYValue *stop, SPYVa
     }
     return v;
 }
-static SPYValue *index_result(SPYContext *, SPYValue *, SPYValue *);
 static SPYValue *index_object(SPYContext *c, SPYValue *value) {
     SPYValue *integer = builtin_value(c, value, SPY_INT);
     if (integer) return integer->type == SPY_BOOL ? spy_int(c, integer->as.integer_data.small) : retain(integer);
@@ -25266,7 +25282,6 @@ static int percent_mapping(SPYContext *c, SPYValue *v, int bytes) {
 }
 static SPYValue *conversion_value(SPYContext *, Machine *, SPYValue *, SPYValue *, SPYValue *);
 static SPYValue *percent_converted(SPYContext *, Machine *, SPYValue *, SPYValue *);
-static SPYValue *index_function(SPYContext *, SPYValue *);
 static SPYValue *percent_job(SPYContext *c, SPYValue *const *held, Buffer *out, const int64_t *at, SPYValue *v, SPYValue *name) {
     SPYValue *parts[] = {spy_retain(held[0]), spy_retain(held[1]), spy_string(c, out->data ? out->data : "", out->len),
                          int_value(c, at[0]), int_value(c, at[1]), int_value(c, at[2]), int_value(c, at[3]), spy_retain(v), name};
@@ -27914,6 +27929,19 @@ static int sort_keys(SPYContext *c, SPYValue *keys, SPYValue *items, int keyless
 static int sort_reversed(SPYContext *c, Machine *m, Consumer *s, SPYValue *result) {
     Block *top = &m->blocks[m->block_len - 1];
     int listed = s->phase >> 2;
+    SPYValue *function = (s->phase & 3) == 2 ? index_function(c, result) : NULL;
+    if (function) {
+        SPYValue *given = tuple_of(c, 1, &result);
+        if (!given) { spy_release(result); return -1; }
+        s->sent = result; s->phase |= 3;
+        c->k_fn = spy_retain(function); c->k_env = given; c->k = NULL; c->k_ctx = NULL; c->k_unit = 2 + COMPARE_CALL + 1; c->k_kind = CALL_KEY;
+        return 0;
+    }
+    if ((s->phase & 3) == 3) {
+        result = index_result(c, s->sent, result);
+        spy_release(s->sent); s->sent = NULL; s->phase &= ~1;
+        if (!result) return -1;
+    }
     s->descending = truth_result(c, s->item, (s->phase & 3) == 1, result);
     spy_release(s->item); s->item = NULL; s->phase = 0;
     if (c->error_type[0]) return -1;
@@ -28335,6 +28363,18 @@ static NO_INLINE int key_took(SPYContext *c, Machine *m, SPYValue *key) {
             if (special_function(c, function = class_lookup(value_class(c, item), "__len__"))) { s->best = spy_retain(function); return 0; }
             key = call_special(c, item, "__len__", 0, NULL);
             if (!key) { s->item = NULL; s->keyed = 0; spy_release(item); return -1; }
+        }
+        if (s->phase == 1 && (function = index_function(c, key))) {
+            SPYValue *given = tuple_of(c, 1, &key);
+            if (!given) return -1;
+            s->sent = key; s->phase = 3;
+            c->k_fn = spy_retain(function); c->k_env = given; c->k = NULL; c->k_ctx = NULL; c->k_unit = 2 + COMPARE_CALL + 1; c->k_kind = CALL_KEY;
+            return 0;
+        }
+        if (s->phase == 3) {
+            key = index_result(c, s->sent, key);
+            spy_release(s->sent); s->sent = NULL; s->phase = 1;
+            if (!key) return -1;
         }
         s->item = NULL; s->keyed = 0;
         int truth = s->phase == 2 ? truth_of(key) : truth_result(c, item, !s->phase, key);
@@ -35770,6 +35810,24 @@ static NO_INLINE SPYValue *item_converted(SPYContext *c, Machine *m, SPYValue *r
         release_all(3, (SPYValue *[]){result, name, item});
         return copy;
     }
+    int lengths = result && (name == c->booleans[0] || (name->type == SPY_STRING && (!strcmp(name->as.string.data, "__len__") ||
+                                                                                     !strcmp(name->as.string.data, "reversed"))));
+    SPYValue *index = lengths ? index_function(c, result) : NULL;
+    if (index) {
+        SPYValue *pair = tuple_of(c, 2, (SPYValue *[]){name, item}), *given = pair ? tuple_of(c, 1, &result) : NULL;
+        if (given && !machine_push_all(c, m, 3, (SPYValue *[]){spy_retain(result), spy_retain(pair), spy_retain(c->converting)})) {
+            c->k_fn = spy_retain(index); c->k_env = given; given = NULL;
+            c->k = NULL; c->k_ctx = NULL; c->k_unit = 2 + COMPARE_CALL + 1; c->k_kind = kind;
+        }
+        release_all(5, (SPYValue *[]){given, pair, result, name, item});
+        return NULL;
+    }
+    if (name->type == SPY_TUPLE) {
+        SPYValue *integer = result ? index_result(c, item, result) : NULL;
+        SPYValue *value = integer ? conversion_value(c, NULL, name->as.seq.items[1], name->as.seq.items[0], integer) : NULL;
+        release_all(3, (SPYValue *[]){integer, name, item});
+        return value;
+    }
     SPYValue *value = !result ? NULL : name->type != SPY_CLASS ? conversion_value(c, NULL, item, name, result) :
                     item->type == SPY_TUPLE ? new_converted(c, m, name, item, spy_retain(result), kind) :
                     result->type == SPY_NONE ? spy_retain(item) : errorf(c, "TypeError", "__init__() should return None, not '%s'", type_name(result));
@@ -36236,7 +36294,8 @@ static HOT Result run_steps(SPYContext *c, Machine *m, SPYValue *sent, SPYValue 
                             Machine *walk = tuple_returned(c, m, CALL_KEY, &result);
                             if (walk != m) { m = walk; f = m->frame; code = m->code->items; pc = m->pc; continue; }
                         }
-                        if (m->len && m->stack[m->len - 1] == c->converting) result = item_converted(c, m, result, CALL_KEY);
+                        if (m->len && m->stack[m->len - 1] == c->converting && !(result = item_converted(c, m, result, CALL_KEY)) && c->k_fn)
+                            goto enter_k;
                         if (!key_took(c, m, result)) goto consume_generator;
                         pc = m->pc;
                     } else if (kind >= CALL_EXEC) {
