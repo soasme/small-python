@@ -76,6 +76,32 @@ Unreleased (0.11.1):
   its reflected method after NotImplemented, pause like other Python calls
 - a str-subclass keyword name with a staticmethod __eq__ receives only the
   parameter name
+- a __set_name__ or __init_subclass__ that is a descriptor or property, or set
+  on a base after creation, pauses like other Python calls
+- %-formatting, round(), bytes(), bytearray stores and `in` on bytes read a
+  descriptor __getitem__ or __index__ once and pause like other Python calls
+- a slice converts each component with __index__ separately, even when one
+  object fills two of them
+- storing index objects into a bytearray slice, or calling its __setitem__
+  directly, pauses like other Python calls
+- ExceptionGroup with a Python sequence pauses like other Python calls and no
+  longer reads a __getitem__ property to test for a sequence
+- __setattr__, __delattr__, __del__, __set__ and __delete__ given by a
+  descriptor, property, static- or classmethod pause like other Python calls
+- async with reading an __aenter__ or __aexit__ that is a descriptor, property,
+  staticmethod or classmethod pauses like other Python calls
+- ** unpacking, dict(), update and |= on a keys descriptor, property,
+  staticmethod, classmethod or __getattr__ pause like other Python calls
+- calling a class whose metaclass __call__ is a descriptor, property,
+  staticmethod or classmethod pauses like other Python calls
+- str.format with ** arguments, or a descriptor __format__, __getitem__ or
+  __missing__, pauses like other Python calls
+- builtin truth tests and integer conversions through a descriptor __bool__ or
+  __index__ pause like other Python calls
+- `in` on map, filter, zip, enumerate, set, str, bytes, dict and range iterators
+  pauses like other Python calls when the left operand defines __eq__
+- "unexpected unindent" reports a 0-based column, and a decorator ending the
+  input reports offset 0
 
 2026-12-04 0.11.0:
 

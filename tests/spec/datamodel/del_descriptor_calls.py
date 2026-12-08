@@ -1,7 +1,8 @@
 # spec: PLS-315 10.3, 7.3.2, 18.1.4
 # description: An instance whose class's __del__ is a descriptor is
 # finalized by reading it through its getter, then calling what the read
-# gave with no arguments, once, when its last reference goes or the
+# gave with no arguments (a staticmethod's function takes none, a
+# classmethod's the class), once, when its last reference goes or the
 # collector frees its cycle. An error of the read, AttributeError or
 # another, is dropped and nothing is called; an error of the call is
 # unraisable. Neither reaches the code that dropped the instance.
@@ -55,3 +56,18 @@ expected = [("get", "C"), ("del", "C"), ("get", "E"), ("del", "E"), ("Reads", "R
 assert_eq(drop(), expected)
 assert_eq(drop(), expected)
 assert_eq(cycle(), sorted([("get", "C"), ("del", "C"), ("get", "E"), ("del", "E")], key=repr))
+
+S = type("S", (), {"__del__": staticmethod(lambda *a: log.append(("del", "S", len(a))))})
+K = type("K", (), {"__del__": classmethod(lambda c, *a: log.append(("del", c.__name__, len(a))))})
+
+def held():
+    for _ in (): pass
+    del log[:]
+    S(); K()
+    s = S(); s.me = s
+    k = K(); k.me = k
+    del s, k
+    host.collect()
+    return list(log[:2]), sorted(log[2:], key=repr)
+
+assert_eq(held(), ([("del", "S", 0), ("del", "K", 0)], sorted([("del", "S", 0), ("del", "K", 0)], key=repr)))
