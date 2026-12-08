@@ -52,7 +52,7 @@ for g in [Inst(), S(), K(), P(), Plain(), Meta, Cls, staticmethod(lambda *a: ("s
     for f in (lambda: c.p, lambda: getattr(c, "p"), lambda: hasattr(c, "p"), lambda: C.p.__get__(c, C), lambda: D().p, lambda: E.q,
               assign, delete, lambda: setattr(c, "p", 1), lambda: delattr(c, "p"), lambda: C.p.__set__(c, 2), lambda: C.p.__delete__(c)):
         out.append(run(f))
-for g in [Inst(), S(), K(), P(), Plain(), Meta]:
+for g in [Inst(), S(), K(), P(), Plain(), Meta, staticmethod(lambda *a: 4), Plain().__call__]:
     class H:
         __len__ = property(g)
         __bool__ = property(g)
@@ -178,6 +178,8 @@ expected = [(('got', 1), [('get', 'Inst')]),
  [('TypeError', []), ('TypeError', []), ("('prop', 1)", [])],
  [('TypeError', []), ('TypeError', []), ("('plain', 1)", [])],
  [('TypeError', []), ('TypeError', []), ("('meta', 1)", [])],
+ [('TypeError', []), ('TypeError', []), ('4', [])],
+ [('TypeError', []), ('TypeError', []), ("('plain', 1)", [])],
  [('TypeError', [('get', 'Inst')]), ('TypeError', [('get', 'Inst')])],
  [('TypeError', []), ('TypeError', [])],
  [('TypeError', []), ('TypeError', [])],

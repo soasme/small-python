@@ -149,7 +149,7 @@ Contents | - navigation
 12 Lexical Grammar > 12.2 Line structure > 12.2.3 Implicit line joining | LineStructure
 12 Lexical Grammar > 12.2 Line structure > 12.2.4 Blank lines | LineStructure
 12 Lexical Grammar > 12.2 Line structure > 12.2.5 NEWLINE and ENDMARKER | LineStructure
-12 Lexical Grammar > 12.3 Indentation | Indentation
+12 Lexical Grammar > 12.3 Indentation | Indentation, SingleTrailing
 12 Lexical Grammar > 12.4 Names | = sections
 12 Lexical Grammar > 12.4 Names > 12.4.1 Identifiers | Identifiers
 12 Lexical Grammar > 12.4 Names > 12.4.2 Keywords and soft keywords | Constants, Identifiers
@@ -273,7 +273,7 @@ Contents | - navigation
 17 Modules and Imports > 17.5 Lazy imports | LazyImports
 17 Modules and Imports > 17.6 Top-level components | = sections
 17 Modules and Imports > 17.6 Top-level components > 17.6.1 Complete modules | CompileModes
-17 Modules and Imports > 17.6 Top-level components > 17.6.2 Interactive input | CompileModes
+17 Modules and Imports > 17.6 Top-level components > 17.6.2 Interactive input | CompileModes, SingleTrailing
 17 Modules and Imports > 17.6 Top-level components > 17.6.3 Expression input | CompileModes
 18 Error Handling | = sections
 18 Error Handling > 18.1 Exceptions | = sections

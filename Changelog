@@ -119,6 +119,10 @@ Unreleased (0.11.1):
 - print() pauses in a file's write or flush that is a callable instance
 - property getters, setters and deleters that are callable instances or static
   methods pause; a callable instance getter no longer crashes len()
+- dict.__setitem__ and __delitem__ called as methods, and deleting an attribute
+  from a namespace holding a str subclass key, pause in Python __hash__/__eq__
+- compile() in mode 'single' treats a final line of spaces, tabs or a comment
+  without a newline as CPython does
 - spy_callk runs a callable instance or static method on the machine, so it can
   pause
 - ExceptionGroup.split(), subgroup() and except* pause in a derive or condition

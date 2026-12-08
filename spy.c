@@ -4461,7 +4461,7 @@ static int lex(Parser *p, const char *s) {
     char closing[200];
     size_t opened_line[200];
     const char *opened_at[200];
-    int bol = 1;
+    int bol = 1, tail = 0;
     size_t line_tokens = 0;
     const char *line_start = s;
     while (*s) {
@@ -4475,8 +4475,8 @@ static int lex(Parser *p, const char *s) {
                 else { indent++; alternate++; }
                 s++;
             }
-            int blanks = !*s && s > line_start && p->ctx->eval_input && indent > indents[level];
-            for (size_t i = 0; blanks && p->ctx->eval_input == 2 && !level && i < p->len; i++) blanks = p->tokens[i].kind == T_NL;
+            int blanks = !*s && s > line_start && (p->ctx->eval_input == 2 || (p->ctx->eval_input && indent > indents[level]));
+            tail = p->ctx->eval_input == 2 && p->len && (blanks || (*s == '#' && !s[strcspn(s, "\n")]));
             if ((*s || blanks) && *s != '#' && *s != '\n' && *s != '\r') {
                 if (indent > indents[level]) {
                     if (level == 99) goto too_deep;
@@ -4599,7 +4599,8 @@ static int lex(Parser *p, const char *s) {
     if (brackets) {
         p->unclosed = opened_at[brackets - 1]; p->unclosed_line = opened_line[brackets - 1];
     } else {
-        if (p->len && p->tokens[p->len - 1].kind != T_NL && token_add(p, T_NL, comment ? comment : s, comment ? (size_t)(s - comment) + 1 : 1, line))
+        if (p->len && (tail || p->tokens[p->len - 1].kind != T_NL) &&
+            token_add(p, T_NL, tail || !comment ? s : comment, tail ? 0 : comment ? (size_t)(s - comment) + 1 : 1, line))
             return -1;
         while (level--) if (token_add(p, T_DEDENT, s, 0, line)) return -1;
     }
@@ -4634,7 +4635,7 @@ static void error_token(Parser *p, Token *t) {
         p->error_end = p->error_start; p->error_end_zero = 2 + (p->ctx->eval_input && t->start[-1] != '\n');
     } else if (t->kind == T_DEDENT) {
         p->error_end = p->error_start; p->error_end_zero = 3;
-    } else if (t->kind == T_NL && p->ctx->eval_input && !t->start[t->len - 1]) {
+    } else if (t->kind == T_NL && p->ctx->eval_input && (!t->len || !t->start[t->len - 1])) {
         p->error_end_zero = 5;
     }
 }
@@ -9189,6 +9190,13 @@ static int module_first(Parser *p, Node *head) {
     if (!p->unit->as.unit.expression) module->doc = docstring(c, head);
     return c->error_type[0] ? -1 : 0;
 }
+static int blank_rest(const char *s) {
+    for (;;) {
+        s += strspn(s, " \t\f\r\n");
+        if (*s != '#') return !*s;
+        s += strcspn(s, "\n");
+    }
+}
 static Node *single_extra(Parser *p, size_t ended, int simple) {
     p->pos = p->far = simple ? ended : p->pos;
     p->lex_stopped = 1;
@@ -9207,8 +9215,12 @@ static int statements(Parser *p) {
     int body = p->body.program && p->depth == p->body.depth, parsed = 0, simple = 0;
     size_t ended = 0;
     while (!at(p, T_END) && !at(p, T_DEDENT)) {
-        if (take(p, T_NL)) continue;
-        if (parsed && !p->depth && !p->line_open && p->ctx->eval_input == 2) return !!single_extra(p, ended, simple);
+        if (at(p, T_NL) && peek(p)->len) { p->pos++; continue; }
+        if (parsed && !p->depth && !p->line_open && p->ctx->eval_input == 2 && (simple || !at(p, T_INDENT))) {
+            if (!blank_rest(peek(p)->start)) return !!single_extra(p, ended, simple);
+            while (!at(p, T_END)) p->pos++;
+            return parsed;
+        }
         int line = !p->line_open;
         size_t start = p->unit->as.unit.nodes_len; Node *n = line_statements(p, 1), *last = n;
         if (!n || p->ctx->error_type[0]) return 0;
@@ -33431,6 +33443,7 @@ static SPYValue *own_stored(SPYContext *c, Machine *m, SPYValue *state, SPYValue
     ptrdiff_t i = result ? (ptrdiff_t)result->as.integer_data.small : -1;
     int status = -1;
     if (result && items[3] != c->unbound) status = map_put(c, storage, i, items[2], items[3], items[4]->as.integer_data.small);
+    else if (result && i < 0 && items[0] == items[1]) missing_key(c, items[2]);
     else if (result && i < 0) missing_attribute(c, items[0], builtin_value(c, items[2], SPY_STRING)->as.string.data);
     else if (result) {
         Entry old = map_remove(storage, (size_t)i);
@@ -33442,13 +33455,31 @@ static SPYValue *own_stored(SPYContext *c, Machine *m, SPYValue *state, SPYValue
     SPYValue *ctx = k_take(c, state, &k);
     return k(c, m, ctx, status ? NULL : spy_none(c));
 }
-static SPYValue *own_storek(SPYContext *c, Machine *m, SPYValue *object, SPYValue *key, SPYValue *value, Continuation k, SPYValue *ctx) {
-    SPYValue *dict = dictionary_value(c, object->as.map.namespace);
+static SPYValue *own_hashed(SPYContext *c, Machine *m, SPYValue *state, SPYValue *result) {
+    SPYValue **items = state->as.seq.items;
     int64_t hash;
-    if (hash_value(c, key, &hash)) return k(c, m, ctx, NULL);
+    if (!result || hash_result(c, result, &hash) || !(spy_release(items[4]), items[4] = int_value(c, hash))) {
+        spy_release(result);
+        Continuation k;
+        SPYValue *ctx = k_take(c, state, &k);
+        return k(c, m, ctx, NULL);
+    }
+    spy_release(result);
+    return map_findk(c, m, items[1], items[2], hash, map_cursor(namespace_map(items[1]), hash), own_stored, state);
+}
+static SPYValue *map_storek(SPYContext *c, Machine *m, SPYValue *object, SPYValue *dict, SPYValue *key, SPYValue *value, Continuation k, SPYValue *ctx) {
+    SPYValue *function = hash_function(c, key), *held = function ? NULL : hash_entry(c, key);
+    int64_t hash = 0;
+    if (!function && !held && hash_value(c, key, &hash)) return k(c, m, ctx, NULL);
     SPYValue *state = k_state(c, 5, (SPYValue *[]){spy_retain(object), spy_retain(dict), spy_retain(key), spy_retain(value ? value : c->unbound),
                                                    int_value(c, hash), NULL, NULL}, k, ctx);
-    return state ? map_findk(c, m, dict, key, hash, map_cursor(namespace_map(dict), hash), own_stored, state) : NULL;
+    if (!state) return NULL;
+    if (held) return special_callk(c, m, held, key, 0, NULL, NULL, own_hashed, state);
+    if (function) return callk(c, m, function, 1, (SPYValue *[]){spy_retain(hash_self(key))}, own_hashed, state);
+    return map_findk(c, m, dict, key, hash, map_cursor(namespace_map(dict), hash), own_stored, state);
+}
+static SPYValue *own_storek(SPYContext *c, Machine *m, SPYValue *object, SPYValue *key, SPYValue *value, Continuation k, SPYValue *ctx) {
+    return map_storek(c, m, object, dictionary_value(c, object->as.map.namespace), key, value, k, ctx);
 }
 static SPYValue *map_compared(SPYContext *c, Machine *m, SPYValue *state, SPYValue *result) {
     SPYValue **items = state->as.seq.items, *map = spy_retain(items[0]), *key = spy_retain(items[1]), *storage = namespace_map(map);
@@ -46572,6 +46603,12 @@ static NO_INLINE SPYValue *native_entered_rest(SPYContext *c, Machine *m, SPYVal
         if (self->type == SPY_MEMORYVIEW && (op == MV_EXIT || (op == MV_RELEASE && !argc))) memory_released(c, m, self, spy_none(c), buffer_released, &released);
         spy_release(released);
         return NULL;
+    }
+    if (callee->as.native.kwcall == slot_call && callee->as.native.owner == c->types[SPY_DICT] && (argc == 1 || argc == 2) &&
+        !strcmp(callee->as.native.name->as.string.data, argc == 2 ? "__setitem__" : "__delitem__")) {
+        SPYValue *base = builtin_value(c, self, SPY_DICT), *key = argv[0];
+        if (!base || !(key->type == SPY_INSTANCE || metaclassed(key) || (eq_keyed(base) && !lookup_key(key)))) return NULL;
+        return map_storek(c, m, base, base, key, argc == 2 ? argv[1] : NULL, none_returned, NULL);
     }
     if (callee->as.native.kwcall == slot_call) {
         SPYValue *base = self->type == SPY_INSTANCE && argc == 1 && missing_slot(c, callee) ? builtin_value(c, self, callee->as.native.owner == c->types[SPY_DICT] ? SPY_DICT : SPY_FROZENDICT) : NULL;
