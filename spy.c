@@ -478,7 +478,9 @@ static SPYValue *module_definition(SPYContext *, SPYValue *, const char *);
 static int key_reaches(SPYContext *, SPYValue *);
 static int hashes_key(SPYValue *, int);
 static int hash_calls(SPYContext *, SPYValue *);
-static int property_enters(SPYContext *, SPYValue *);
+static int property_enters(SPYValue *);
+static int property_calls(SPYValue *);
+static int getter_entered(SPYContext *, SPYValue *);
 static int walk_push(SPYContext *, Machine *, SPYValue *);
 static int walk_reaches(SPYContext *, SPYValue *);
 static SPYValue *tuple_next(SPYContext *, Machine *, SPYValue **, int64_t *);
@@ -14122,7 +14124,8 @@ static int super_binds(SPYContext *c, SPYValue *descriptor) {
 static SPYValue *machine_callee(SPYContext *, SPYValue *, SPYValue **);
 static int read_callk(SPYContext *c, SPYValue *v, SPYValue *function) {
     SPYValue *self;
-    return function->type == SPY_LAZY_IMPORT || super_binds(c, function) || (v->type == SPY_MODULE && !machine_callee(c, function, &self));
+    return function->type == SPY_LAZY_IMPORT || super_binds(c, function) || (v->type == SPY_MODULE && !machine_callee(c, function, &self)) ||
+           (function->type == SPY_PROPERTY && !getter_entered(c, function->as.property.get));
 }
 static SPYValue *get_function(SPYContext *c, SPYValue *kind) {
     SPYValue *get = class_lookup(kind, "__get__"), *call;
@@ -14138,7 +14141,7 @@ static SPYValue *getter_called(SPYValue *get, SPYValue **argv, size_t *argc) {
     return spy_retain(class_lookup(get->as.map.parent, "__call__"));
 }
 static int python_getter(SPYContext *c, SPYValue *descriptor) {
-    if (descriptor->type == SPY_PROPERTY) return property_enters(c, descriptor);
+    if (descriptor->type == SPY_PROPERTY) return property_enters(descriptor);
     return descriptor->type == SPY_INSTANCE && descriptor->ctx == c && get_function(c, descriptor->as.map.parent);
 }
 static int class_hooked(SPYValue *v) {
@@ -14179,13 +14182,13 @@ static void getter_args(SPYContext *c, SPYValue *v, const char *name, SPYValue *
 static SPYValue *instance_getter(SPYContext *c, SPYValue *v, SPYValue *owner, const char *name, SPYValue **own) {
     SPYValue *descriptor = UNLIKELY(v == c->searched) ? c->searched_class : instance_lookup(owner, name);
     *own = NULL;
-    if (descriptor && descriptor->type == SPY_PROPERTY) return property_enters(c, descriptor) ? spy_retain(descriptor) : NULL;
+    if (descriptor && descriptor->type == SPY_PROPERTY) return property_enters(descriptor) ? spy_retain(descriptor) : NULL;
     SPYValue *kind = descriptor && descriptor->type == SPY_INSTANCE && descriptor->ctx == c && plain_mro(NULL, owner) ? descriptor->as.map.parent : NULL;
     SPYValue *get = kind ? class_lookup(kind, "__get__") : NULL;
     int data = 0;
     if (get && get == name_local(c->types[SPY_PROPERTY], "__get__")) {
         descriptor = builtin_value(c, descriptor, SPY_PROPERTY);
-        return property_enters(c, descriptor) ? spy_retain(descriptor) : NULL;
+        return property_enters(descriptor) ? spy_retain(descriptor) : NULL;
     }
     if (!((get && get_function(c, kind)) || (kind && super_binds(c, descriptor))) ||
         !((data = class_lookup(kind, "__set__") || class_lookup(kind, "__delete__")) || !name_local(v, name)))
@@ -14305,7 +14308,7 @@ static HOT SPYValue *operand_attribute(SPYContext *c, SPYValue *v, AttributeOper
         if (e) return spy_retain(e->value);
         if (kind == ATTR_METHOD) return descriptor_get(c, at->method, v, v->as.map.parent);
     }
-    if (calls && kind == ATTR_PROPERTY && property_enters(c, at->method)) return NULL;
+    if (calls && kind == ATTR_PROPERTY && property_enters(at->method)) return NULL;
     if (calls && UNLIKELY(annotated_type(v)) && !strcmp(at->name->text, "__annotations__") && annotate_pending(c, v)) {
         c->annotating = 1;
         return NULL;
@@ -19936,7 +19939,7 @@ static SPYValue *conversion_absent(SPYContext *, SPYValue *, SPYValue *);
 static NO_INLINE SPYValue *callk_prepended(SPYContext *, Machine *, SPYValue *, SPYValue *, size_t, SPYValue *const *, SPYValue *, Continuation,
                                             SPYValue *);
 static SPYValue *special_env(SPYContext *, Machine *, SPYValue *, SPYValue *, SPYValue *, SPYValue *, SPYValue **);
-static SPYValue *getter_env(SPYContext *, SPYValue *, SPYValue *, SPYValue *, SPYValue **);
+static SPYValue *getter_env(SPYContext *, Machine *, SPYValue *, SPYValue *, SPYValue *, SPYValue **);
 static SPYValue *callk_keywords(SPYContext *, Machine *, SPYValue *, size_t, SPYValue **, SPYValue *, Continuation, SPYValue *);
 static SPYValue *run_function(SPYContext *, SPYValue *, SPYValue *);
 static SPYValue *call_result(SPYContext *, SPYValue *);
@@ -21827,7 +21830,8 @@ static NO_INLINE SPYValue *setter_function(SPYContext *c, SPYValue *object, cons
         function = hook;
     else if ((function = descriptor_setter(c, owner, name, descriptor, deleting)) == *descriptor) return function;
     SPYValue *self = *descriptor && (*descriptor)->type == SPY_INSTANCE ? *descriptor : function == hook ? object : NULL;
-    return function && (machine_function(c, function) || (self && (held_function(c, function, self) || descriptor_getter(c, function)))) ? function : NULL;
+    return function && (machine_function(c, function) || (*descriptor && (*descriptor)->type == SPY_PROPERTY && property_calls(function)) ||
+                        (self && (held_function(c, function, self) || descriptor_getter(c, function)))) ? function : NULL;
 }
 static SPYValue *own_storek(SPYContext *, Machine *, SPYValue *, SPYValue *, SPYValue *, Continuation, SPYValue *);
 static SPYValue *frame_stored(SPYContext *, Machine *, SPYValue *, SPYValue *);
@@ -28324,7 +28328,7 @@ static NO_INLINE SPYValue *key_call(SPYContext *c, Machine *m, Frame *f, SPYValu
             callk(c, m, keys, 0, NULL, consumer_hashed, NULL);
             return c->k_fn ? c->unbound : NULL;
         }
-        if (get) return getter_env(c, get, described, items, env);
+        if (get) return getter_env(c, m, get, described, items, env);
         SPYValue *function = asked_function(c, items, "keys"), *args[] = {spy_retain(items), spy_string(c, "keys", 4)};
         if (!args[1]) { spy_release(args[0]); return NULL; }
         return (*env = function_env(c, function, 2, args, NULL, 1)) ? spy_retain(function) : NULL;
@@ -28799,8 +28803,9 @@ static NO_INLINE SPYValue *bound_function(SPYContext *c, SPYValue *v) {
                          metaclassed(v) ? class_lookup(v->as.map.meta, "__call__") : NULL;
     return function && machine_function(c, function) ? function : NULL;
 }
-static int property_enters(SPYContext *c, SPYValue *p) {
-    SPYValue *get = p->as.property.get;
+static int property_calls(SPYValue *function) { return function->type != SPY_NONE && function->type != SPY_NATIVE; }
+static int property_enters(SPYValue *p) { return property_calls(p->as.property.get); }
+static int getter_entered(SPYContext *c, SPYValue *get) {
     return machine_function(c, get) || (get->type != SPY_NONE && bound_function(c, get));
 }
 static SPYValue *getter_bound(SPYContext *c, SPYValue *get, SPYValue **argv, size_t *argc) {
@@ -32782,6 +32787,12 @@ static NO_INLINE Machine *descripted(SPYContext *c, Machine *m, int kind, SPYVal
         call->m.outermost = kind;
         return &call->m;
     }
+    if (bound->type != SPY_NATIVE) {
+        SPYValue *tuple = tuple_of(c, argc, args);
+        release_all(argc, args);
+        Call *call = tuple ? compare_enter(c, m, bound, tuple, COMPARE_CALL + (int)argc, kind) : (spy_release(bound), NULL);
+        return call ? &call->m : m;
+    }
     *result = call(c, bound, argc, args);
     release_all(argc, args); spy_release(bound);
     return m;
@@ -32860,8 +32871,29 @@ static SPYValue *method_env(SPYContext *c, SPYValue *function, size_t argc, SPYV
     function = held_arguments(c, function, &argc, argv);
     return (*env = function_env(c, function, argc, argv, NULL, 1)) ? spy_retain(function) : NULL;
 }
-static SPYValue *getter_env(SPYContext *c, SPYValue *get, SPYValue *descriptor, SPYValue *self, SPYValue **env) {
+static SPYValue *instance_call(SPYValue *f) {
+    return f->type == SPY_INSTANCE ? class_lookup(f->as.map.parent, "__call__") : metaclassed(f) ? class_lookup(f->as.map.meta, "__call__") : NULL;
+}
+static int getter_callable(SPYContext *c, SPYValue *f) {
+    if (f->type == SPY_STATICMETHOD) f = f->as.wrapper.function;
+    SPYValue *call = instance_call(f), *get = call && call->type == SPY_PROPERTY ? call->as.property.get : NULL;
+    if (machine_function(c, f) || (f->type == SPY_METHOD && machine_function(c, f->as.method.function))) return 1;
+    if (!call || machine_function(c, call)) return call != NULL;
+    if (get) return getter_entered(c, get);
+    return call->type == SPY_INSTANCE && class_lookup(call->as.map.parent, "__get__") ? descriptor_getter(c, call) != NULL : held_function(c, call, f) != NULL;
+}
+static SPYValue *called_env(SPYContext *c, Machine *m, SPYValue *f, SPYValue *arg, SPYValue **env) {
+    if (f->type == SPY_STATICMETHOD) f = f->as.wrapper.function;
+    if (machine_function(c, f) || (f->type == SPY_METHOD && machine_function(c, f->as.method.function))) {
+        SPYValue *function = f->type == SPY_METHOD ? f->as.method.function : f;
+        SPYValue *args[] = {spy_retain(f->type == SPY_METHOD ? f->as.method.self : arg), f->type == SPY_METHOD ? spy_retain(arg) : NULL};
+        return (*env = function_env(c, function, 1 + (f->type == SPY_METHOD), args, NULL, 1)) ? spy_retain(function) : NULL;
+    }
+    return special_env(c, m, instance_call(f), f, arg, NULL, env);
+}
+static SPYValue *getter_env(SPYContext *c, Machine *m, SPYValue *get, SPYValue *descriptor, SPYValue *self, SPYValue **env) {
     int property = descriptor->type == SPY_PROPERTY;
+    if (property && !machine_function(c, get)) return called_env(c, m, get, self, env);
     SPYValue *args[] = {spy_retain(property ? self : descriptor), property ? NULL : spy_retain(self), property ? NULL : spy_retain(value_class(c, self))};
     return (*env = function_env(c, get, property ? 1 : 3, args, NULL, 1)) ? spy_retain(get) : NULL;
 }
@@ -32885,7 +32917,7 @@ static SPYValue *special_env(SPYContext *c, Machine *m, SPYValue *function, SPYV
         machine_cut(m, depth);
         return NULL;
     }
-    if ((function = getter_env(c, get, function, self, env))) return function;
+    if ((function = getter_env(c, m, get, function, self, env))) return function;
     machine_cut(m, depth);
     return NULL;
 }
@@ -33973,7 +34005,7 @@ static SPYValue *item_function(SPYContext *c, SPYValue *object, const char *name
 static NO_INLINE SPYValue *descriptor_getter(SPYContext *c, SPYValue *d) {
     SPYValue *get = !d ? NULL : d->type == SPY_PROPERTY ? d->as.property.get :
                     d->type == SPY_INSTANCE ? class_lookup(d->as.map.parent, "__get__") : NULL;
-    return get && (machine_function(c, get) || (d->type == SPY_PROPERTY && property_enters(c, d))) ? get : NULL;
+    return get && (machine_function(c, get) || (d->type == SPY_PROPERTY && getter_callable(c, get))) ? get : NULL;
 }
 static SPYValue *descriptor_readk(SPYContext *c, Machine *m, SPYValue *d, SPYValue *self, Continuation k, SPYValue *ctx) {
     SPYValue *held = held_function(c, d, self);
@@ -34170,8 +34202,9 @@ static NO_INLINE SPYValue *store_call(SPYContext *c, Machine *m, Frame *f, Instr
         if (!function) { delete_attribute(c, object, name); spy_release(object); return NULL; }
         if (function != c->none && function != c->unbound && function != descriptor && !machine_function(c, function)) {
             SPYValue *first = descriptor ? spy_retain(object) : spy_string(c, name, strlen(name));
-            if (first) special_callk(c, m, function, descriptor ? descriptor : object, 2 - (size_t)deleting,
-                                     (SPYValue *[]){first, deleting ? NULL : spy_retain(value ? value : m->stack[m->len - 1])}, NULL, frame_stored, NULL);
+            SPYValue *args[] = {first, first && !deleting ? spy_retain(value ? value : m->stack[m->len - 1]) : NULL};
+            if (first && descriptor && descriptor->type == SPY_PROPERTY) callk(c, m, function, 2 - (size_t)deleting, args, frame_stored, NULL);
+            else if (first) special_callk(c, m, function, descriptor ? descriptor : object, 2 - (size_t)deleting, args, NULL, frame_stored, NULL);
             release_all(3, (SPYValue *[]){object, value, descriptor});
             return NULL;
         }
@@ -34714,7 +34747,7 @@ static NO_INLINE SPYValue *super_getter(SPYContext *c, SPYValue *v, const char *
     }
     if (!definition) return NULL;
     if (definition->type == SPY_PROPERTY)
-        return self != v->as.super.owner && property_enters(c, definition) ? spy_retain(definition) : NULL;
+        return self != v->as.super.owner && property_enters(definition) ? spy_retain(definition) : NULL;
     SPYValue *kind = definition->type == SPY_INSTANCE && !definition->as.map.base ? definition->as.map.parent : NULL;
     return kind && get_function(c, kind) ? spy_retain(definition) : NULL;
 }
@@ -34830,7 +34863,13 @@ static NO_INLINE SPYValue *getter_call(SPYContext *c, Machine *m, AttributeOpera
     c->fallback = NULL;
     c->entering_kind = CALL_MACHINE;
     if (function) return getter_enter(c, m, v, at->name->text, function, env);
-    function = getter_bound(c, spy_retain(at->method->as.property.get), argv, &argc);
+    SPYValue *get = at->method->as.property.get;
+    if (!getter_entered(c, get)) {
+        SPYValue *result = callk(c, m, get, 1, argv, unchanged, NULL);
+        if (result) machine_push(c, m, result);
+        return NULL;
+    }
+    function = getter_bound(c, spy_retain(get), argv, &argc);
     if ((*env = function_env(c, function, argc, argv, NULL, 1))) return function;
     spy_release(function);
     return NULL;
@@ -34903,7 +34942,7 @@ static NO_INLINE SPYValue *getattr_named(SPYContext *c, Machine *m, int defaulte
         spy_release(name);
         return result;
     }
-    if (kind == ATTR_PROPERTY && property_enters(c, method)) { spy_retain(v); function = getter_bound(c, spy_retain(method->as.property.get), argv, &argc); }
+    if (kind == ATTR_PROPERTY && property_enters(method) && getter_entered(c, method->as.property.get)) { spy_retain(v); function = getter_bound(c, spy_retain(method->as.property.get), argv, &argc); }
     else {
         SPYValue *result = own ? spy_retain(own) : defaulted && kind == ATTR_OWN ? NULL : attribute_step(c, v, text);
         if (result || c->error_type[0] || !c->fallback) {
@@ -34955,8 +34994,9 @@ static NO_INLINE SPYValue *setattr_call(SPYContext *c, Machine *m, size_t argc, 
     c->attribute_name = slots[2];
     SPYValue *function = setter_object(slots[1]) ? setter_function(c, slots[1], name, &descriptor, argc == 2) : NULL;
     if (function && function != descriptor && !machine_function(c, function)) {
-        SPYValue *result = special_callk(c, m, function, descriptor ? descriptor : slots[1], argc - 1,
-                                         (SPYValue *[]){spy_retain(slots[1 + !descriptor]), argc == 3 ? spy_retain(slots[3]) : NULL}, NULL, none_returned, NULL);
+        SPYValue *args[] = {spy_retain(slots[1 + !descriptor]), argc == 3 ? spy_retain(slots[3]) : NULL};
+        SPYValue *result = descriptor && descriptor->type == SPY_PROPERTY ? callk(c, m, function, argc - 1, args, none_returned, NULL) :
+                           special_callk(c, m, function, descriptor ? descriptor : slots[1], argc - 1, args, NULL, none_returned, NULL);
         c->attribute_name = saved;
         m->len -= argc + 1;
         release_all(argc + 1, slots);
@@ -46556,14 +46596,13 @@ static NO_INLINE SPYValue *native_entered_rest(SPYContext *c, Machine *m, SPYVal
         (op == DESCR_GET ? p->as.property.get : op == DESCR_SET ? p->as.property.set : p->as.property.del)->type == SPY_NONE && property_hooked(p))
         return property_missingk(c, m, p, argv[0], op);
     if (p && (op == DESCR_SET || op == DESCR_DELETE) && argc == (size_t)(op == DESCR_SET) + 1 &&
-        machine_function(c, (function = op == DESCR_SET ? p->as.property.set : p->as.property.del))) {
-        callk(c, m, function, argc, (SPYValue *[]){spy_retain(argv[0]), argc > 1 ? spy_retain(argv[1]) : NULL}, none_returned, NULL);
-        return NULL;
-    }
+        property_calls(function = op == DESCR_SET ? p->as.property.set : p->as.property.del))
+        return callk(c, m, function, argc, (SPYValue *[]){spy_retain(argv[0]), argc > 1 ? spy_retain(argv[1]) : NULL}, none_returned, NULL);
     if (op != DESCR_GET) return NULL;
-    if (!p || argc < 1 || argc > 2 || argv[0]->type == SPY_NONE || !property_enters(c, p)) return NULL;
+    if (!p || argc < 1 || argc > 2 || argv[0]->type == SPY_NONE || !property_enters(p)) return NULL;
     SPYValue *args[2] = {spy_retain(argv[0])};
     size_t n = 1;
+    if (!getter_entered(c, p->as.property.get)) return callk(c, m, p->as.property.get, 1, args, unchanged, NULL);
     function = getter_bound(c, spy_retain(p->as.property.get), args, &n);
     if ((*env = function_env(c, function, n, args, NULL, 1))) return function;
     spy_release(function);
