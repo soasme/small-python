@@ -3783,6 +3783,13 @@ static const char *const programs[] = {
     "c = C(*range(10))\n"
     "c(*range(11))\n"
     "print(c.n, sum(x.n for x in map(C, *[[1]] * 10)), list(map(max, *[[1]] * 10)))\n",
+    "import builtins\n"
+    "class N(dict):\n"
+    "    def __init__(self, *a, **k): super().__init__()\n"
+    "M = type('M', (type,), {'__prepare__': N})\n"
+    "class C(metaclass=M): x = 1\n"
+    "def f(): pass\n"
+    "print(C.x, builtins.__build_class__(f, 'D', metaclass=M).__name__)\n",
 };
 
 static char *read_file(const char *path) {

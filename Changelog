@@ -43,6 +43,7 @@ Unreleased (0.11.1):
 - a from-import of a submodule still lazily pending pauses in its body
 - class and instance calls with more than eight arguments, and map() over
   more than eight iterables, pause in a descriptor's Python __get__
+- a metaclass __prepare__ that is a class pauses in its Python __init__
 - throw() into an unstarted or finished generator pauses in the exception's
   Python __init__; throw() into a finished coroutine no longer makes the
   exception or crashes on refused arguments, raising RuntimeError as CPython

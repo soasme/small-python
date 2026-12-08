@@ -22763,8 +22763,11 @@ static int class_prepare(SPYContext *c, SPYValue *parent, SPYValue *name, SPYVal
             spy_release(original);
             return 0;
         } else if (function) {
-            s->namespace = call_keywords(c, function, 2, args, s->keywords);
-            spy_release(function);
+            *env = parts_tuple(c, 2, (SPYValue *[]){parts_tuple(c, 2, (SPYValue *[]){spy_retain(name), spy_retain(s->tuple)}), spy_retain(s->keywords)});
+            if (!*env) { spy_release(function); goto failed; }
+            *prepare = function;
+            spy_release(original);
+            return 2;
         }
     }
     if (!s->namespace) goto failed;
@@ -24155,7 +24158,7 @@ static SPYValue *build_go(SPYContext *c, Machine *m, SPYValue *state) {
         SPYValue *prepared = items[BUILD_PREPARE] == c->missing ? NULL : items[BUILD_PREPARE];
         int reading = class_prepare(c, parent, name, items[BUILD_BASES], items[BUILD_ARGUMENTS], original, &s, &prepare, &env, &prepared);
         if (reading < 0) { spy_release(state); return NULL; }
-        if (reading) {
+        if (reading == 1) {
             SPYValue *meta = spy_retain(s.meta), *result;
             class_state_free(&s);
             if (!changed) { spy_release(items[BUILD_ORIGINAL]); items[BUILD_ORIGINAL] = spy_none(c); }
@@ -24165,6 +24168,7 @@ static SPYValue *build_go(SPYContext *c, Machine *m, SPYValue *state) {
         }
         SPYValue *parts[] = {s.meta, s.tuple, s.namespace, s.env, s.original, s.keywords};
         for (int i = 0; i < 6; i++) { spy_release(items[BUILD_META + i]); items[BUILD_META + i] = parts[i] ? parts[i] : spy_none(c); }
+        if (reading == 2) return comparek(c, m, prepare, env, COMPARE_STAR, build_prepared, state);
         if (prepare) { c->k_fn = prepare; c->k_env = env; c->k = build_prepared; c->k_ctx = state; return NULL; }
         stage = BUILD_RUNNING;
     } else if (stage == BUILD_PREPARING) {
@@ -35129,7 +35133,7 @@ prepare:;
     SPYValue *prepare = NULL;
     int reading = class_prepare(c, f->env, name, bases, arguments, original, &s, &prepare, env, &prepared);
     if (reading < 0) goto done;
-    if (reading) {
+    if (reading == 1) {
         SPYValue *items[] = {s.original ? s.original : c->none, bases, arguments}, *state = tuple_of(c, 3, items), *meta = spy_retain(s.meta);
         class_state_free(&s);
         if (!state) { spy_release(prepare); spy_release(meta); goto done; }
@@ -35144,8 +35148,15 @@ prepare:;
     }
     if (prepare) {
         SPYValue *items[] = {s.meta, s.tuple, c->none, c->none, s.original ? s.original : c->none, s.keywords, name};
-        if (machine_push(c, m, tuple_of(c, 7, items))) { release_locals(*env); *env = NULL; spy_release(prepare); prepare = NULL; }
+        int pushed = !machine_push(c, m, tuple_of(c, 7, items));
         class_state_free(&s);
+        if (reading == 2) {
+            if (pushed) { c->k_fn = prepare; c->k_env = *env; c->k = NULL; c->k_ctx = NULL; c->k_unit = 2 + COMPARE_STAR; c->k_kind = CALL_CHECKED; }
+            else { spy_release(prepare); spy_release(*env); }
+            *env = NULL;
+            goto done;
+        }
+        if (!pushed) { release_locals(*env); *env = NULL; spy_release(prepare); prepare = NULL; }
         c->entering_init = prepare; c->entering_kind = CALL_CHECKED;
         body = prepare;
         goto done;
