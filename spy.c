@@ -26453,9 +26453,9 @@ static int exit_ended(SPYValue *d) {
     return (d->type == SPY_GENERATOR || d->type == SPY_COROUTINE) && !d->as.generator.machine;
 }
 static int native_method(SPYValue *, const char *);
-static SPYValue *asked_function(SPYContext *, SPYValue *, const char *);
+static int delegate_reads(SPYValue *, const char *);
 static int exit_closes(SPYContext *c, SPYValue *d) {
-    return exit_ended(d) || method_absent(d, "close") || close_function(c, d) || native_method(d, "close") || asked_function(c, d, "close") ||
+    return exit_ended(d) || method_absent(d, "close") || close_function(c, d) || native_method(d, "close") || delegate_reads(d, "close") ||
            consumer_id(c, d, M_CLOSE, 0, NULL) == B_CLOSE;
 }
 static void consume(SPYContext *, Machine *, int, SPYValue *, int, SPYValue *, SPYValue *, SPYValue *);
@@ -26519,10 +26519,8 @@ static NO_INLINE void exit_refused(SPYContext *c, Machine *m, SPYValue *g, SPYVa
         else exit_closed(c, m, ctx, c->error_type[0] ? NULL : spy_none(c));
         return;
     }
-    if ((function = asked_function(c, d, "close"))) {
-        SPYValue *name = spy_string(c, "close", 5);
-        if (!name) { exit_closed(c, m, ctx, NULL); return; }
-        callk(c, m, function, 2, (SPYValue *[]){spy_retain(d), name}, exit_asked, ctx);
+    if (delegate_reads(d, "close")) {
+        attribute_readk(c, m, d, "close", exit_asked, ctx);
         return;
     }
     size_t depth = m->block_len;
@@ -26549,7 +26547,7 @@ static SPYValue *throw_returned(SPYContext *c, Machine *m, SPYValue *ctx, SPYVal
     return result;
 }
 static int passes(SPYContext *c, Machine *m) {
-    return passed_function(c, m) || (m->awaiting == AWAIT_DELEGATE && !m->operation && asked_function(c, m->delegate, "throw"));
+    return passed_function(c, m) || (m->awaiting == AWAIT_DELEGATE && !m->operation && delegate_reads(m->delegate, "throw"));
 }
 static void consume_traced(SPYContext *, Machine *, int, SPYValue *, int, SPYValue *, SPYValue *, SPYValue *, SPYValue *);
 static SPYValue *throw_asked(SPYContext *c, Machine *m, SPYValue *ctx, SPYValue *method) {
@@ -26578,11 +26576,10 @@ static NO_INLINE void throw_passed(SPYContext *c, Machine *m, SPYValue *g, size_
     Machine *inner = innermost(g->as.generator.machine);
     if (!passed_function(c, inner)) {
         SPYValue *args = tuple_of(c, argc, argv), *ctx = args ? tuple_of(c, 2, (SPYValue *[]){g, args}) : NULL;
-        SPYValue *name = ctx ? spy_string(c, "throw", 5) : NULL;
         spy_release(args);
-        if (!name) { spy_release(ctx); return; }
+        if (!ctx) return;
         chain_running(g, inner, 1);
-        callk(c, m, asked_function(c, inner->delegate, "throw"), 2, (SPYValue *[]){spy_retain(inner->delegate), name}, throw_asked, ctx);
+        attribute_readk(c, m, inner->delegate, "throw", throw_asked, ctx);
         return;
     }
     SPYValue *args[4] = {spy_retain(inner->delegate)};
@@ -26618,7 +26615,7 @@ static int throws_in(SPYContext *c, SPYValue *g, SPYValue *exception) {
     const char *name = subclass(k, c->exceptions[X_GENERATOR_EXIT]) ? "close" : "throw";
     SPYValue *function = method_function(c, m->delegate, name);
     return function ? machine_function(c, function) :
-           method_absent(m->delegate, name) || own_function(c, m->delegate, name) || asked_function(c, m->delegate, name) ||
+           method_absent(m->delegate, name) || own_function(c, m->delegate, name) || delegate_reads(m->delegate, name) ||
            native_method(m->delegate, name);
 }
 static NO_INLINE SPYValue *next_function(SPYContext *c, SPYValue *v) {
@@ -26820,6 +26817,9 @@ static int native_method(SPYValue *d, const char *name) {
     if (hook && !default_hook(hook, B_OBJECT_GETATTRIBUTE, B_TYPE_GETATTRIBUTE)) return 0;
     return found ? (found->type == SPY_NATIVE && !found->as.native.host) || (found->type == SPY_CLASS && made_natively(found)) :
                    !class_lookup(cls, "__getattr__");
+}
+static int delegate_reads(SPYValue *d, const char *name) {
+    return plain_instance(d) && !method_absent(d, name) && !native_method(d, name);
 }
 static int method_absent(SPYValue *v, const char *name) {
     if (!plain_instance(v) || name_local(v, name)) return 0;
@@ -36268,15 +36268,13 @@ static NO_INLINE SPYValue *delegate_next(SPYContext *c, Machine *m, int resumed,
     *item = NULL;
     const char *name = thrown ? closing ? "close" : "throw" : "send";
     SPYValue *own = !function && !next ? own_function(c, d, name) : NULL;
-    SPYValue *asked = !function && !next && !own ? asked_function(c, d, name) : NULL;
-    if (asked) {
-        SPYValue *args[] = {spy_retain(d), spy_string(c, name, strlen(name))};
-        if (!args[1]) spy_release(args[0]);
-        else if ((*env = function_env(c, asked, 2, args, NULL, 1)) &&
-                 machine_push_all(c, m, 2, (SPYValue *[]){spy_retain(thrown ? thrown : sent), int_value(c, *kind)})) {
-            spy_release(*env); *env = NULL;
-        }
-        if (*env) { call = spy_retain(asked); *kind = CALL_ASKED; }
+    if (!function && !next && !own && delegate_reads(d, name)) {
+        SPYValue *args = parts_tuple(c, 2, (SPYValue *[]){spy_retain(d), spy_string(c, name, strlen(name))}), *getter = args ? value_new(c, SPY_NATIVE) : NULL;
+        if (getter && !machine_push_all(c, m, 2, (SPYValue *[]){spy_retain(thrown ? thrown : sent), int_value(c, *kind)})) {
+            getter->as.native.call = builtin; getter->as.native.data = (void *)(intptr_t)B_GETATTR;
+            c->k_fn = getter; c->k_env = args; c->k = NULL; c->k_ctx = NULL; c->k_unit = 2 + COMPARE_CALL + 2;
+            call = spy_retain(c->unbound); *kind = CALL_ASKED;
+        } else { spy_release(getter); spy_release(args); }
     } else if (own && !(closing && machine_push(c, m, spy_retain(thrown)))) {
         SPYValue *arg = closing ? NULL : spy_retain(thrown ? thrown : sent);
         if ((*env = function_env(c, own, !closing, &arg, NULL, 1))) call = spy_retain(own);
@@ -36315,23 +36313,12 @@ static NO_INLINE SPYValue *delegate_asked(SPYContext *c, Machine *m, SPYValue *r
         spy_release(given);
         return NULL;
     }
-    SPYValue *function = machine_function(c, result) ? result : result->type == SPY_METHOD ? bound_function(c, result) : NULL;
-    if (function) {
-        SPYValue *args[2];
-        size_t argc = 0;
-        if (function != result) args[argc++] = spy_retain(result->as.method.self);
-        if (!closing) args[argc++] = spy_retain(given);
-        SPYValue *env = function_env(c, function, argc, args, NULL, 1);
-        if (env && closing && machine_push(c, m, spy_retain(given))) { spy_release(env); env = NULL; }
-        if (env) { c->k_fn = spy_retain(function); c->k_env = env; c->k = NULL; c->k_ctx = NULL; c->k_kind = *kind; }
-        spy_release(result); spy_release(given);
-        return NULL;
-    }
-    SPYValue *value = call(c, result, closing ? 0 : 1, &given);
-    spy_release(result);
-    if (closing) { spy_release(value); value = NULL; if (!c->error_type[0]) raise_thrownk(c, m, given); }
+    SPYValue *args = tuple_of(c, !closing, &given);
+    if (args && closing && machine_push(c, m, spy_retain(given))) { spy_release(args); args = NULL; }
+    if (args) { c->k_fn = result; c->k_env = args; c->k = NULL; c->k_ctx = NULL; c->k_unit = 2 + COMPARE_CALL + !closing; c->k_kind = *kind; }
+    else spy_release(result);
     spy_release(given);
-    return value;
+    return NULL;
 }
 static NO_INLINE SPYValue *delegate_returned(SPYContext *c, Machine *m, int kind, SPYValue *result) {
     if (kind == CALL_ASKED) {

@@ -59,6 +59,8 @@ Unreleased (0.11.1):
 - encoding, object, start, end and reason belong to the three UnicodeError
   subclasses, not to UnicodeError itself, as in CPython
 - NotImplementedType has a __bool__ that raises TypeError, as in CPython
+- throw(), close() and send() into a yield from whose delegate's method is a
+  staticmethod, a descriptor or a property pause like other Python calls
 
 2026-12-04 0.11.0:
 

@@ -3790,6 +3790,21 @@ static const char *const programs[] = {
     "class C(metaclass=M): x = 1\n"
     "def f(): pass\n"
     "print(C.x, builtins.__build_class__(f, 'D', metaclass=M).__name__)\n",
+    "class D:\n"
+    "    def __get__(self, o, t): return lambda *a: len(a)\n"
+    "class S:\n"
+    "    def __iter__(self): return self\n"
+    "    def __next__(self): return 1\n"
+    "    throw = staticmethod(lambda *a: len(a))\n"
+    "    close = send = D()\n"
+    "def gen(d):\n"
+    "    yield from d\n"
+    "g = gen(S()); next(g)\n"
+    "print(g.throw(ValueError), g.throw(ValueError, ValueError(), None), g.send(2))\n"
+    "g.close()\n"
+    "g = gen(S()); next(g)\n"
+    "try: g.throw(GeneratorExit, 1, 2)\n"
+    "except TypeError: print('refused')\n",
 };
 
 static char *read_file(const char *path) {
