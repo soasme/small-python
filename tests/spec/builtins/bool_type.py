@@ -1,4 +1,4 @@
-# spec: PLS-315 22.2, 7.5.1
+# spec: PLS-315 22.2, 7.5.1, 20.4.2
 # description: bool construction, truth testing, and __bool__/__len__ results.
 from harness import *
 
@@ -23,6 +23,11 @@ assert bool({}) is False
 # NotImplemented cannot be used in a boolean context (Python 3.14+)
 with assert_raises(TypeError):
     bool(NotImplemented)
+assert_eq('__bool__' in vars(type(NotImplemented)), True)
+with assert_raises(TypeError, message="NotImplemented should not be used in a boolean context"):
+    NotImplemented.__bool__()
+with assert_raises(TypeError):
+    type(NotImplemented).__bool__(None)
 assert bool(...) is True
 
 if not 1:

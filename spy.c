@@ -46401,7 +46401,7 @@ static const struct { const char *name; int kind, op; uint64_t types; } slots[] 
     {"__eq__", SLOT_COMPARE, R_EQ, T_COMPARED | T_SET_VIEWS | T_OBJECT | T(SPY_NONE)}, {"__ne__", SLOT_COMPARE, R_NE, T_COMPARED | T_SET_VIEWS | T_OBJECT | T(SPY_NONE)},
     {"__gt__", SLOT_COMPARE, R_GT, T_COMPARED | T_SET_VIEWS | T_OBJECT | T(SPY_NONE)}, {"__ge__", SLOT_COMPARE, R_GE, T_COMPARED | T_SET_VIEWS | T_OBJECT | T(SPY_NONE)},
     {"__neg__", SLOT_UNARY, '-', T_NUMBERS}, {"__pos__", SLOT_UNARY, '+', T_NUMBERS}, {"__invert__", SLOT_UNARY, '~', T(SPY_INT) | T(SPY_BOOL)},
-    {"__abs__", SLOT_BUILTIN, B_ABS, T_NUMBERS}, {"__bool__", SLOT_OTHER, SLOT_BOOL, T_NUMBERS | T(SPY_RANGE) | T(SPY_NONE)},
+    {"__abs__", SLOT_BUILTIN, B_ABS, T_NUMBERS}, {"__bool__", SLOT_OTHER, SLOT_BOOL, T_NUMBERS | T(SPY_RANGE) | T(SPY_NONE) | T(SPY_NOT_IMPLEMENTED)},
     {"__int__", SLOT_BUILTIN, B_INT, T(SPY_INT) | T(SPY_FLOAT)}, {"__float__", SLOT_BUILTIN, B_FLOAT, T(SPY_INT) | T(SPY_FLOAT)},
     {"__complex__", SLOT_OTHER, SLOT_COMPLEX, T(SPY_COMPLEX)}, {"__trunc__", SLOT_OTHER, SLOT_TRUNC, T(SPY_INT) | T(SPY_FLOAT)},
     {"__floor__", SLOT_OTHER, SLOT_FLOOR, T(SPY_INT) | T(SPY_FLOAT)}, {"__ceil__", SLOT_OTHER, SLOT_CEIL, T(SPY_INT) | T(SPY_FLOAT)},

@@ -58,6 +58,7 @@ Unreleased (0.11.1):
   set off and before the next statement, as in CPython
 - encoding, object, start, end and reason belong to the three UnicodeError
   subclasses, not to UnicodeError itself, as in CPython
+- NotImplementedType has a __bool__ that raises TypeError, as in CPython
 
 2026-12-04 0.11.0:
 
