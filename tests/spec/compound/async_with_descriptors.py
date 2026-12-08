@@ -49,6 +49,13 @@ def check():
     assert_eq(run(body(M3(), True)), ("KeyError", [("body", "v3"), ("await", None)]))
     assert_eq(run(body(Bad())), ("ZeroDivisionError", []))
     assert_eq(run(body(NoExit())), ("TypeError", []))
+    class Plain:
+        def __init__(s, v): s.v = v
+        def __await__(s): L.append(("await", s.v)); return iter([])
+    class Meta(type):
+        def __aenter__(s): return Plain("v4")
+        def __aexit__(s, *a): return Plain(a[0] is not None)
+    assert_eq(run(body(Meta("C", (), {}))), ("done", [("await", "v4"), ("body", None), ("await", False)]))
 check()
 def local():
     check()

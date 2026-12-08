@@ -100,6 +100,35 @@ Unreleased (0.11.1):
   __index__ pause like other Python calls
 - `in` on map, filter, zip, enumerate, set, str, bytes, dict and range iterators
   pauses like other Python calls when the left operand defines __eq__
+- subscripting a class whose metaclass __getitem__ is a descriptor, property or
+  classmethod calls it instead of raising TypeError
+- iterating, `in`, with, sorting, divmod() and pow() on classes pause like other
+  Python calls through metaclass methods, descriptors included
+- async with pauses while awaiting an __aenter__ or __aexit__ result whose
+  __await__ returns a plain iterator
+- name loads, stores and deletions in exec/eval mappings, dict-subclass globals
+  and __prepare__ namespaces pause in item methods from a descriptor or property
+- dict displays, ** arguments, dict() and dict.update() pause in a keys method
+  a descriptor returns as a callable instance, and so does iteration's __iter__
+- match patterns, dict() and length hints pause in a list or dict subclass's
+  __iter__, keys or __len__ from a descriptor, static method or callable instance
+- a class whose __new__ is a callable instance pauses in it like other calls
+- raising an exception class, or naming it as the cause, pauses in an __init__
+  from a descriptor, property, static method or callable instance
+- a module __getattr__ of any callable kind pauses like other Python calls
+- print() pauses in a file's write or flush that is a callable instance
+- spy_callk runs a callable instance or static method on the machine, so it can
+  pause
+- ExceptionGroup.split(), subgroup() and except* pause in a derive or condition
+  supplied by a descriptor, property or callable instance
+- set and dict comparisons, set operators, dict.update and dict views pause in an
+  element's __eq__ or __hash__ from a property, descriptor or callable instance
+- a metaclass mro that is a descriptor, property or callable instance pauses like
+  other Python calls during class creation and __bases__ assignment
+- a bound str.format method accepts ** keys that are not strings, as CPython does
+- vars() reads __dict__ like any attribute, pausing on a property or descriptor
+- compile() pauses on a descriptor __fspath__ like other Python calls, and a
+  failing lookup of it raises the os.PathLike TypeError
 - compile() in 'single' mode parses only the first statement; text after it is
   "multiple statements found", or "invalid syntax" after a compound statement
 - 'eval' input raises a lexical error only when its expression reaches it, and

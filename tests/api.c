@@ -1494,11 +1494,14 @@ int main(int argc, char **argv) {
     spy_release(keyword);
     execute(c, "def slower(x):\n    for i in range(3000): pass\n    return x + 1\n"
                "def raising():\n    for i in range(3000): pass\n    raise ValueError\n"
-               "def quick(x): return int(x) + 1");
+               "def quick(x): return int(x) + 1\n"
+               "class Slower:\n    def __call__(self, x): return slower(x)\n    def method(self, x): return slower(x)\n"
+               "static_slower = staticmethod(slower)");
     static const struct { const char *source; int64_t value; int pauses; } calls_k[] = {
         {"call_k(slower, 1)", 2, 1}, {"call_k(slower, len([1]))", 2, 1}, {"call_k(*[slower, 3])", 4, 1},
         {"keyword_k(slower, x=4)", 5, 1}, {"keyword_k(slower, x=len([1, 2]))", 3, 1}, {"twice_k(slower, 5)", 7, 2},
-        {"len(caught(raising))", 10, 1}, {"call_k(len, [1, 2])", 2, 0}, {"call_k(call_back, lambda: call_k(quick, 6))", 7, 0}};
+        {"len(caught(raising))", 10, 1}, {"call_k(len, [1, 2])", 2, 0}, {"call_k(call_back, lambda: call_k(quick, 6))", 7, 0},
+        {"call_k(Slower(), 6)", 7, 1}, {"call_k(static_slower, 7)", 8, 1}, {"call_k(Slower().method, 8)", 9, 1}};
     for (size_t i = 0; i < sizeof(calls_k) / sizeof(*calls_k); i++) {
         pauses = 0; k_runs = 0;
         assert(integer(c, run_paused(c, spy_eval(c, calls_k[i].source, "callk.py"), SPY_STOP_STEPS, &pauses)) == calls_k[i].value);
