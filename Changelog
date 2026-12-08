@@ -66,6 +66,9 @@ Unreleased (0.11.1):
 - for loops, yield from, zip, map, enumerate and filter over an iterator whose
   __next__ is a staticmethod, a descriptor or a property pause like other
   Python calls
+- item assignment and deletion, sum(), and a sequence or reversed iterator's
+  __length_hint__ reaching a __setitem__, __delitem__, __add__, __radd__ or
+  __len__ that is a descriptor or a property pause like other Python calls
 
 2026-12-04 0.11.0:
 

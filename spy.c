@@ -10430,8 +10430,8 @@ static SPYValue *length_hint_sized(SPYContext *c, Machine *m, SPYValue *v, SPYVa
 static SPYValue *iterator_sized(SPYContext *c, SPYValue *v) {
     SPYValue *source = v->as.iterator.source, *function;
     return !v->as.iterator.done && (v->as.iterator.kind == I_GETITEM || (v->as.iterator.kind == I_REVERSED && v->as.iterator.index)) &&
-           source->type == SPY_INSTANCE && (function = class_lookup(source->as.map.parent, "__len__")) && machine_function(c, function) ?
-           function : NULL;
+           source->type == SPY_INSTANCE && (function = class_lookup(source->as.map.parent, "__len__")) &&
+           (machine_function(c, function) || descriptor_getter(c, function) || held_function(c, function, source)) ? function : NULL;
 }
 static SPYValue *iterator_length_hint_call(SPYContext *c, size_t argc, SPYValue *const *argv, void *data) {
     SPYValue *owner = c->iterator_types[(intptr_t)data];
@@ -10442,7 +10442,7 @@ static SPYValue *iterator_length_hint_call(SPYContext *c, size_t argc, SPYValue 
         return errorf(c, "TypeError", "descriptor '__length_hint__' for '%s' objects doesn't apply to a '%s' object", owner_name, type_name(argv[0]));
     if (argc != 1) return errorf(c, "TypeError", "%s.__length_hint__() takes no arguments (%zu given)", owner_name, argc - 1);
     SPYValue *function = iterator_sized(c, v);
-    if (function) return callk(c, step_machine(c), function, 1, (SPYValue *[]){spy_retain(v->as.iterator.source)}, length_hint_sized, spy_retain(v));
+    if (function) return special_callk(c, step_machine(c), function, v->as.iterator.source, 0, NULL, NULL, length_hint_sized, spy_retain(v));
     return iterator_length_hint(c, v);
 }
 static SPYValue *length_hinted(SPYContext *c, Machine *m, SPYValue *o, SPYValue *hint) {
@@ -10484,7 +10484,7 @@ static SPYValue *length_hint_method(SPYContext *c, Machine *m, SPYValue *o) {
     if (v && c->iterator_types[iterator_class_id(v)] == c->iterator_types[(intptr_t)native->as.native.data] && (function = iterator_sized(c, v))) {
         SPYValue *state = spy_tuple(c, 2, (SPYValue *[]){v, o});
         spy_release(method); spy_release(o);
-        return state ? callk(c, m, function, 1, (SPYValue *[]){spy_retain(v->as.iterator.source)}, length_hint_iterated, state) : NULL;
+        return state ? special_callk(c, m, function, v->as.iterator.source, 0, NULL, NULL, length_hint_iterated, state) : NULL;
     }
     SPYValue *result = callk(c, m, method, 0, NULL, length_hinted, o);
     spy_release(method);
@@ -28096,11 +28096,11 @@ static NO_INLINE SPYValue *key_call(SPYContext *c, Machine *m, Frame *f, SPYValu
     Consumer *s = top->consumer;
     SPYValue *items = top->value, *item, *result;
     if (s->keyed == KEY_ADD) {
-        SPYValue *function = s->best, *args[] = {spy_retain(s->swapped ? s->item : s->result), spy_retain(s->swapped ? s->result : s->item)};
+        SPYValue *function = s->best, *entered;
         s->best = NULL;
-        if ((*env = function_env(c, function, 2, args, NULL, 1))) return function;
+        entered = special_env(c, m, function, s->swapped ? s->item : s->result, s->swapped ? s->result : s->item, NULL, env);
         spy_release(function);
-        return NULL;
+        return entered;
     }
     if (s->keyed == KEY_BOOL) {
         SPYValue *function = s->best, *entered;
@@ -33850,10 +33850,17 @@ static SPYValue *slice_part(SPYContext *c, SPYValue *s) {
     }
     return NULL;
 }
-static NO_INLINE SPYValue *store_function(SPYContext *c, SPYValue *object, const char *name) {
+static SPYValue *store_special(SPYContext *c, SPYValue *object, const char *name) {
     SPYValue *owner = object->type == SPY_INSTANCE ? object->as.map.parent : metaclassed(object) ? object->as.map.meta : NULL;
-    SPYValue *function = !owner || builtin_base(c, object, name, NULL) ? NULL : class_lookup(owner, name);
+    return !owner || builtin_base(c, object, name, NULL) ? NULL : class_lookup(owner, name);
+}
+static NO_INLINE SPYValue *store_function(SPYContext *c, SPYValue *object, const char *name) {
+    SPYValue *function = store_special(c, object, name);
     return function && (machine_function(c, function) || held_function(c, function, object)) ? function : NULL;
+}
+static NO_INLINE SPYValue *store_described(SPYContext *c, SPYValue *object, const char *name) {
+    SPYValue *function = store_special(c, object, name);
+    return function && !machine_function(c, function) && !held_function(c, function, object) && descriptor_getter(c, function) ? function : NULL;
 }
 static SPYValue *setitem_function(SPYContext *c, SPYValue *object) { return store_function(c, object, "__setitem__"); }
 static SPYValue *rich_lookup(SPYContext *c, SPYValue *self, int rich, int *negated) {
@@ -33903,7 +33910,7 @@ static NO_INLINE int store_hooked(SPYContext *c, SPYValue *object, SPYValue *key
     SPYValue *map;
     const char *kind;
     if (object->type == SPY_DICT) return hash_calls(c, key) || (store_lookup(object, key, 0) && store_collides(c, object, key));
-    return setitem_function(c, object) ||
+    return setitem_function(c, object) || store_described(c, object, "__setitem__") ||
            (hashes_first(c, object, "__setitem__") && (hash_calls(c, key) || (store_lookup(map = store_storage(c, object, "__setitem__"), key, 0) &&
                                                                         store_collides(c, map, key)))) ||
            list_index(c, object, key, "__setitem__") || memory_key_calls(c, object, key, 1) || memory_converter(c, object, key, value, &kind) ||
@@ -34040,6 +34047,12 @@ static NO_INLINE SPYValue *store_call(SPYContext *c, Machine *m, Frame *f, Instr
             return NULL;
         }
         SPYValue *map, *function = store_function(c, args[0], "__delitem__");
+        if (!function && (function = store_described(c, args[0], "__delitem__"))) {
+            relocate(c, ins->line);
+            special_callk(c, m, function, args[0], 1, (SPYValue *[]){spy_retain(args[1])}, NULL, frame_stored, NULL);
+            release_all(2, args);
+            return NULL;
+        }
         if (!function && (hashes_first(c, args[0], "__delitem__") ? (function = hash_call(c, m, args[1], 2, args, env)) || c->error_type[0] ||
                                                    (store_lookup(map = store_storage(c, args[0], "__delitem__"), args[1], 0) &&
                                                     (function = native_store(c, m, map, args[1], NULL, env))) ||
@@ -34085,6 +34098,12 @@ static NO_INLINE SPYValue *store_call(SPYContext *c, Machine *m, Frame *f, Instr
         }
     }
     SPYValue *map, *function = setitem_function(c, args[0]);
+    if (!function && (function = store_described(c, args[0], "__setitem__"))) {
+        relocate(c, ins->line);
+        special_callk(c, m, function, args[0], 2, (SPYValue *[]){spy_retain(args[1]), spy_retain(args[2])}, NULL, frame_stored, NULL);
+        release_all(3, args);
+        return NULL;
+    }
     if (!function) {
         if ((function = hash_call(c, m, args[1], 3, args, env)) || c->error_type[0] ||
             (store_lookup(map = store_storage(c, args[0], "__setitem__"), args[1], 0) && (function = native_store(c, m, map, args[1], args[2], env))) ||
@@ -43449,20 +43468,20 @@ static const char *attribute_slot_name(SPYContext *c, const char *owner, const c
 }
 static SPYValue *add_function(SPYContext *c, SPYValue *x, SPYValue *y, int *phase) {
     *phase = OPERATOR_LAST;
-    if (number_rank(x) < 3) return number_takes(c, operators, 0, x, y) ? NULL : item_function(c, y, "__radd__");
+    if (number_rank(x) < 3) return number_takes(c, operators, 0, x, y) ? NULL : item_special(c, y, "__radd__");
     if (x->type != SPY_INSTANCE && !metaclassed(x)) return NULL;
     SPYValue *cls = value_class(c, x), *right = value_class(c, y), *function;
     if (right != cls && subclass(right, cls) && class_lookup(right, "__radd__") != class_lookup(cls, "__radd__")) {
         *phase = OPERATOR_REFLECTED;
-        return item_function(c, y, "__radd__");
+        return item_special(c, y, "__radd__");
     }
     *phase = OPERATOR_FIRST;
     function = class_lookup(cls, "__add__");
     if (!function && x->type == SPY_INSTANCE && !x->as.map.base && right != cls) {
         *phase = OPERATOR_LAST;
-        return item_function(c, y, "__radd__");
+        return item_special(c, y, "__radd__");
     }
-    return function && machine_function(c, function) ? function : NULL;
+    return function && (machine_function(c, function) || descriptor_getter(c, function) || held_function(c, function, x)) ? function : NULL;
 }
 static ALWAYS_INLINE void compensated_add(double *total, double *compensation, double x) {
     double t = *total + x;
