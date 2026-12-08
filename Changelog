@@ -69,6 +69,13 @@ Unreleased (0.11.1):
 - item assignment and deletion, sum(), and a sequence or reversed iterator's
   __length_hint__ reaching a __setitem__, __delitem__, __add__, __radd__ or
   __len__ that is a descriptor or a property pause like other Python calls
+- iterating an object through a staticmethod or classmethod __getitem__
+  pauses like other Python calls
+- comparisons inside containers, lookups, min, max, sort and iter(f, sentinel)
+  reaching an __eq__, __lt__ or __gt__ that is a descriptor or a property, or
+  its reflected method after NotImplemented, pause like other Python calls
+- a str-subclass keyword name with a staticmethod __eq__ receives only the
+  parameter name
 
 2026-12-04 0.11.0:
 

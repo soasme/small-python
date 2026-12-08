@@ -19444,12 +19444,11 @@ static Machine *binding_machine(SPYContext *c, SPYValue *fn) {
 static Machine *step_machine(SPYContext *c) {
     return c->step_m && c->step_level == c->machines && c->step_depth + 1 == c->depth ? c->step_m : NULL;
 }
-static int keyword_call_k(SPYContext *c, Machine *m, SPYValue *function, size_t n, SPYValue **args, Continuation k,
+static int keyword_call_k(SPYContext *c, Machine *m, SPYValue *function, SPYValue *self, SPYValue *other, Continuation k,
                           SPYValue *fn, SPYValue *env, size_t argc, SPYValue *keywords, size_t i, int64_t at, SPYValue *text) {
     SPYValue *state = parts_tuple(c, 7, (SPYValue *[]){spy_retain(fn), spy_retain(env), spy_retain(keywords), int_value(c, (int64_t)i),
                                                         int_value(c, at), text, int_value(c, (int64_t)argc)});
-    if (state) callk(c, m, function, n, args, k, state);
-    else release_all(n, args);
+    if (state) special_callk(c, m, function, self, other != NULL, (SPYValue *[]){spy_retain(other)}, NULL, k, state);
     return 1;
 }
 static NO_INLINE int keyword_compare(SPYContext *c, SPYValue *fn, SPYValue *env, size_t argc, SPYValue *keywords, size_t i, Parameter *arg) {
@@ -19459,12 +19458,12 @@ static NO_INLINE int keyword_compare(SPYContext *c, SPYValue *fn, SPYValue *env,
     if (!(text = spy_string(c, arg->name, strlen(arg->name)))) return 1;
     if (!(function = rich_function(c, key, text, R_EQ))) { spy_release(text); return 0; }
     int64_t at = arg - function_parameters(fn);
-    return keyword_call_k(c, m, function, 2, (SPYValue *[]){spy_retain(key), spy_retain(text)}, keyword_compared, fn, env, argc, keywords, i, at, text);
+    return keyword_call_k(c, m, function, key, text, keyword_compared, fn, env, argc, keywords, i, at, text);
 }
 static NO_INLINE int keyword_hash(SPYContext *c, SPYValue *fn, SPYValue *env, size_t argc, SPYValue *keywords, size_t i) {
     Machine *m = binding_machine(c, fn);
     SPYValue *key = map_items(keywords)[i].key, *function = m ? hash_function(c, key) : NULL;
-    return function && keyword_call_k(c, m, function, 1, (SPYValue *[]){spy_retain(hash_self(key))}, keyword_hashed, fn, env, argc, keywords, i, -1,
+    return function && keyword_call_k(c, m, function, hash_self(key), NULL, keyword_hashed, fn, env, argc, keywords, i, -1,
                                       spy_none(c));
 }
 static SPYValue *kwargs_of(SPYValue *fn, SPYValue *env) {
@@ -26795,7 +26794,7 @@ static SPYValue *getitem_function(SPYContext *c, SPYValue *v) {
     SPYValue *cls = metaclassed(v) ? value_class(c, v) :
                     v->type != SPY_INSTANCE || builtin_base(c, v, "__getitem__", NULL) ? NULL : v->as.map.parent;
     SPYValue *function = cls ? class_lookup(cls, "__getitem__") : NULL;
-    return function && (machine_function(c, function) || descriptor_getter(c, function)) ? function : NULL;
+    return function && (special_function(c, function) || held_function(c, function, v)) ? function : NULL;
 }
 static SPYValue *method_function(SPYContext *c, SPYValue *v, const char *name) {
     if (!plain_instance(v) || name_local(v, name)) return NULL;
@@ -26870,7 +26869,8 @@ static NO_INLINE int called_iterator(SPYValue *v) {
     return kind == I_MAP || kind == I_FILTER ||
            ((kind == I_GETITEM || kind == I_REVERSED) && (v->as.iterator.source->type == SPY_INSTANCE || metaclassed(v->as.iterator.source))) ||
            (kind == I_CALLABLE && (v->as.iterator.source->type == SPY_FUNCTION || v->as.iterator.source->type == SPY_METHOD ||
-                                   v->as.iterator.source->type == SPY_INSTANCE || next_resumes(v->as.iterator.source))) || adapts(v);
+                                   v->as.iterator.source->type == SPY_INSTANCE || next_resumes(v->as.iterator.source) ||
+                                   (!v->as.iterator.done && instance_like(v->as.iterator.counter)))) || adapts(v);
 }
 static int filter_fetches(SPYContext *, SPYValue *);
 static int missing_slot(SPYContext *, SPYValue *);
@@ -27823,14 +27823,7 @@ static SPYValue *rich_function(SPYContext *c, SPYValue *x, SPYValue *y, int rich
     if (!instance_like(x)) return NULL;
     SPYValue *cls = value_class(c, x), *other = value_class(c, y);
     SPYValue *function = other != cls && subclass(other, cls) ? NULL : class_lookup(cls, rich_names[rich]);
-    return function && (machine_function(c, function) || held_function(c, function, x)) ? function : NULL;
-}
-static size_t rich_args(SPYContext *c, SPYValue **function, SPYValue *left, SPYValue *right, SPYValue **args) {
-    SPYValue *held = held_function(c, *function, left), *first = held ? held_self(c, held, left, function) : left;
-    size_t n = 0;
-    if (first) args[n++] = spy_retain(first);
-    args[n++] = spy_retain(right);
-    return n;
+    return function && (special_function(c, function) || held_function(c, function, x)) ? function : NULL;
 }
 static SPYValue *rich_reflection(SPYContext *c, SPYValue *y, SPYValue *x, int rich) {
     return number_takes(c, NULL, rich_reflected[rich], x, y) || base_compared(c, x, y) ? NULL : rich_function(c, y, x, rich);
@@ -27878,14 +27871,12 @@ static int sort_detach_into(SPYContext *, SPYValue *, SPYValue **);
 static int key_took(SPYContext *, Machine *, SPYValue *);
 static SPYValue *reflected_function(SPYContext *c, SPYValue *y, int rich) {
     SPYValue *function = y->type == SPY_INSTANCE && !y->as.map.base ? class_lookup(y->as.map.parent, rich_names[rich_reflected[rich]]) : NULL;
-    return function && machine_function(c, function) ? function : NULL;
+    return function && (special_function(c, function) || held_function(c, function, y)) ? function : NULL;
 }
 static int items_compare(SPYValue *, SPYValue *);
 static SPYValue *key_comparison(SPYContext *c, Consumer *s, SPYValue *key) {
     int rich = s->keyed == KEY_MAX ? R_GT : R_LT;
-    if (s->phase) return reflected_function(c, s->result, rich);
-    SPYValue *function = rich_function(c, key, s->result, rich);
-    return function && machine_function(c, function) ? function : NULL;
+    return s->phase ? reflected_function(c, s->result, rich) : rich_function(c, key, s->result, rich);
 }
 static int key_steps(SPYContext *c, SPYValue *key, size_t n, SPYValue *const *items) {
     if (!inert_callee(c, key)) return 1;
@@ -28116,13 +28107,15 @@ static NO_INLINE SPYValue *key_call(SPYContext *c, Machine *m, Frame *f, SPYValu
         return entered;
     }
     if (s->keyed == KEY_EQ) {
-        int truth = s->phase >= 2;
-        SPYValue *function = s->callee, *callee = function, *args[2] = {spy_retain(s->item)};
-        size_t n = truth ? 1 : (spy_release(args[0]), rich_args(c, &callee, s->swapped ? s->best : s->item, s->swapped ? s->item : s->best, args));
+        SPYValue *function = s->callee, *entered, *args[] = {spy_retain(s->item)};
         s->callee = NULL;
-        if ((*env = function_env(c, callee, n, args, NULL, 1))) { spy_retain(callee); spy_release(function); return callee; }
+        if (s->phase >= 2) entered = (*env = function_env(c, function, 1, args, NULL, 1)) ? spy_retain(function) : NULL;
+        else {
+            spy_release(args[0]);
+            entered = special_env(c, m, function, s->swapped ? s->best : s->item, s->swapped ? s->item : s->best, NULL, env);
+        }
         spy_release(function);
-        return NULL;
+        return entered;
     }
     if (s->keyed == KEY_DONE) { s->keyed = 0; consumer_took(c, m, f, NULL); return NULL; }
     if (s->keyed == KEY_HASH && (hash_walked(s->item) ? !hash_calls(c, s->item) : !hash_entry(c, s->item))) {
@@ -28219,9 +28212,7 @@ static NO_INLINE SPYValue *key_call(SPYContext *c, Machine *m, Frame *f, SPYValu
                     c->k = NULL; c->k_ctx = NULL; c->k_kind = CALL_KEY;
                     return c->unbound;
                 }
-                SPYValue *args[2];
-                size_t n = rich_args(c, &function, t->reflected ? t->cy : t->cx, t->reflected ? t->cx : t->cy, args);
-                return (*env = function_env(c, function, n, args, NULL, 1)) ? spy_retain(function) : NULL;
+                return special_env(c, m, function, t->reflected ? t->cy : t->cx, t->reflected ? t->cx : t->cy, NULL, env);
             }
             if (c->error_type[0] || working(c, &t->left, 1)) return NULL;
         }
@@ -28234,9 +28225,7 @@ static NO_INLINE SPYValue *key_call(SPYContext *c, Machine *m, Frame *f, SPYValu
             return (*env = function_env(c, function, 1, &self, NULL, 1)) ? spy_retain(function) : NULL;
         }
         if (s->pending) {
-            SPYValue *function = key_comparison(c, s, s->pending);
-            SPYValue *args[] = {spy_retain(s->phase ? s->result : s->pending), spy_retain(s->phase ? s->pending : s->result)};
-            return (*env = function_env(c, function, 2, args, NULL, 1)) ? spy_retain(function) : NULL;
+            return special_env(c, m, key_comparison(c, s, s->pending), s->phase ? s->result : s->pending, s->phase ? s->pending : s->result, NULL, env);
         }
         if (s->fed) {
             if (!s->callee) { key_took(c, m, spy_retain(s->item)); return NULL; }
@@ -28354,8 +28343,7 @@ static void pairs_walk(SPYContext *c, Machine *m, SPYValue *lookup, SPYValue *x,
     if (!function) function = rich_reflection(c, b, a, R_EQ);
     walk = parts_tuple(c, 7, (SPYValue *[]){lookup, x, y, int_value(c, (int64_t)at + 1), outer, spy_retain(left), spy_retain(right)});
     spy_release(proxied);
-    SPYValue *args[2];
-    if (walk) callk(c, m, function, rich_args(c, &function, left, right, args), args, pairs_compared, walk);
+    if (walk) special_callk(c, m, function, left, 1, (SPYValue *[]){spy_retain(right)}, NULL, pairs_compared, walk);
 }
 static SPYValue *pairs_compared(SPYContext *c, Machine *m, SPYValue *walk, SPYValue *result) {
     SPYValue *test = result ? compared(c, T_EQ, walk->as.seq.items[5], walk->as.seq.items[6], result) : NULL;
@@ -28391,8 +28379,7 @@ static int consumer_compare(SPYContext *c, Machine *m, SPYValue *item, int64_t h
                             SPYValue *candidate, SPYValue *function, SPYValue *left, SPYValue *right) {
     SPYValue *state = consumer_state(c, item, hash, cursor, i, reflected, candidate, left, right);
     size_t end;
-    SPYValue *args[2];
-    if (state && function) callk(c, m, function, rich_args(c, &function, left, right, args), args, consumer_compared, state);
+    if (state && function) special_callk(c, m, function, left, 1, (SPYValue *[]){spy_retain(right)}, NULL, consumer_compared, state);
     else if (state) pairs_walk(c, m, state, left, right, python_pair(c, left, right, 0, &end), spy_retain(c->none));
     return c->error_type[0] ? -1 : 1;
 }
@@ -31078,14 +31065,13 @@ static NO_INLINE SPYValue *search_call(SPYContext *c, Machine *m, int method, SP
         }
         if (item != x && (instance || instance_like(item)) &&
             ((function = rich_function(c, item, x, R_EQ)) || (function = rich_reflection(c, x, item, R_EQ)))) {
-            SPYValue *left = rich_function(c, item, x, R_EQ) ? item : x, *right = left == x ? item : x, *args[2];
-            size_t n = rich_args(c, &function, left, right, args);
+            SPYValue *left = rich_function(c, item, x, R_EQ) ? item : x, *right = left == x ? item : x;
             if (machine_push(c, m, spy_retain(x)) || machine_push(c, m, spy_retain(seq)) || machine_push(c, m, int_value(c, method)) ||
                 machine_push(c, m, int_value(c, tally)) || machine_push(c, m, int_value(c, (int64_t)at)) ||
-                machine_push(c, m, spy_retain(left)) || machine_push(c, m, spy_retain(right)) || machine_push(c, m, spy_retain(c->unbound))) {
-                release_all(n, args); return NULL;
-            }
-            if ((*env = function_env(c, function, n, args, NULL, 1))) {
+                machine_push(c, m, spy_retain(left)) || machine_push(c, m, spy_retain(right)) || machine_push(c, m, spy_retain(c->unbound)))
+                return NULL;
+            if ((function = special_env(c, m, function, left, right, NULL, env))) {
+                spy_release(function);
                 c->entering_init = function; c->entering_kind = CALL_OPERATOR;
                 return function;
             }
@@ -31124,14 +31110,12 @@ static NO_INLINE SPYValue *fold_call(SPYContext *c, Machine *m, int op, SPYValue
         if (!function && (item->type == SPY_TUPLE || item->type == SPY_LIST) && (item->listed || best->listed) && items_compare(item, best))
             return fold_unit(c, m, op, seq, best, at);
         if (function) {
-            SPYValue *args[2];
-            size_t n = rich_args(c, &function, reflected ? best : item, reflected ? item : best, args);
             if (machine_push(c, m, best) || machine_push(c, m, spy_retain(seq)) || machine_push(c, m, int_value(c, op)) ||
                 machine_push(c, m, int_value(c, (int64_t)at)) || machine_push(c, m, spy_retain(item)) || machine_push(c, m, spy_retain(best)) ||
-                (reflected && machine_push(c, m, spy_retain(c->unbound))) || machine_push(c, m, spy_retain(c->replacing))) {
-                release_all(n, args); return NULL;
-            }
-            if ((*env = function_env(c, function, n, args, NULL, 1))) {
+                (reflected && machine_push(c, m, spy_retain(c->unbound))) || machine_push(c, m, spy_retain(c->replacing)))
+                return NULL;
+            if ((function = special_env(c, m, function, reflected ? best : item, reflected ? item : best, NULL, env))) {
+                spy_release(function);
                 c->entering_init = function; c->entering_kind = CALL_OPERATOR;
                 return function;
             }
@@ -31302,13 +31286,10 @@ static NO_INLINE SPYValue *equal_call(SPYContext *c, Machine *m, SPYValue *x, SP
     function = rich_function(c, a, b, R_EQ);
     SPYValue *left = function ? a : b, *right = function ? b : a;
     if (!function) function = rich_reflection(c, b, a, R_EQ);
-    SPYValue *args[2];
-    size_t n = rich_args(c, &function, left, right, args);
     int failed = machine_push(c, m, spy_retain(x)) || machine_push(c, m, spy_retain(y)) || machine_push(c, m, int_value(c, (int64_t)at + 1)) ||
                  machine_push(c, m, spy_retain(left)) || machine_push(c, m, spy_retain(right)) || machine_push(c, m, spy_retain(c->pairing));
+    if (!failed && (function = special_env(c, m, function, left, right, NULL, env))) { spy_release(proxied); return function; }
     spy_release(proxied);
-    if (failed) { release_all(n, args); goto fail; }
-    if ((*env = function_env(c, function, n, args, NULL, 1))) return spy_retain(function);
 fail:
     machine_cut(m, len);
     return NULL;
@@ -31392,12 +31373,8 @@ static NO_INLINE SPYValue *contains_call(SPYContext *c, Machine *m, SPYValue *x,
     if (!function) function = rich_reflection(c, x, item, R_EQ);
     if (!iterator) return NULL;
     iterator->as.iterator.index = at + 1;
-    SPYValue *args[2];
-    size_t n = rich_args(c, &function, left, right, args);
-    if (machine_push_all(c, m, 5, (SPYValue *[]){spy_retain(x), iterator, spy_retain(left), spy_retain(right), spy_retain(c->unbound)})) {
-        release_all(n, args); return NULL;
-    }
-    if ((*env = function_env(c, function, n, args, NULL, 1))) return spy_retain(function);
+    if (machine_push_all(c, m, 5, (SPYValue *[]){spy_retain(x), iterator, spy_retain(left), spy_retain(right), spy_retain(c->unbound)})) return NULL;
+    if ((function = special_env(c, m, function, left, right, NULL, env))) return function;
     machine_cut(m, m->len - (size_t)5);
     return NULL;
 }
@@ -31693,9 +31670,7 @@ static SPYValue *lookup_push(SPYContext *c, Machine *m, SPYValue *map, SPYValue 
         if ((function = equal_call(c, m, left, right, at, env))) return function;
         goto fail;
     }
-    SPYValue *args[2];
-    size_t n = rich_args(c, &function, left, right, args);
-    if ((*env = function_env(c, function, n, args, NULL, 1))) return spy_retain(function);
+    if ((function = special_env(c, m, function, left, right, NULL, env))) return function;
 fail:
     machine_cut(m, len);
     return NULL;
@@ -33137,7 +33112,7 @@ static NO_INLINE SPYValue *operator_declined(SPYContext *c, const Operator *o, i
     const char *name = phase == OPERATOR_LAST || (o && phase == OPERATOR_FIRST && value_class(c, x) == value_class(c, y)) ? NULL :
                        o ? (*self == y ? o->reflected : o->direct) : rich_names[*self == y ? rich_reflected[rich] : rich];
     SPYValue *function = !name ? NULL : negated && !o ? rich_special(c, *self, *self == y ? rich_reflected[rich] : rich, negated) :
-                         negated ? item_special(c, *self, name) : item_function(c, *self, name);
+                         item_special(c, *self, name);
     if (function || c->error_type[0]) return function;
     if (!o && negated && declined_bases(c, op, x, y, name, self)) return c->unbound;
     *result = !name ? NULL : o ? try_operator(c, *self, name, other, NULL, 0) : rich_method(c, *self == y ? rich_reflected[rich] : rich, *self, other);
@@ -33159,10 +33134,7 @@ static SPYValue *equal_tested(SPYContext *, Machine *, SPYValue *, SPYValue *);
 static SPYValue *equal_callk(SPYContext *c, Machine *m, SPYValue *function, SPYValue *left, SPYValue *right, int reflected,
                              Continuation k, SPYValue *ctx) {
     SPYValue *state = k_state(c, 3, (SPYValue *[]){spy_retain(left), spy_retain(right), spy_bool(c, reflected), NULL, NULL}, k, ctx);
-    if (!state) return NULL;
-    SPYValue *args[2];
-    size_t n = rich_args(c, &function, left, right, args);
-    return callk(c, m, function, n, args, equal_returned, state);
+    return state ? special_callk(c, m, function, left, 1, (SPYValue *[]){spy_retain(right)}, NULL, equal_returned, state) : NULL;
 }
 static SPYValue *equal_returned(SPYContext *c, Machine *m, SPYValue *state, SPYValue *result) {
     SPYValue *left = state->as.seq.items[0], *right = state->as.seq.items[1], *self = NULL, *function = NULL, *test = result;
@@ -33442,7 +33414,7 @@ static NO_INLINE Machine *contains_returned(SPYContext *c, Machine *m, Instructi
     spy_release(x); spy_release(iterator); spy_release(y);
     return m;
 }
-static Call *operator_enter(SPYContext *, Machine *, SPYValue *, size_t, SPYValue **, size_t, SPYValue *const *);
+static Call *operator_enter(SPYContext *, Machine *, SPYValue *, SPYValue *, SPYValue *, size_t, SPYValue *const *);
 static Call *proxy_enter(SPYContext *, Machine *, int, SPYValue *, SPYValue *, SPYValue *);
 static NO_INLINE int compare_found(SPYContext *c, Machine *m, SPYValue *marker, int op, SPYValue *result, Call **call, SPYValue **operands) {
     int phase = 0, found = 0, length = 0, negated;
@@ -33462,14 +33434,12 @@ static NO_INLINE int compare_found(SPYContext *c, Machine *m, SPYValue *marker, 
             spy_release(result); test = NULL;
             *call = proxy_enter(c, m, op, a, b, marker);
         } else if (result == c->not_implemented && (function = rich_entry(c, b, rich_reflected[rich_kind(op)], &negated))) {
-            SPYValue *args[] = {spy_retain(b), spy_retain(a)};
             spy_release(result); test = NULL;
-            *call = operator_enter(c, m, function, 2, args, 4, (SPYValue *[]){a, b, c->unbound, marker});
+            *call = operator_enter(c, m, function, b, a, 4, (SPYValue *[]){a, b, c->unbound, marker});
         } else test = compared(c, op, a, b, result);
         if (test && test->type != SPY_BOOL && (test->type == SPY_INSTANCE || metaclassed(test)) &&
             (function = truth_function(c, test, &length))) {
-            SPYValue *self = spy_retain(test);
-            *call = operator_enter(c, m, function, 1, &self, 7,
+            *call = operator_enter(c, m, function, test, NULL, 7,
                                    (SPYValue *[]){a, b, test, c->booleans[!length], c->unbound, c->unbound, marker});
             spy_release(test); test = NULL;
         }
@@ -33480,14 +33450,14 @@ static NO_INLINE int compare_found(SPYContext *c, Machine *m, SPYValue *marker, 
     else { spy_release(a); spy_release(b); }
     return found;
 }
-static NO_INLINE Call *operator_enter(SPYContext *c, Machine *m, SPYValue *function, size_t argc, SPYValue **args, size_t count,
+static NO_INLINE Call *operator_enter(SPYContext *c, Machine *m, SPYValue *function, SPYValue *self, SPYValue *other, size_t count,
                                       SPYValue *const *pushed) {
     size_t len = m->len;
     SPYValue *env;
     for (size_t i = 0; i < count; i++)
-        if (machine_push(c, m, spy_retain(pushed[i]))) { release_all(argc, args); goto fail; }
-    if ((env = function_env(c, function, argc, args, NULL, 1))) {
-        Call *call = call_enter(c, spy_retain(function), env, m);
+        if (machine_push(c, m, spy_retain(pushed[i]))) goto fail;
+    if ((function = special_env(c, m, function, self, other, NULL, &env))) {
+        Call *call = call_enter(c, function, env, m);
         if (call) { call->m.outermost = CALL_OPERATOR; return call; }
     }
 fail:
@@ -33505,8 +33475,8 @@ static NO_INLINE Call *proxy_enter(SPYContext *c, Machine *m, int op, SPYValue *
 }
 static NO_INLINE Call *operator_truth(SPYContext *c, Machine *m, SPYValue *v) {
     int length = 0;
-    SPYValue *function = v->type != SPY_BOOL && (v->type == SPY_INSTANCE || metaclassed(v)) ? truth_function(c, v, &length) : NULL, *self;
-    return function ? operator_enter(c, m, function, 1, (self = spy_retain(v), &self), 2, (SPYValue *[]){v, c->booleans[!length]}) : NULL;
+    SPYValue *function = v->type != SPY_BOOL && (v->type == SPY_INSTANCE || metaclassed(v)) ? truth_function(c, v, &length) : NULL;
+    return function ? operator_enter(c, m, function, v, NULL, 2, (SPYValue *[]){v, c->booleans[!length]}) : NULL;
 }
 static NO_INLINE Machine *search_returned(SPYContext *c, Machine *m, int found) {
     SPYValue *index = machine_pop(m), *tally = machine_pop(m), *method = machine_pop(m), *seq = machine_pop(m), *x = machine_pop(m);
@@ -33872,7 +33842,7 @@ static SPYValue *rich_lookup(SPYContext *c, SPYValue *self, int rich, int *negat
 }
 static SPYValue *rich_entry(SPYContext *c, SPYValue *self, int rich, int *negated) {
     SPYValue *function = rich_lookup(c, self, rich, negated);
-    return function && machine_function(c, function) ? function : NULL;
+    return function && (special_function(c, function) || held_function(c, function, self)) ? function : NULL;
 }
 static SPYValue *rich_special(SPYContext *c, SPYValue *self, int rich, int *negated) {
     SPYValue *function = rich_lookup(c, self, rich, negated);
@@ -35826,13 +35796,13 @@ static int sentinel_wait(SPYContext *c, Machine *m, SPYValue *v, SPYValue *item,
 }
 static SPYValue *sentinel_eq(SPYContext *c, Machine *m, SPYValue *v, SPYValue *item, SPYValue *sentinel, SPYValue *round,
                              SPYValue *function, SPYValue *self, SPYValue *other, int kind) {
-    SPYValue *args[2];
-    size_t n = rich_args(c, &function, self, other, args), depth = m->len;
-    if (sentinel_wait(c, m, v, item, sentinel, round) || !(c->k_env = function_env(c, function, n, args, NULL, 1))) {
-        machine_cut(m, depth);
-        return NULL;
-    }
-    c->k_fn = spy_retain(function); c->k = NULL; c->k_ctx = NULL; c->k_kind = kind;
+    size_t depth = m->len;
+    if (sentinel_wait(c, m, v, item, sentinel, round)) { machine_cut(m, depth); return NULL; }
+    if (!machine_function(c, function) && descriptor_getter(c, function)) {
+        c->k_fn = spy_retain(self); c->k_env = spy_retain(other); c->k_unit = 2 + R_EQ;
+    } else if ((function = special_env(c, m, function, self, other, NULL, &c->k_env))) c->k_fn = function;
+    else { machine_cut(m, depth); return NULL; }
+    c->k = NULL; c->k_ctx = NULL; c->k_kind = kind;
     return NULL;
 }
 static NO_INLINE SPYValue *sentinel_returned(SPYContext *c, Machine *m, SPYValue *v, SPYValue *result, int kind) {
