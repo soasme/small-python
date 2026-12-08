@@ -13266,7 +13266,9 @@ static const struct { const char *owner; const char *const names[10]; } exceptio
     {"ImportError", {"msg", "name", "path", "name_from"}},
     {"OSError", {"errno", "strerror", "filename", "filename2", "characters_written"}},
     {"SyntaxError", {"msg", "filename", "lineno", "offset", "text", "end_lineno", "end_offset", "print_file_and_line", "_metadata"}},
-    {"UnicodeError", {"encoding", "object", "start", "end", "reason"}},
+    {"UnicodeEncodeError", {"encoding", "object", "start", "end", "reason"}},
+    {"UnicodeDecodeError", {"encoding", "object", "start", "end", "reason"}},
+    {"UnicodeTranslateError", {"encoding", "object", "start", "end", "reason"}},
     {"AttributeError", {"name", "obj"}}, {"NameError", {"name"}},
     {"BaseExceptionGroup", {"message", "exceptions"}},
 };

@@ -56,6 +56,8 @@ Unreleased (0.11.1):
   generator in the yield from, as in CPython
 - an exception a weakref callback raises is reported after the callbacks it
   set off and before the next statement, as in CPython
+- encoding, object, start, end and reason belong to the three UnicodeError
+  subclasses, not to UnicodeError itself, as in CPython
 
 2026-12-04 0.11.0:
 
