@@ -3805,6 +3805,17 @@ static const char *const programs[] = {
     "g = gen(S()); next(g)\n"
     "try: g.throw(GeneratorExit, 1, 2)\n"
     "except TypeError: print('refused')\n",
+    "class N:\n"
+    "    def __init__(self, n): self.n = n\n"
+    "    def __iter__(self): return self\n"
+    "    def step(self):\n"
+    "        if not self.n: raise StopIteration(5)\n"
+    "        self.n -= 1\n"
+    "        return self.n\n"
+    "    __next__ = property(lambda self: self.step)\n"
+    "def gen(d):\n"
+    "    return (yield from d)\n"
+    "print([x for x in N(2)], list(zip(N(2), N(3))), list(gen(N(2))), sum(N(3)))\n",
 };
 
 static char *read_file(const char *path) {

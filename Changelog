@@ -61,6 +61,11 @@ Unreleased (0.11.1):
 - NotImplementedType has a __bool__ that raises TypeError, as in CPython
 - throw(), close() and send() into a yield from whose delegate's method is a
   staticmethod, a descriptor or a property pause like other Python calls
+- iter() checks that __iter__ returned an iterator without calling a __next__
+  descriptor's __get__, as in CPython
+- for loops, yield from, zip, map, enumerate and filter over an iterator whose
+  __next__ is a staticmethod, a descriptor or a property pause like other
+  Python calls
 
 2026-12-04 0.11.0:
 

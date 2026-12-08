@@ -10020,13 +10020,11 @@ static SPYValue *storage_view(SPYContext *c, SPYValue *view) {
 }
 static SPYValue *iterator_returned(SPYContext *c, SPYValue *source, SPYValue *iterator, const char *name) {
     if (iterator->type == SPY_TEMPLATE_ITERATOR || iterator->type == SPY_ITERATOR || iterator->type == SPY_GENERATOR || iterator->type == SPY_COROUTINE_ITERATOR || awaitable_iterator(iterator)) return iterator;
-    SPYValue *method = special_method(c, iterator, "__next__");
-    if (!method) {
+    if (!class_lookup(value_class(c, iterator), "__next__")) {
         char fq[256];
         errorf(c, "TypeError", "%s.%s() must return an iterator, not %s", type_fqname(source, fq, sizeof(fq)), name, type_name(iterator));
         spy_release(iterator); return NULL;
     }
-    spy_release(method);
     return iterator;
 }
 static ALWAYS_INLINE SPYValue *iterator_of(SPYContext *c, SPYValue *source, SPYValue **python) {
@@ -26622,7 +26620,8 @@ static NO_INLINE SPYValue *next_function(SPYContext *c, SPYValue *v) {
     SPYValue *function = v->type != SPY_INSTANCE || builtin_base(c, v, "__next__", NULL) ? NULL : class_lookup(v->as.map.parent, "__next__");
     return function && machine_function(c, function) ? function : NULL;
 }
-static NO_INLINE int next_method(SPYContext *c, SPYValue *v) { return next_function(c, v) != NULL; }
+static int next_described(SPYContext *, SPYValue *);
+static NO_INLINE int next_method(SPYContext *c, SPYValue *v) { return next_function(c, v) || next_described(c, v); }
 static NO_INLINE int delegating(Machine *m) {
     for (;; m = m->delegate->as.generator.machine) {
         if (m->awaiting != AWAIT_DELEGATE) return m->awaiting < AWAIT_DELEGATE;
@@ -26641,7 +26640,7 @@ static int next_resumes(SPYValue *f) {
 static SPYValue *adapted_generator(SPYValue *);
 static int zip_of_generator(SPYValue *);
 static int adapted_source(SPYContext *c, SPYValue *s) {
-    if (s->type != SPY_ITERATOR) return s->type == SPY_INSTANCE && next_function(c, s);
+    if (s->type != SPY_ITERATOR) return s->type == SPY_INSTANCE && next_method(c, s);
     if (adapted_generator(s)) return 1;
     switch (s->as.iterator.kind) {
     case I_MAP: case I_FILTER: return 1;
@@ -36222,6 +36221,17 @@ static NO_INLINE SPYValue *adapted_chain(SPYContext *c, Machine *m, SPYValue *re
     while (*again && m->len && m->stack[m->len - 1] == c->adapting) { machine_pop(m); spy_release(machine_pop(m)); }
     return result;
 }
+static NO_INLINE int next_described(SPYContext *c, SPYValue *v) {
+    SPYValue *found = v->type == SPY_INSTANCE ? class_lookup(v->as.map.parent, "__next__") : NULL;
+    return found && found->type != SPY_FUNCTION && found->type != SPY_NATIVE && !c->error_type[0];
+}
+static NO_INLINE int next_handed(SPYContext *c, SPYValue *v, SPYValue **fn) {
+    SPYValue *args = tuple_of(c, 1, &v);
+    if (!args) return -1;
+    c->k_fn = spy_retain(c->next_call); c->k_env = args; c->k = NULL; c->k_ctx = NULL; c->k_unit = 2 + COMPARE_CALL + 1;
+    *fn = spy_retain(c->unbound);
+    return 1;
+}
 static NO_INLINE int next_call_of(SPYContext *c, Machine *m, SPYValue *v, SPYValue **fn, SPYValue **env) {
     SPYValue *function, *args, *base = v->type == SPY_INSTANCE && v->as.map.base ? iterator_base(c, v) : NULL;
     if (base) v = base;
@@ -36248,7 +36258,7 @@ static NO_INLINE int next_call_of(SPYContext *c, Machine *m, SPYValue *v, SPYVal
         *env = function_env(c, function, args->as.seq.len, args->as.seq.items, NULL, 0);
         spy_release(args);
     } else {
-        if (!(function = next_function(c, v))) return 0;
+        if (!(function = next_function(c, v))) return next_described(c, v) ? next_handed(c, v, fn) : 0;
         args = spy_retain(v);
         *env = function_env(c, function, 1, &args, NULL, 1);
     }
@@ -36281,7 +36291,7 @@ static NO_INLINE SPYValue *delegate_next(SPYContext *c, Machine *m, int resumed,
     } else if (function && machine_function(c, function) && !(closing && machine_push(c, m, spy_retain(thrown)))) {
         SPYValue *args[] = {spy_retain(d), next || closing ? NULL : spy_retain(thrown ? thrown : sent)};
         if ((*env = function_env(c, function, next || closing ? 1 : 2, args, NULL, 1))) call = spy_retain(function);
-    } else if (next && d->type == SPY_ITERATOR) {
+    } else if (next && (d->type == SPY_ITERATOR || next_described(c, d))) {
         int status = next_call_of(c, m, d, &call, env);
         if (status == 2) { spy_release(sent); spy_release(thrown); return spy_retain(call); }
         if (status == 3) *item = call;
