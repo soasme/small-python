@@ -24734,7 +24734,7 @@ static int split_call(SPYContext *c, Machine *m, SPYValue *job, SPYValue *fn, SP
         callk(c, m, fn, 1, (SPYValue *[]){spy_retain(arg)}, split_resumed, job);
         return 1;
     }
-    if (m) {
+    if (m && (fn->type == SPY_METHOD ? fn->as.method.function : fn)->type != SPY_NATIVE) {
         SPYValue *args = tuple_of(c, 1, &arg);
         if (!args) return -1;
         step_callk(c, m, spy_retain(fn), args, split_resumed, job);
@@ -27054,7 +27054,7 @@ static int inert_callee(SPYContext *c, SPYValue *callee) {
     SPYValue *owner = callee->type == SPY_NATIVE && callee->as.native.method ? callee->as.native.owner : NULL;
     return callee->type == SPY_BOUND_METHOD ? !callee->as.bound.module && inert_scalars >> callee->as.bound.self->type & 1 :
            owner ? owner == c->types[SPY_STRING] || owner == c->types[SPY_BYTES] || owner == c->types[SPY_INT] || owner == c->types[SPY_FLOAT] :
-           callee->type == SPY_NATIVE ? callee->as.native.call == builtin && pure >> (intptr_t)callee->as.native.data & 1 :
+           callee->type == SPY_NATIVE ? callee->as.native.call == builtin && (intptr_t)callee->as.native.data < 64 && pure >> (intptr_t)callee->as.native.data & 1 :
            callee == c->types[SPY_INT] || callee == c->types[SPY_FLOAT] || callee == c->types[SPY_STRING] || callee == c->types[SPY_BOOL] ||
            callee == c->types[SPY_BYTES] || callee == c->types[SPY_COMPLEX] || callee == c->types[SPY_TUPLE] || callee == c->types[SPY_LIST];
 }
