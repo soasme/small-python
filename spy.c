@@ -34944,7 +34944,10 @@ static SPYValue *class_names_stored(SPYContext *c, Machine *m, SPYValue *state, 
     int64_t where = items[1] == c->none ? 0 : items[1]->as.integer_data.small;
     if (!where) {
         SPYValue *names = NULL;
-        if (!result && error_is(c, "KeyError")) { spy_clear_error(c); result = name_from(c, env, env->as.map.parent, name_of("__name__"), 1); }
+        if (!result && error_is(c, "KeyError")) {
+            spy_clear_error(c);
+            return name_walk(c, m, env, env->as.map.parent, name_of("__name__"), 1, 0, NULL, class_names_stored, state);
+        }
         names = class_names_of(c, env->as.map.scope, env, result);
         for (size_t i = 0; names && i < names->as.seq.len; i++) sequence_append(c, state, names->as.seq.items[i]);
         spy_release(names);
@@ -34994,7 +34997,7 @@ static SPYValue *class_names_call(SPYContext *c, Machine *m, Frame *f, SPYValue 
     if (!state) return NULL;
     if (state->as.seq.items[1] != c->none) return class_names_stored(c, m, state, spy_none(c));
     SPYValue *getter = names_lookup(c, f->env, state->as.seq.items[0], "__name__");
-    if (!getter) return c->error_type[0] ? spy_release(state), NULL : class_names_stored(c, m, state, name_get(c, f->env, "__name__"));
+    if (!getter) return c->error_type[0] ? spy_release(state), NULL : name_walk(c, m, f->env, f->env, name_of("__name__"), 1, 0, NULL, class_names_stored, state);
     SPYValue *argv[] = {spy_retain(state->as.seq.items[0]), spy_string(c, "__name__", 8)};
     if (!argv[1]) { spy_release(argv[0]); spy_release(state); return NULL; }
     return methodk(c, m, getter, 2, argv, class_names_stored, state);

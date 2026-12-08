@@ -44,6 +44,8 @@ Unreleased (0.11.1):
 - class and instance calls with more than eight arguments, and map() over
   more than eight iterables, pause in a descriptor's Python __get__
 - a metaclass __prepare__ that is a class pauses in its Python __init__
+- a class body's __module__ read past a __prepare__ namespace that hooks
+  __getitem__ or __setitem__ pauses in a builtins mapping's __missing__
 - throw() into an unstarted or finished generator pauses in the exception's
   Python __init__; throw() into a finished coroutine no longer makes the
   exception or crashes on refused arguments, raising RuntimeError as CPython
