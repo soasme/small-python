@@ -4437,7 +4437,7 @@ imaginary:
 }
 static int lex(Parser *p, const char *s) {
     size_t line = 1, indents[100] = {0}, altindents[100] = {0}, level = 0, brackets = 0;
-    const char *end = s + strlen(s);
+    const char *end = s + strlen(s), *comment = NULL;
     for (const char *ch = s; ch < end;) {
         size_t width;
         unsigned code = utf8_decode(ch, (size_t)(end - ch), &width);
@@ -4489,7 +4489,8 @@ static int lex(Parser *p, const char *s) {
                     if (indent != indents[level]) {
                         p->len = line_tokens;
                         p->ctx->line = line;
-                        p->error_start = p->error_end = s + strcspn(s, "\n"); p->error_end_zero = 2; p->lex_stopped = 1;
+                        p->error_start = p->error_end = s + strcspn(s, "\n");
+                        p->error_end_zero = 2 + (p->ctx->eval_input && !*p->error_start); p->lex_stopped = 1;
                         spy_error(p->ctx, "IndentationError", "unindent does not match any outer indentation level");
                         return -1;
                     }
@@ -4500,7 +4501,7 @@ static int lex(Parser *p, const char *s) {
         }
         if (!*s) break;
         if (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\f') { s++; continue; }
-        if (*s == '#') { while (*s && *s != '\n') s++; continue; }
+        if (*s == '#') { comment = s; while (*s && *s != '\n') s++; continue; }
         if (*s == '\\') {
             size_t joined = s[1] == '\n' ? 2 : s[1] == '\r' && s[2] == '\n' ? 3 : !s[1] && !p->ctx->eval_input ? 1 : 0;
             if (joined && !s[joined] && !brackets) {
@@ -4518,8 +4519,8 @@ static int lex(Parser *p, const char *s) {
         }
         if (*s == '\n') {
             if (!brackets && p->len && p->tokens[p->len - 1].kind != T_NL &&
-                token_add(p, T_NL, s, 1, line)) return -1;
-            s++; line++; bol = 1; continue;
+                token_add(p, T_NL, comment ? comment : s, comment ? (size_t)(s - comment) + 1 : 1, line)) return -1;
+            s++; line++; bol = 1; comment = NULL; continue;
         }
         const char *start = s;
         bol = 0;
@@ -4595,7 +4596,8 @@ static int lex(Parser *p, const char *s) {
     if (brackets) {
         p->unclosed = opened_at[brackets - 1]; p->unclosed_line = opened_line[brackets - 1];
     } else {
-        if (p->len && p->tokens[p->len - 1].kind != T_NL && token_add(p, T_NL, s, 1, line)) return -1;
+        if (p->len && p->tokens[p->len - 1].kind != T_NL && token_add(p, T_NL, comment ? comment : s, comment ? (size_t)(s - comment) + 1 : 1, line))
+            return -1;
         while (level--) if (token_add(p, T_DEDENT, s, 0, line)) return -1;
     }
     return token_add(p, T_END, s, 0, line) || token_add(p, T_END, s, 0, line);
@@ -4626,15 +4628,23 @@ static void error_token(Parser *p, Token *t) {
     p->error_start = t->start; p->error_end = t->start + t->len;
     if ((t->kind == T_END || t->kind == T_DEDENT) && !*t->start && p->len && t->start > p->tokens[0].start) {
         if (t->start[-1] == '\n' && t->line > 1) { p->ctx->line = t->line - 1; p->error_start = t->start - 1; }
-        p->error_end = p->error_start; p->error_end_zero = 2;
+        p->error_end = p->error_start; p->error_end_zero = 2 + (p->ctx->eval_input && t->start[-1] != '\n');
     } else if (t->kind == T_DEDENT) {
         p->error_end = p->error_start; p->error_end_zero = 3;
+    } else if (t->kind == T_NL && p->ctx->eval_input && !t->start[t->len - 1]) {
+        p->error_end_zero = 5;
     }
 }
 static NO_INLINE Node *syntax(Parser *p, const char *message) {
     p->error_pos = p->pos;
     error_token(p, peek(p));
     spy_error(p->ctx, "SyntaxError", message);
+    return NULL;
+}
+static NO_INLINE Node *syntax_reached(Parser *p, const char *message) {
+    syntax(p, message);
+    Token *t = &p->tokens[p->error_pos];
+    if (p->error_end_zero == 5) { p->error_start = p->error_end = t->start + t->len - 1; p->error_end_zero = 3; }
     return NULL;
 }
 static Node *syntax_span(Parser *p, size_t first, size_t end, const char *message) {
@@ -7353,6 +7363,10 @@ static Node *case_header(Parser *p, Program **guard) {
     if (guard && !header_kept(p, item->b, from)) { free_program(*guard); *guard = NULL; }
     return item->b ? item : NULL;
 }
+static Node *match_subject(Parser *p) {
+    Node *subject = expression_items(p, 0, 1);
+    return subject && subject->kind == N_STAR ? syntax(p, "invalid syntax") : subject;
+}
 static Node *match_statement(Parser *p) {
     Node *n = node(p, N_MATCH);
     int emits = at_body(p);
@@ -7362,10 +7376,11 @@ static Node *match_statement(Parser *p) {
     size_t line = keyword_line(p);
     Emitted from = {0};
     if (emits && header_emit(p, &from)) return NULL;
-    n->a = expression_items(p, 0, 1);
+    n->a = match_subject(p);
     if (emits) header_kept(p, n->a, from);
     if (!n->a || parse_children(p, n) || analyse_statements(p, n) || (emits && p->ctx->error_type[0])) return NULL;
-    if (!expect(p, ':', at(p, T_NL) ? "expected ':'" : "invalid syntax") || !expect(p, T_NL, "invalid syntax")) return NULL;
+    if (at(p, T_NL)) return syntax_reached(p, "expected ':'");
+    if (!expect(p, ':', "invalid syntax") || !expect(p, T_NL, "invalid syntax")) return NULL;
     while (take(p, T_NL)) {}
     if (!take(p, T_INDENT)) return missing_block(p, "'match' statement", line);
     CaseCheck checked = {{.c = p->ctx}, {.c = p->ctx}, 0, 0};
@@ -7492,11 +7507,17 @@ static void soft_keyword_error(Parser *p, size_t start) {
     char message[sizeof(c->error_message)];
     size_t line = c->line, pos = p->pos;
     const char *error_start = p->error_start, *error_end = p->error_end;
+    int zero = p->error_end_zero;
     memcpy(message, c->error_message, sizeof(message));
     spy_clear_error(c);
     p->pos = start + 1;
     if (p->tokens[start].len == 5) {
-        if (expression_list(p, 0) && at(p, T_NL)) { syntax(p, "expected ':'"); return; }
+        Node *subject = match_subject(p);
+        int plain = !strcmp(message, "invalid syntax");
+        if (subject && at(p, T_NL)) { syntax_reached(p, "expected ':'"); return; }
+        if (subject && (!take(p, ':') || !at(p, T_NL)) && plain && peek(p)->start > error_start) { syntax(p, "invalid syntax"); return; }
+        if (error_is(c, "SyntaxError") && strncmp(c->error_message, "invalid syntax", 14)) return;
+        if (!subject && plain && error_is(c, "SyntaxError") && p->error_start > error_start) return;
     } else if (case_header(p, NULL) && at(p, ':')) {
         Token *colon = peek(p);
         if (suite_after(p, "'case' statement", p->tokens[start].line)) {
@@ -7504,11 +7525,18 @@ static void soft_keyword_error(Parser *p, size_t start) {
             p->error_end = colon->start + 1;
             return;
         }
+        if (error_is(c, "IndentationError")) {
+            size_t at = c->line;
+            spy_clear_error(c);
+            spy_error(c, "IndentationError", "expected an indented block");
+            c->line = at;
+            return;
+        }
         if (error_is(c, "SyntaxError") && strncmp(c->error_message, "invalid syntax", 14)) return;
     }
     spy_clear_error(c);
     spy_error(c, "SyntaxError", message);
-    c->line = line; p->pos = pos; p->error_start = error_start; p->error_end = error_end;
+    c->line = line; p->pos = pos; p->error_start = error_start; p->error_end = error_end; p->error_end_zero = zero;
 }
 static void release_links(Parser *, Node *, Node *);
 static Node *statement(Parser *p) {
@@ -7738,8 +7766,8 @@ static Node *statement_body(Parser *p, int emits) {
             star = is_star;
             size_t before = p->unit->as.unit.nodes_len; Node *handler = node(p, N_EXCEPT);
             if (!handler) return NULL;
-            if (is_star && (at(p, ':') || at(p, T_NL))) return syntax(p, "expected one or more exception types");
-            if (at(p, T_NL)) return syntax(p, "expected ':'");
+            if (is_star && (at(p, ':') || at(p, T_NL))) return syntax_reached(p, "expected one or more exception types");
+            if (at(p, T_NL)) return syntax_reached(p, "expected ':'");
             Emitted from = {0};
             if (emits && header_emit(p, &from)) return NULL;
             if (!at(p, ':')) {
@@ -7992,7 +8020,7 @@ static Node *statement_body(Parser *p, int emits) {
             span(p, item, item_at);
             *tail = item; tail = &item->next;
             if (!take(p, ',')) break;
-            if (from && !grouped && at(p, T_NL)) return syntax(p, "trailing comma not allowed without surrounding parentheses");
+            if (from && !grouped && at(p, T_NL)) return syntax_reached(p, "trailing comma not allowed without surrounding parentheses");
         } while (!grouped || !at(p, ')'));
         if (grouped && !expect(p, ')', "invalid syntax")) return NULL;
         if (!from && !renamed && keyword(p, "from") && p->tokens[p->pos + 1].kind == T_NAME && !reserved(&p->tokens[p->pos + 1])) {
@@ -8231,6 +8259,10 @@ static Node *expression_statement(Parser *p, Node *n) {
     if (n->kind == N_EXPR && n->a->kind == N_NAMED && !n->a->op) return syntax(p, "invalid syntax");
     return n;
 }
+static int compound_node(Node *n) {
+    return n->kind == N_IF || n->kind == N_WHILE || n->kind == N_FOR || n->kind == N_DEF ||
+           n->kind == N_CLASS || n->kind == N_TRY || n->kind == N_WITH || n->kind == N_MATCH;
+}
 static Node *line_statements(Parser *p, int one) {
     Node *head = NULL, **tail = &head;
     size_t start;
@@ -8247,8 +8279,7 @@ static Node *line_statements(Parser *p, int one) {
         if (!n) goto failed;
         if ((head || after) && n->kind == N_MATCH) { p->pos = start + 1; syntax(p, "invalid syntax"); goto failed; }
         *tail = n; tail = &n->next;
-        if (n->kind == N_IF || n->kind == N_WHILE || n->kind == N_FOR || n->kind == N_DEF ||
-            n->kind == N_CLASS || n->kind == N_TRY || n->kind == N_WITH || n->kind == N_MATCH) return head;
+        if (compound_node(n)) return head;
         if (!take(p, ';')) break;
         if (one && !at(p, T_NL)) { p->line_open = 1; return head; }
     } while (!at(p, T_NL));
@@ -8288,7 +8319,8 @@ static int inline_statements(Parser *p) {
 static int suite_after(Parser *p, const char *what, size_t line) {
     int forced = !strcmp(what, "'else' statement") || !strcmp(what, "'try' statement") ||
                  !strcmp(what, "'finally' statement") || !strcmp(what, "function definition");
-    if (!expect(p, ':', forced || at(p, T_NL) ? "expected ':'" : "invalid syntax")) return 0;
+    if (!forced && at(p, T_NL)) return !!syntax_reached(p, "expected ':'");
+    if (!expect(p, ':', forced ? "expected ':'" : "invalid syntax")) return 0;
     int body;
     int compound = strcmp(what, "class definition") && strcmp(what, "function definition");
     p->conditional += compound;
@@ -9154,10 +9186,26 @@ static int module_first(Parser *p, Node *head) {
     if (!p->unit->as.unit.expression) module->doc = docstring(c, head);
     return c->error_type[0] ? -1 : 0;
 }
+static Node *single_extra(Parser *p, size_t ended, int simple) {
+    p->pos = p->far = simple ? ended : p->pos;
+    p->lex_stopped = 1;
+    return syntax(p, simple ? "multiple statements found while compiling a single statement" : "invalid syntax");
+}
+static int statements(Parser *p);
+static void eval_expression(Parser *p) {
+    spy_clear_error(p->ctx);
+    p->pos = p->far = 0; p->error_start = p->error_end = NULL; p->error_trim_line = p->error_end_zero = 0;
+    if (!expression_list(p, 0)) return;
+    while (at(p, T_NL)) p->pos++;
+    if (at(p, T_END)) { p->pos = 0; statements(p); }
+    else syntax(p, "invalid syntax");
+}
 static int statements(Parser *p) {
-    int body = p->body.program && p->depth == p->body.depth, parsed = 0;
+    int body = p->body.program && p->depth == p->body.depth, parsed = 0, simple = 0;
+    size_t ended = 0;
     while (!at(p, T_END) && !at(p, T_DEDENT)) {
         if (take(p, T_NL)) continue;
+        if (parsed && !p->depth && !p->line_open && p->ctx->eval_input == 2) return !!single_extra(p, ended, simple);
         int line = !p->line_open;
         size_t start = p->unit->as.unit.nodes_len; Node *n = line_statements(p, 1), *last = n;
         if (!n || p->ctx->error_type[0]) return 0;
@@ -9166,6 +9214,7 @@ static int statements(Parser *p) {
         if (analyse_statements(p, n) || (!p->depth && resolve_statements(p))) return 0;
         if (!p->depth) {
             if (module_first(p, n)) return 0;
+            ended = p->pos - 1; simple = !compound_node(last);
             p->last_line = last->line; p->last_value = last->kind == N_EXPR;
             p->events.len = p->events.texts_len = 0;
         }
@@ -9621,6 +9670,7 @@ static void invalid_expression_error(Parser *p) {
     }
     size_t line = c->line;
     const char *error_start = p->error_start, *error_end = p->error_end;
+    int zero = p->error_end_zero;
     const char *message = NULL;
     char legacy[96];
     size_t a = p->expr_start, end = 0;
@@ -9687,7 +9737,7 @@ static void invalid_expression_error(Parser *p) {
     }
     if (!message) {
         spy_error(c, "SyntaxError", "invalid syntax");
-        c->line = line; p->error_start = error_start; p->error_end = error_end;
+        c->line = line; p->error_start = error_start; p->error_end = error_end; p->error_end_zero = zero;
         return;
     }
     Token *last = &p->tokens[end - 1], *head = &p->tokens[a];
@@ -9759,6 +9809,7 @@ static SPYValue *parse_normalized(SPYContext *c, const char *source, const char 
             errorf(c, "ValueError", "identifier field can't represent '%s' constant", p.constant_name);
             goto lexer_error;
         }
+        if (lexed != SIZE_MAX && c->error_type[0] && c->eval_input == 1) eval_expression(&p);
         if (lexed != SIZE_MAX && c->error_type[0]) invalid_expression_error(&p);
         int lexer_wins = !c->error_type[0] || p.far >= lexed ||
                          (!p.lex_stopped && !p.lexeme_formatted && strcmp(c->error_message, "unexpected indent") &&
@@ -9773,15 +9824,7 @@ static SPYValue *parse_normalized(SPYContext *c, const char *source, const char 
             goto lexer_error;
         }
         if (!c->error_type[0] && !at(&p, T_END)) syntax(&p, "unexpected indentation");
-        if (c->eval_input == 1 && !strcmp(c->error_type, "SyntaxError")) {
-            spy_clear_error(c);
-            p.pos = 0; p.error_start = p.error_end = NULL; p.error_trim_line = p.error_end_zero = 0;
-            if (expression_list(&p, 0)) {
-                while (at(&p, T_NL)) p.pos++;
-                if (at(&p, T_END)) { p.pos = 0; statements(&p); }
-                else syntax(&p, "invalid syntax");
-            }
-        }
+        if (c->eval_input == 1 && (!strcmp(c->error_type, "SyntaxError") || !strcmp(c->error_type, "IndentationError"))) eval_expression(&p);
         if (c->error_type[0] && p.pos < p.len && (at(&p, T_END) || at(&p, T_DEDENT)) &&
             (!p.error_start || p.error_start == peek(&p)->start)) {
             at_end = 1;
@@ -43872,9 +43915,6 @@ static SPYValue *source_unit(SPYContext *c, Machine *m, int id, size_t argc, SPY
         c->compile_flags = flags;
         spy_release(text);
         if (!unit) goto execution_fail;
-        if (expression == 2 && unit->as.unit.statements > 1) {
-            spy_error(c, "SyntaxError", "multiple statements found while compiling a single statement"); goto execution_fail;
-        }
         unit->as.unit.expression = expression;
     }
     if (id == B_COMPILE) return unit;

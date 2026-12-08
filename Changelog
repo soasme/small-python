@@ -100,6 +100,12 @@ Unreleased (0.11.1):
   __index__ pause like other Python calls
 - `in` on map, filter, zip, enumerate, set, str, bytes, dict and range iterators
   pauses like other Python calls when the left operand defines __eq__
+- compile() in 'single' mode parses only the first statement; text after it is
+  "multiple statements found", or "invalid syntax" after a compound statement
+- 'eval' input raises a lexical error only when its expression reaches it, and
+  an error at a newline after a comment points at the comment
+- syntax errors at the end of eval and single input without a final newline,
+  in invalid lines beginning with match, and in a stray case match CPython
 - "unexpected unindent" reports a 0-based column, and a decorator ending the
   input reports offset 0
 
