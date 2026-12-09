@@ -12793,8 +12793,32 @@ static SPYValue *class_namespace(SPYContext *, SPYValue *);
 static SPYValue *slot_new(SPYContext *, SPYValue *);
 static SPYValue *native_slot_new(SPYContext *, SPYValue *);
 static SPYValue *descriptor_get(SPYContext *, SPYValue *, SPYValue *, SPYValue *);
+static SPYValue *class_field(SPYContext *c, SPYValue *v, const char *name) {
+    if (!strcmp(name, "__bases__")) return spy_retain(v->as.map.bases);
+    if (!strcmp(name, "__mro__")) return v->as.map.mro ? spy_retain(v->as.map.mro) : spy_none(c);
+    if (strcmp(name, "__base__")) return NULL;
+    SPYValue *bases = v->as.map.bases ? bases_of(v) : NULL, *best = NULL;
+    int rank = -1;
+    for (size_t i = 0; !v->as.map.native && bases && bases->type == SPY_TUPLE && i < bases->as.seq.len; i++) {
+        SPYValue *base = bases->as.seq.items[i];
+        int r = base->type != SPY_CLASS ? 0 : class_layout(c, base) >= 0 ? 2 : slots_base(base) ? 1 : 0;
+        if (r > rank) { rank = r; best = base; }
+    }
+    if (bases && bases->type == SPY_TUPLE && bases->as.seq.len > 1 && best) return spy_retain(best);
+    return spy_retain(v->as.map.parent ? v->as.map.parent : c->none);
+}
+static SPYValue *class_annotations(SPYContext *, SPYValue *, const char *);
 static SPYValue *type_getter(SPYContext *c, SPYValue *v, const char *name) {
     if (!strcmp(name, "__text_signature__")) return class_signature(c, v);
+    if (!strcmp(name, "__name__")) return spy_retain(name_local(v, name));
+    SPYValue *field = class_field(c, v, name);
+    if (field) return field;
+    if ((!strcmp(name, "__annotations__") || !strcmp(name, "__annotate__")) && !v->as.map.native && v->as.map.flags != 2) return class_annotations(c, v, name);
+    if (!strcmp(name, "__dict__")) {
+        SPYValue *dict = instance_dict(c, v), *proxy = dict ? mappingproxy_new(c, dict) : NULL;
+        spy_release(dict);
+        return proxy;
+    }
     int doc = !strcmp(name, "__doc__"), params = !strcmp(name, "__type_params__");
     if (!doc && !params && strcmp(name, "__module__") && strcmp(name, "__abstractmethods__")) return NULL;
     SPYValue *own = name_local(v, name);
@@ -13257,19 +13281,21 @@ static int annotated_type(SPYValue *v) {
     return UINT64_C(1) << v->type & (UINT64_C(1) << SPY_FUNCTION | UINT64_C(1) << SPY_CLASS | UINT64_C(1) << SPY_MODULE |
                                      UINT64_C(1) << SPY_STATICMETHOD | UINT64_C(1) << SPY_CLASSMETHOD);
 }
-static NO_INLINE SPYValue *annotate_pending(SPYContext *c, SPYValue *v) {
-    if (v->type == SPY_STATICMETHOD || v->type == SPY_CLASSMETHOD)
-        return name_local(v->as.wrapper.attributes, "__annotations__") || !annotated_type(v->as.wrapper.function) ||
-               v->as.wrapper.function->type == SPY_STATICMETHOD || v->as.wrapper.function->type == SPY_CLASSMETHOD ? NULL :
-               annotate_pending(c, v->as.wrapper.function);
-    SPYValue *own = v->type == SPY_FUNCTION ? v->as.function.metadata : v, *kept, *annotate;
-    if (v->type == SPY_CLASS && (class_hooked(v) || !type_answers(c, v, "__annotations__") || !type_answers(c, v, "__annotate__"))) return NULL;
-    kept = name_local(own, "__annotations__");
+static SPYValue *annotate_held(SPYContext *c, SPYValue *v) {
+    SPYValue *own = v->type == SPY_FUNCTION ? v->as.function.metadata : v, *kept = name_local(own, "__annotations__"), *annotate;
     if (v->type == SPY_CLASS && !kept) kept = name_local(own, "__annotations_cache__");
     if (kept && (v->type != SPY_FUNCTION || kept->type != SPY_NONE)) return NULL;
     annotate = name_local(own, "__annotate__");
     if (v->type == SPY_CLASS && !annotate) annotate = name_local(own, "__annotate_func__");
     return annotate && machine_function(c, annotate) ? annotate : NULL;
+}
+static NO_INLINE SPYValue *annotate_pending(SPYContext *c, SPYValue *v) {
+    if (v->type == SPY_STATICMETHOD || v->type == SPY_CLASSMETHOD)
+        return name_local(v->as.wrapper.attributes, "__annotations__") || !annotated_type(v->as.wrapper.function) ||
+               v->as.wrapper.function->type == SPY_STATICMETHOD || v->as.wrapper.function->type == SPY_CLASSMETHOD ? NULL :
+               annotate_pending(c, v->as.wrapper.function);
+    if (v->type == SPY_CLASS && (class_hooked(v) || !type_answers(c, v, "__annotations__") || !type_answers(c, v, "__annotate__"))) return NULL;
+    return annotate_held(c, v);
 }
 static int attribute_named(SPYContext *, SPYValue *);
 static int getattr_subject(SPYContext *c, SPYValue *v, SPYValue *name) {
@@ -13859,19 +13885,8 @@ static SPYValue *attribute_value(SPYContext *c, SPYValue *v, const char *name) {
             if ((!strcmp(name, "__annotations__") || !strcmp(name, "__annotate__")) && !v->as.map.native && v->as.map.flags != 2 &&
                 type_answers(c, v, name))
                 return class_annotations(c, v, name);
-            if (!strcmp(name, "__bases__")) return spy_retain(v->as.map.bases);
-            if (!strcmp(name, "__mro__")) return v->as.map.mro ? spy_retain(v->as.map.mro) : spy_none(c);
-            if (!strcmp(name, "__base__")) {
-                SPYValue *bases = v->as.map.bases ? bases_of(v) : NULL, *best = NULL;
-                int rank = -1;
-                for (size_t i = 0; !v->as.map.native && bases && bases->type == SPY_TUPLE && i < bases->as.seq.len; i++) {
-                    SPYValue *base = bases->as.seq.items[i];
-                    int r = base->type != SPY_CLASS ? 0 : class_layout(c, base) >= 0 ? 2 : slots_base(base) ? 1 : 0;
-                    if (r > rank) { rank = r; best = base; }
-                }
-                if (bases && bases->type == SPY_TUPLE && bases->as.seq.len > 1 && best) return spy_retain(best);
-                return spy_retain(v->as.map.parent ? v->as.map.parent : c->none);
-            }
+            SPYValue *field = class_field(c, v, name);
+            if (field) return field;
             if (!strcmp(name, "__module__") && !static_type(c, v) && !name_local(v, name)) {
                 SPYValue *meta_value = v->as.map.meta ? instance_lookup(v->as.map.meta, name) : NULL;
                 if (!meta_value) return errorf(c, "AttributeError", "__module__");
@@ -46766,6 +46781,11 @@ static NO_INLINE SPYValue *native_entered_rest(SPYContext *c, Machine *m, SPYVal
         if (argc == 1 && (id == B_OBJECT_GETATTRIBUTE || id == B_TYPE_GETATTRIBUTE))
             return getattribute_entered(c, m, self, argv[0], id == B_TYPE_GETATTRIBUTE, env);
         return NULL;
+    }
+    if (callee->as.native.kwcall == member_method && !callee->as.native.data && argc && is_member(self) && argv[0]->type == SPY_CLASS &&
+        !static_type(c, argv[0]) && !strcmp(self->as.member.name->as.string.data, "__annotations__") && (function = annotate_held(c, argv[0]))) {
+        SPYValue *format = spy_int(c, 1);
+        return format ? callk(c, m, function, 1, &format, annotations_made, spy_retain(argv[0])) : NULL;
     }
     int built = callee->as.native.kwcall == type_new ? (int)(intptr_t)callee->as.native.data : SPY_BYTEARRAY;
     if (built != SPY_BYTEARRAY && built_layout(built) && self == c->types[built] && built_calls(argc, argv)) {

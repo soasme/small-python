@@ -27,6 +27,8 @@
 (* c.__class__. A read may give C a metaclass whose property of that name *)
 (* answers first (TypeGetAttr), "P"; a __qualname__ one, or a __dict__   *)
 (* one under a type parameter, makes defining C raise TypeError.           *)
+(* Read directly, through type's own descriptor in type.__dict__ (direct), *)
+(* the attribute is the class's own value despite that property.           *)
 (*                                                                         *)
 (* The outcome is the result, classes by name, or the exception.           *)
 (***************************************************************************)
@@ -36,7 +38,10 @@ Bases == {<<>>, <<"A">>, <<"A", "B">>, <<"A", "int">>, <<"int">>}
 Reads == {"__name__", "__qualname__", "__module__", "__dict__", "__bases__", "__base__", "__doc__", "__annotations__",
           "__annotate__", "__type_params__", "__static_attributes__", "__firstlineno__", "__mro__", "__text_signature__"}
 Ops == {"dictwrite", "subdoc", "docget", "textsig", "subclasses", "classset", "instanceset", "instancedict", "class"}
-Programs == [bases : Bases, doc : BOOLEAN, ann : BOOLEAN, generic : BOOLEAN, nested : BOOLEAN, op : {"read"}, attr : Reads, meta : BOOLEAN]
+\* The reads type's own descriptors answer, in type.__dict__.
+TypeReads == Reads \ {"__static_attributes__", "__firstlineno__"}
+Programs == {p \in [bases : Bases, doc : BOOLEAN, ann : BOOLEAN, generic : BOOLEAN, nested : BOOLEAN, op : {"read"}, attr : Reads, meta : BOOLEAN,
+                    direct : BOOLEAN] : p.direct => p.meta /\ p.attr \in TypeReads}
             \cup [bases : Bases, doc : BOOLEAN, ann : BOOLEAN, generic : BOOLEAN, nested : BOOLEAN, op : Ops]
 
 VARIABLES program, outcome
@@ -75,7 +80,9 @@ HasA(p) == \E i \in DOMAIN p.bases : p.bases[i] = "A"
 Run(p) ==
     IF p.op = "read" THEN IF ~p.meta THEN Read(p, p.attr)
                           \* Generic's __init_subclass__ reads the class's __dict__.
-                          ELSE IF p.attr = "__qualname__" \/ (p.attr = "__dict__" /\ p.generic) THEN "TypeError" ELSE "'P'"
+                          ELSE IF p.attr = "__qualname__" \/ (p.attr = "__dict__" /\ p.generic) THEN "TypeError"
+                          \* type's own descriptor, called directly, reads the class whatever M defines.
+                          ELSE IF p.direct THEN Read(p, p.attr) ELSE "'P'"
     ELSE CASE p.op = "dictwrite" -> "TypeError"                   \* a read-only view
            [] p.op = "subdoc" -> "None"                            \* not inherited
            \* A subclass D's own __doc__, a descriptor, read through its __get__.

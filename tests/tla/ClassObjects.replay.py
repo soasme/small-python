@@ -21,13 +21,13 @@ def source(p):
 
 
 def name(v):
-    if type(v) is type:
+    if isinstance(v, type):
         return v.__name__
     if type(v) is tuple:
         return "(" + ", ".join(name(x) for x in v) + ("," if len(v) == 1 else "") + ")"
     if type(v) is list:
         return "[" + ", ".join(name(x) for x in v) + "]"
-    if type(v) is dict and all(type(x) is type for x in v.values()):
+    if type(v) is dict and all(isinstance(x, type) for x in v.values()):
         return "{" + ", ".join(repr(k) + ": " + x.__name__ for k, x in v.items()) + "}"
     return repr(v)
 
@@ -38,10 +38,10 @@ def outcome(p):
     try:
         exec(source(p), namespace)
         C, A = namespace["C"], namespace["A"]
-        if op == "read" and p["meta"]:
+        if op == "read" and p["meta"] and not p["direct"]:
             return repr(getattr(C, p["attr"]))
         if op == "read":
-            v = getattr(C, p["attr"])
+            v = type.__dict__[p["attr"]].__get__(C) if p["meta"] else getattr(C, p["attr"])
             if p["attr"] == "__dict__":
                 return type(v).__name__
             if p["attr"] == "__annotate__":
