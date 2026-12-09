@@ -9190,13 +9190,6 @@ static int module_first(Parser *p, Node *head) {
     if (!p->unit->as.unit.expression) module->doc = docstring(c, head);
     return c->error_type[0] ? -1 : 0;
 }
-static int blank_rest(const char *s) {
-    for (;;) {
-        s += strspn(s, " \t\f\r\n");
-        if (*s != '#') return !*s;
-        s += strcspn(s, "\n");
-    }
-}
 static Node *single_extra(Parser *p, size_t ended, int simple) {
     p->pos = p->far = simple ? ended : p->pos;
     p->lex_stopped = 1;
@@ -9217,7 +9210,7 @@ static int statements(Parser *p) {
     while (!at(p, T_END) && !at(p, T_DEDENT)) {
         if (at(p, T_NL) && peek(p)->len) { p->pos++; continue; }
         if (parsed && !p->depth && !p->line_open && p->ctx->eval_input == 2 && (simple || !at(p, T_INDENT))) {
-            if (!blank_rest(peek(p)->start)) return !!single_extra(p, ended, simple);
+            if (*peek(p)->start) return !!single_extra(p, ended, simple);
             while (!at(p, T_END)) p->pos++;
             return parsed;
         }
@@ -33459,12 +33452,11 @@ static SPYValue *own_hashed(SPYContext *c, Machine *m, SPYValue *state, SPYValue
     SPYValue **items = state->as.seq.items;
     int64_t hash;
     if (!result || hash_result(c, result, &hash) || !(spy_release(items[4]), items[4] = int_value(c, hash))) {
-        spy_release(result);
+        hash_failed(c, items[1], items[2]);
         Continuation k;
         SPYValue *ctx = k_take(c, state, &k);
         return k(c, m, ctx, NULL);
     }
-    spy_release(result);
     return map_findk(c, m, items[1], items[2], hash, map_cursor(namespace_map(items[1]), hash), own_stored, state);
 }
 static SPYValue *map_storek(SPYContext *c, Machine *m, SPYValue *object, SPYValue *dict, SPYValue *key, SPYValue *value, Continuation k, SPYValue *ctx) {
