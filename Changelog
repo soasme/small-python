@@ -9,6 +9,8 @@ Unreleased (0.11.2):
   __hash__ or __eq__ call them as CPython on objects, classes and modules
 - type.__dict__'s getters of __name__, __bases__, __base__, __mro__, __dict__
   and __annotations__ ignore a metaclass property; __annotations__ pauses
+- views sliced, cast or copied from a Python __buffer__ export share it:
+  __release_buffer__ runs after the last one, leaving the returned view open
 
 2026-12-09 0.11.1:
 

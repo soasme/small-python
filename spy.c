@@ -230,7 +230,7 @@ struct SPYValue {
         struct { SPYValue *from, *attr, *builtins; int resolving; } lazy;
         struct { SPYValue *env, *owner, *back, *extra, *trace, *generator; size_t line, index; int trace_lines_off, trace_opcodes, cleared; } frame;
         struct { SPYValue *obj, *source, *view; ptrdiff_t *layout, offset; size_t itemsize; int64_t hash;
-                 int ndim, readonly, released, hashed, exports; char format[4]; } memory;
+                 int ndim, readonly, released, hashed, exports, managed; char format[4]; } memory;
         struct { SPYValue *strings, *interpolations; } template;
         struct { SPYValue *name, *module, *repr; } sentinel;
         struct { SPYValue *env, *name, *value; } cell;
@@ -1366,6 +1366,7 @@ static void release_edge(SPYValue *v, void *data) {
     if (--v->refs == 0) { v->pending = *pending; *pending = v; }
 }
 static void memory_unexport(SPYValue *);
+static SPYValue *memory_ending(SPYValue *);
 static SPYValue *memory_exported(SPYContext *, SPYValue *, SPYValue *);
 enum { BUFFER_FLAGS = 284 };
 static void finalize_push(SPYContext *c, SPYValue *v) {
@@ -1392,7 +1393,7 @@ static int finalize_later(SPYValue *v, int collecting) {
         }
     } else if (v->finalized) return 0;
     else if (v->type == SPY_MEMORYVIEW) {
-        if (!v->as.memory.view || v->as.memory.released) return 0;
+        if (!memory_ending(v)) return 0;
     } else {
         SPYContext *c = v->ctx;
         SPYValue *cls = v->as.map.parent;
@@ -25818,7 +25819,7 @@ static SPYValue *percent_converted(SPYContext *c, Machine *m, SPYValue *state, S
         }
         SPYValue *after = tuple_of(c, 3, (SPYValue *[]){state, copy, inner});
         spy_release(copy); spy_release(state);
-        if (!after) { memory_unexport(inner); spy_release(inner); return NULL; }
+        if (!after) { spy_release(inner); return NULL; }
         SPYValue *object = spy_retain(after->as.seq.items[0]->as.seq.items[7]);
         return callk(c, m, release, 2, (SPYValue *[]){object, inner}, percent_released, after);
     }
@@ -25845,7 +25846,6 @@ static SPYValue *percent_released(SPYContext *c, Machine *m, SPYValue *after, SP
     SPYValue **a = after->as.seq.items, **saved = a[0]->as.seq.items;
     spy_release(result);
     if (c->error_type[0]) release_unraisable(c, saved[7]);
-    memory_unexport(a[2]);
     SPYValue *value = percent_build(c, m, saved[0], saved[1], a[0], spy_retain(a[1]));
     spy_release(after);
     return value;
@@ -36482,7 +36482,7 @@ static SPYValue *buffer_item_copied(SPYContext *c, Machine *m, SPYValue *item, S
     copy = pushed ? spy_retain(pair->as.seq.items[0]) : NULL;
     machine_cut(m, depth);
     if (copy) release_unraisable(c, item);
-    memory_unexport(inner); spy_release(inner);
+    spy_release(inner);
     return copy;
 }
 static NO_INLINE SPYValue *item_converted(SPYContext *c, Machine *m, SPYValue *result, int kind) {
@@ -36499,7 +36499,6 @@ static NO_INLINE SPYValue *item_converted(SPYContext *c, Machine *m, SPYValue *r
     if (name->type == SPY_MEMORYVIEW) {
         SPYValue *copy = spy_retain(item->as.seq.items[0]);
         if (!result) release_unraisable(c, item->as.seq.items[1]);
-        memory_unexport(name);
         release_all(3, (SPYValue *[]){result, name, item});
         return copy;
     }
@@ -41645,7 +41644,6 @@ static SPYValue *from_bytes_released(SPYContext *c, Machine *m, SPYValue *after,
     SPYValue **a = after->as.seq.items;
     spy_release(result);
     if (c->error_type[0]) release_unraisable(c, a[0]->as.seq.items[1]);
-    memory_unexport(a[2]);
     SPYValue *made = from_bytes_copied(c, m, a[0], a[1]);
     spy_release(after);
     return made;
@@ -41657,7 +41655,7 @@ static SPYValue *from_bytes_exported(SPYContext *c, Machine *m, SPYValue *ctx, S
     else if (copy) {
         SPYValue *after = tuple_of(c, 3, (SPYValue *[]){ctx, copy, inner}), *object = spy_retain(ctx->as.seq.items[1]);
         if (after) made = callk(c, m, release, 2, (SPYValue *[]){object, inner}, from_bytes_released, after);
-        else { spy_release(object); memory_unexport(inner); spy_release(inner); }
+        else { spy_release(object); spy_release(inner); }
     }
     spy_release(copy); spy_release(ctx);
     return made;
@@ -42464,8 +42462,19 @@ static int bytearray_exported(SPYContext *c, SPYValue *array) {
 static void memory_unexport(SPYValue *m) {
     if (m->as.memory.released) return;
     m->as.memory.released = 1;
-    SPYValue *source = m->as.memory.source;
+    SPYValue *source = m->as.memory.source, *view = m->as.memory.view;
     if (source->type == SPY_BYTEARRAY && source->as.string.exports) source->as.string.exports--;
+    if (view) view->as.memory.exports--;
+}
+static SPYValue *memory_ending(SPYValue *m) {
+    SPYValue *held = m->as.memory.view;
+    return !m->as.memory.released && !m->as.memory.exports && held && held->as.memory.managed && held->as.memory.exports == 1 ? held : NULL;
+}
+static SPYValue *memory_end(SPYValue *m) {
+    SPYValue *held = memory_ending(m), *view = held ? held->as.memory.view : NULL;
+    memory_unexport(m);
+    if (held) memory_unexport(held), held->as.memory.view = NULL;
+    return view;
 }
 static void release_unraisable(SPYContext *c, SPYValue *obj) {
     char text[sizeof(c->error_message)];
@@ -42476,40 +42485,37 @@ static int memory_release(SPYContext *c, SPYValue *m) {
     if (m->as.memory.released) return 0;
     int exports = m->as.memory.exports;
     if (exports) { errorf(c, "BufferError", "memoryview has %d exported buffer%s", exports, exports == 1 ? "" : "s"); return -1; }
-    memory_unexport(m);
-    SPYValue *view = m->as.memory.view;
-    if (!view) return 0;
-    if (own_release(m->as.memory.obj)) {
+    SPYValue *obj = m->as.memory.obj, *view = memory_end(m);
+    if (view && own_release(obj)) {
         ErrorState pending = take_error(c);
-        spy_release(call_special(c, m->as.memory.obj, "__release_buffer__", 1, &view));
-        if (c->error_type[0]) release_unraisable(c, m->as.memory.obj);
+        spy_release(call_special(c, obj, "__release_buffer__", 1, &view));
+        if (c->error_type[0]) release_unraisable(c, obj);
         restore_error(c, &pending);
     }
-    memory_unexport(view);
+    spy_release(view);
     return c->error_type[0] ? -1 : 0;
 }
 static SPYValue *buffer_released(SPYContext *c, Machine *machine, SPYValue *pair, SPYValue *result) {
     (void)machine;
     spy_release(result);
     if (c->error_type[0]) release_unraisable(c, pair->as.seq.items[2]);
-    memory_unexport(pair->as.seq.items[0]);
     SPYValue *value = spy_retain(pair->as.seq.items[1]);
     spy_release(pair);
     return value;
 }
 static SPYValue *release_function(SPYContext *c, SPYValue *m) {
-    SPYValue *function = own_release(m->as.memory.obj);
-    return m->as.memory.released || m->as.memory.exports || !m->as.memory.view || !function || !machine_function(c, function) ? NULL : function;
+    SPYValue *held = memory_ending(m), *function = held ? own_release(held->as.memory.obj) : NULL;
+    return function && machine_function(c, function) ? function : NULL;
 }
 static NO_INLINE int memory_released(SPYContext *c, Machine *machine, SPYValue *m, SPYValue *value, Continuation k, SPYValue **result) {
-    SPYValue *obj = m->as.memory.obj, *view = m->as.memory.view, *function = release_function(c, m), *pair;
+    SPYValue *function = release_function(c, m), *obj = m->as.memory.obj, *view, *pair;
     if (!function) return 0;
-    memory_unexport(m);
+    view = memory_end(m);
     pair = tuple_of(c, 3, (SPYValue *[]){view, value, obj});
     spy_release(value);
     *result = NULL;
-    if (!pair) { memory_unexport(view); return 1; }
-    *result = callk(c, machine, function, 2, (SPYValue *[]){spy_retain(obj), spy_retain(view)}, k, pair);
+    if (!pair) { spy_release(view); return 1; }
+    *result = callk(c, machine, function, 2, (SPYValue *[]){spy_retain(obj), view}, k, pair);
     return 1;
 }
 static int memory_check(SPYContext *c, SPYValue *m) {
@@ -42685,12 +42691,18 @@ static SPYValue *memory_new(SPYContext *c, SPYValue *obj, SPYValue *source, cons
     if (source->type == SPY_BYTEARRAY) source->as.string.exports++;
     return m;
 }
-static SPYValue *memory_copy(SPYContext *c, SPYValue *m, int ndim) {
+static SPYValue *memory_share(SPYValue *copy, SPYValue *m) {
+    SPYValue *held = m->as.memory.view;
+    if (copy && held) copy->as.memory.view = spy_retain(held), held->as.memory.exports++;
+    return copy;
+}
+static SPYValue *memory_clone(SPYContext *c, SPYValue *m, int ndim) {
     SPYValue *copy = memory_new(c, m->as.memory.obj, m->as.memory.source, m->as.memory.format, m->as.memory.itemsize, ndim, m->as.memory.readonly);
     if (copy && ndim == m->as.memory.ndim) memcpy(copy->as.memory.layout, m->as.memory.layout, 2 * (size_t)ndim * sizeof(ptrdiff_t));
     if (copy) copy->as.memory.offset = m->as.memory.offset;
     return copy;
 }
+static SPYValue *memory_copy(SPYContext *c, SPYValue *m, int ndim) { return memory_share(memory_clone(c, m, ndim), m); }
 static int memory_c_contiguous(SPYValue *m) {
     ptrdiff_t expected = (ptrdiff_t)m->as.memory.itemsize;
     for (int i = 0; i < m->as.memory.ndim; i++) if (!memory_shape(m)[i]) return 1;
@@ -42853,10 +42865,12 @@ static SPYValue *memory_exported(SPYContext *c, SPYValue *object, SPYValue *view
         spy_release(view); return NULL;
     }
     if (!view || memory_check(c, view)) { spy_release(view); return NULL; }
-    SPYValue *m = memory_copy(c, view, view->as.memory.ndim);
-    if (!m) { spy_release(view); return NULL; }
-    spy_release(m->as.memory.obj);
-    m->as.memory.obj = spy_retain(object); m->as.memory.view = view;
+    SPYValue *held = memory_clone(c, view, view->as.memory.ndim), *m;
+    if (!held) { spy_release(view); return NULL; }
+    spy_release(held->as.memory.obj);
+    held->as.memory.obj = spy_retain(object); held->as.memory.view = view; held->as.memory.managed = 1; view->as.memory.exports++;
+    if ((m = memory_clone(c, held, view->as.memory.ndim))) m->as.memory.view = held, held->as.memory.exports++;
+    else spy_release(held);
     return m;
 }
 static SPYValue *memory_from(SPYContext *c, SPYValue *object) { return memory_flagged(c, object, BUFFER_FLAGS); }
@@ -42937,7 +42951,6 @@ static SPYValue *view_released(SPYContext *c, Machine *m, SPYValue *state, SPYVa
     size_t i = (size_t)s[2]->as.integer_data.small;
     spy_release(result);
     if (c->error_type[0]) release_unraisable(c, views->as.seq.items[i]);
-    memory_unexport(views->as.seq.items[i + 1]->as.memory.view);
     if (s[4] == c->booleans[1]) error_unbox(c, s[3]);
     else value = spy_retain(s[3]);
     value = views_release(c, m, s[0], views, i + 2, value, 1);
@@ -42948,15 +42961,14 @@ static SPYValue *views_release(SPYContext *c, Machine *m, SPYValue *op, SPYValue
     for (; i + 1 < views->as.seq.len; i += 2) {
         SPYValue *obj = views->as.seq.items[i], *view = views->as.seq.items[i + 1], *function;
         if (view->type != SPY_MEMORYVIEW) continue;
-        if (!view->as.memory.released && !view->as.memory.exports && view->as.memory.view &&
+        if (memory_ending(view) &&
             (function = class_lookup(obj->as.map.parent, "__release_buffer__")) && machine_function(c, function)) {
             SPYValue *kept = value ? value : error_box(c), *index = kept ? int_value(c, (int64_t)i) : NULL;
             SPYValue *state = index ? spy_tuple(c, 5, (SPYValue *[]){op, views, index, kept, c->booleans[!value]}) : NULL;
             spy_release(index);
             if (state) {
                 spy_release(kept);
-                memory_unexport(view);
-                return callk(c, m, function, 2, (SPYValue *[]){spy_retain(obj), spy_retain(view->as.memory.view)}, view_released, state);
+                return callk(c, m, function, 2, (SPYValue *[]){spy_retain(obj), memory_end(view)}, view_released, state);
             }
             if (!value && kept) error_unbox(c, kept);
             spy_release(kept);
@@ -43091,7 +43103,7 @@ static SPYValue *buffer_copied(SPYContext *c, Machine *m, SPYValue *object, int 
     if (!release) return copy;
     SPYValue *pair = tuple_of(c, 3, (SPYValue *[]){inner, copy, object});
     spy_release(copy);
-    if (!pair) { memory_unexport(inner); spy_release(inner); return NULL; }
+    if (!pair) { spy_release(inner); return NULL; }
     return callk(c, m, release, 2, (SPYValue *[]){spy_retain(object), inner}, buffer_released, pair);
 }
 static SPYValue *buffer_copy(SPYContext *c, SPYValue *object, int array, SPYValue *view, SPYValue **release, SPYValue **inner) {
@@ -43103,10 +43115,7 @@ static SPYValue *buffer_copy(SPYContext *c, SPYValue *object, int array, SPYValu
         spy_release(bytes);
     }
     SPYValue *function = copy && release ? release_function(c, exported) : NULL;
-    if (function) {
-        memory_unexport(exported);
-        *release = function; *inner = spy_retain(exported->as.memory.view);
-    } else if (memory_release(c, exported)) { spy_release(copy); copy = NULL; }
+    if (function) *release = function, *inner = memory_end(exported); else if (memory_release(c, exported)) { spy_release(copy); copy = NULL; }
     spy_release(exported);
     return copy;
 }
@@ -43136,7 +43145,7 @@ static SPYValue *memory_cast(SPYContext *c, SPYValue *m, SPYValue *format, SPYVa
     if (!byte_format(memory_code(m)) && !byte_format(destination)) return spy_error(c, "TypeError", "memoryview: cannot cast between two non-byte formats");
     size_t length = memory_count(m) * m->as.memory.itemsize;
     if (length % itemsize) return spy_error(c, "TypeError", "memoryview: length is not a multiple of itemsize");
-    SPYValue *result = memory_new(c, m->as.memory.obj, m->as.memory.source, text->as.string.data, itemsize, (int)ndim, m->as.memory.readonly);
+    SPYValue *result = memory_share(memory_new(c, m->as.memory.obj, m->as.memory.source, text->as.string.data, itemsize, (int)ndim, m->as.memory.readonly), m);
     if (!result) return NULL;
     result->as.memory.offset = m->as.memory.offset;
     if (!shape) { memory_shape(result)[0] = (ptrdiff_t)(length / itemsize); memory_strides(result)[0] = (ptrdiff_t)itemsize; return result; }
@@ -44328,7 +44337,6 @@ static SPYValue *source_released(SPYContext *c, Machine *m, SPYValue *after, SPY
     SPYValue **a = after->as.seq.items, *ctx = spy_retain(a[0]), *copy = spy_retain(a[1]);
     spy_release(result);
     if (c->error_type[0]) release_unraisable(c, source_object(ctx));
-    memory_unexport(a[2]);
     spy_release(after);
     return source_copied(c, m, ctx, copy);
 }
@@ -44344,7 +44352,7 @@ static SPYValue *source_exported(SPYContext *c, Machine *m, SPYValue *ctx, SPYVa
     SPYValue *after = tuple_of(c, 3, (SPYValue *[]){ctx, copy, inner}), *object = spy_retain(source_object(ctx));
     spy_release(ctx); spy_release(copy);
     if (after) return callk(c, m, release, 2, (SPYValue *[]){object, inner}, source_released, after);
-    spy_release(object); memory_unexport(inner); spy_release(inner);
+    spy_release(object); spy_release(inner);
     return NULL;
 }
 static SPYValue *source_exportk(SPYContext *c, Machine *m, SPYValue *source, SPYValue *ctx) {

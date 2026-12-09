@@ -60,7 +60,12 @@
 (* hash program hashes v = memoryview(X(b"ab")) twice, by hash(v),         *)
 (* v.__hash__(), a function's call of v.__hash__ passed to it, or a dict's *)
 (* get, X a bytes subclass whose __hash__ logs "hash" and returns 7 or     *)
-(* raises KeyError.                                                        *)
+(* raises KeyError. A share program has a class S whose __buffer__ logs    *)
+(* "get" and returns its own memoryview(b"abc") and whose                   *)
+(* __release_buffer__ logs "rel": it makes m = memoryview(S()) and d, a     *)
+(* slice, cast, toreadonly() or memoryview of m, lets one go then the       *)
+(* other, by release() or del, logging "first" and "last" after each, and  *)
+(* reads item 1 of the view __buffer__ returned.                            *)
 (***************************************************************************)
 EXTENDS Naturals, Sequences
 
@@ -75,6 +80,7 @@ Programs == [part : {"export"}, ret : {"view", "bytes", "raise"}, release : {"no
             \cup [part : {"item"}, format : {"B", "d", "?"}, bad : BOOLEAN]
             \cup [part : {"needle"}, index : {"raise", "str", "byte"}, buffer : {"view", "raise"}, array : BOOLEAN]
             \cup [part : {"hash"}, exporter : {"int", "raise"}, call : {"hash", "method", "passed", "get"}]
+            \cup [part : {"share"}, derive : {"slice", "cast", "readonly", "view"}, ends : {"release", "del"}, first : {"view", "derived"}]
 
 VARIABLES program, outcome
 vars == <<program, outcome>>
@@ -133,7 +139,12 @@ Needle(p) == CASE p.index = "byte" -> "index True"
 Hash(p) == IF p.exporter = "raise" THEN "hash KeyError"
            ELSE "hash " \o (IF p.call = "get" THEN "None None" ELSE "True True")
 
+\* Views derived from a view share its export, ended once by the last of them;
+\* the view __buffer__ returned is not released.
+Share(p) == "get first rel last 98"
+
 Run(p) == CASE p.part = "export" -> Export(p)
+            [] p.part = "share" -> Share(p)
             [] p.part = "hash" -> Hash(p)
             [] p.part = "needle" -> Needle(p)
             [] p.part = "subclass" -> Subclass(p)
@@ -192,6 +203,9 @@ BufferNeedle == Done /\ program.part = "needle" /\ program.index # "byte" =>
 
 \* The exporter's __hash__ runs once, however often the view is hashed.
 HashedOnce == Done /\ program.part = "hash" => outcome \in {"hash True True", "hash None None", "hash KeyError"}
+
+\* The exporter's __release_buffer__ runs once, after the last view sharing its export.
+SharedOnce == Done /\ program.part = "share" => outcome = "get first rel last 98"
 
 \* A dimension out of bounds stops the key before its next item's __index__.
 DimensionsInOrder == Done /\ program.part = "grid" /\ program.first = "out" => outcome = "a IndexError"

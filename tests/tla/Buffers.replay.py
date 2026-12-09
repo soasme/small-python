@@ -248,6 +248,29 @@ def item(p, log):
     return repr(m[0])
 
 
+def share(p, log):
+    class S:
+        def __init__(self): self.inner = memoryview(b"abc")
+        def __buffer__(self, flags):
+            log.append("get")
+            return self.inner
+        def __release_buffer__(self, view):
+            log.append("rel")
+    s = S()
+    views = {"view": memoryview(s)}
+    m = views["view"]
+    views["derived"] = {"slice": lambda: m[1:], "cast": lambda: m.cast("c"), "readonly": m.toreadonly,
+                        "view": lambda: memoryview(m)}[p["derive"]]()
+    del m
+    for name, mark in ((p["first"], "first"), ("derived" if p["first"] == "view" else "view", "last")):
+        if p["ends"] == "release":
+            views[name].release()
+        else:
+            del views[name]
+        log.append(mark)
+    return repr(s.inner[1])
+
+
 def outcome(p):
     log = []
     try:
@@ -269,6 +292,8 @@ def outcome(p):
             result = hashed(p, log)
         elif p["part"] == "subclass":
             result = subclass(p, log)
+        elif p["part"] == "share":
+            result = share(p, log)
         elif p["part"] == "item":
             result = item(p, log)
         else:
