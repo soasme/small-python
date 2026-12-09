@@ -465,7 +465,7 @@ Contents | - navigation
 25 Sequences > 25.5 Common sequence operations > 25.5.3 SequenceCompare ( *s*, *t*, *op* ) | Comparisons, SeqOps
 25 Sequences > 25.5 Common sequence operations > 25.5.4 Mutable sequence operations | Lists
 26 Mappings and Sets | Dicts, Sets
-26 Mappings and Sets > 26.1 The `dict` type | = sections
+26 Mappings and Sets > 26.1 The `dict` type | Dicts, BuiltinsScope
 26 Mappings and Sets > 26.1 The `dict` type > 26.1.1 dict ( [ *source* ], **kwargs ) | DictMethods, KeywordHashes
 26 Mappings and Sets > 26.1 The `dict` type > 26.1.2 Operations | DictMethods, Dicts, Containers
 26 Mappings and Sets > 26.1 The `dict` type > 26.1.3 Methods | DictMethods, Dicts

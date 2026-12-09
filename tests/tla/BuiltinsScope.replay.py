@@ -93,7 +93,7 @@ def built(p):
 def keyed(p):
     calls = []
 
-    class Key:
+    class Key(str if p["key"] == "str" else object):
         def __hash__(self):
             return hash("len")
 
@@ -114,7 +114,7 @@ def keyed(p):
 
     names = vars(builtins)
     original = names.pop("len")
-    names[Key()] = original
+    names[Key("len") if p["key"] == "str" else Key()] = original
     try:
         value = {"callee": callee, "argument": argument, "twice": twice}[p["where"]]([1, 2])
         seen = list(calls)

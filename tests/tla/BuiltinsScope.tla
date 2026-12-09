@@ -27,7 +27,8 @@
 (* raises the NameError in the body's frame C, which the outcome names     *)
 (* with the innermost frame of the traceback. A keyed                      *)
 (* program replaces the builtins module's len key by an object of its hash *)
-(* whose Python __eq__, which may loop, counts its calls, then calls a     *)
+(* (a plain object, or a str subclass spelling len) whose Python __eq__,   *)
+(* which may loop, counts its calls, then calls a                          *)
 (* function that reads len as a call's callee, as an argument, or twice:   *)
 (* each read compares once, and the outcome is the value and the count.    *)
 (***************************************************************************)
@@ -37,7 +38,7 @@ Programs == [part : {"lookup"}, builtins : {"absent", "module", "custom", "empty
              name : {"len", "added", "import"}]
             \cup [part : {"insert"}]
             \cup [part : {"builder"}, lacking : BOOLEAN, keyed : BOOLEAN, nameless : BOOLEAN]
-            \cup [part : {"keyed"}, where : {"callee", "argument", "twice"}]
+            \cup [part : {"keyed"}, where : {"callee", "argument", "twice"}, key : {"object", "str"}]
 
 VARIABLES program, outcome
 vars == <<program, outcome>>

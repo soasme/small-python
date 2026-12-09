@@ -2638,8 +2638,10 @@ static ALWAYS_INLINE Name operand_name(NameOperand *n) {
     if (!n->len) { n->len = strlen(n->text); n->hash = text_hash(n->text, n->len); }
     return (Name){n->text, n->len, n->hash};
 }
+static SPYValue *rich_function(SPYContext *, SPYValue *, SPYValue *, int);
+static SPYValue *instance_dict(SPYContext *, SPYValue *);
 static NO_INLINE int key_names(SPYValue *env, SPYValue *key, Name name) {
-    if (key->type != SPY_STRING && !(key = builtin_value(env->ctx, key, SPY_STRING))) return 0;
+    if (key->type != SPY_STRING && (rich_function(env->ctx, key, key, R_EQ) || !(key = builtin_value(env->ctx, key, SPY_STRING)))) return 0;
     return key->as.string.len == name.len && !memcmp(key->as.string.data, name.text, name.len);
 }
 static NO_INLINE Entry *env_probe(SPYValue *env, Name name) {
@@ -2963,7 +2965,10 @@ static SPYValue *name_dict(SPYValue *e) {
 }
 static int name_compares(SPYContext *c, SPYValue *dict, Name name) {
     SPYValue *map = local_value(dict, name) ? NULL : dictionary_value(c, dict);
-    for (size_t i = 0; map && i < map->as.map.len; i++) if (!builtin_value(c, map_items(map)[i].key, SPY_STRING)) return 1;
+    for (size_t i = 0; map && i < map->as.map.len; i++) {
+        SPYValue *key = map_items(map)[i].key;
+        if (!builtin_value(c, key, SPY_STRING) || rich_function(c, key, key, R_EQ)) return 1;
+    }
     return 0;
 }
 static SPYValue *name_walk(SPYContext *c, Machine *m, SPYValue *env, SPYValue *e, Name name, int annotation, int looked, SPYValue *v,
@@ -3201,7 +3206,8 @@ static int name_bind(SPYContext *c, SPYValue *env, Name name, SPYValue *v) {
     }
     SPYValue *key = env->type == SPY_INSTANCE && c->attribute_name ? attribute_key(c, name.text, name.len) : name_key(c, name, symbol);
     if (!key) return -1;
-    int status = own ? map_set_hash(c, env, key, v, name.hash) : set_index(c, namespace, key, v);
+    if (own && env->type == SPY_INSTANCE && key->type != SPY_STRING && rich_function(c, key, key, R_EQ)) release(env = instance_dict(c, env));
+    int status = !env ? -1 : own ? map_set_hash(c, env, key, v, name.hash) : set_index(c, namespace, key, v);
     release(key);
     return status;
 }
@@ -11748,6 +11754,7 @@ static NO_INLINE int iterated_python(SPYContext *c, SPYValue *x, SPYValue *y) {
     return 0;
 }
 static SPYValue *rich_function(SPYContext *, SPYValue *, SPYValue *, int);
+static SPYValue *instance_dict(SPYContext *, SPYValue *);
 static SPYValue *rich_reflection(SPYContext *, SPYValue *, SPYValue *, int);
 static NO_INLINE int values_python(SPYContext *c, SPYValue *x, SPYValue *y) {
     SPYValue *map = view_map(y);
@@ -21850,11 +21857,13 @@ static NO_INLINE int setter_called(SPYContext *c, SPYValue *object, AttributeOpe
     c->entering_init = function; c->fallback = spy_retain(descriptor);
     return 1;
 }
+static int dict_collides(SPYContext *, SPYValue *, const char *);
 static NO_INLINE SPYValue *name_mapping(SPYContext *c, SPYValue *env, Name name) {
     if (env->type != V_ENV) return NULL;
     env = symbol_env(c, env, name, scope_find(env->as.map.scope, name));
     SPYValue *namespace = env->type == V_ENV && env->as.map.flags != ENV_FORWARD && env->as.map.flags != 3 ? namespace_map(env) : env;
-    return namespace != env && namespace_function(c, namespace, "__setitem__") ? namespace : NULL;
+    return namespace != env && (namespace_function(c, namespace, "__setitem__") ||
+                                (namespace->type == SPY_DICT && eq_keyed(namespace) && dict_collides(c, namespace, name.text))) ? namespace : NULL;
 }
 static int store_slow(SPYContext *c, Frame *f, size_t line, NameOperand *name, SPYValue *value, int calls) {
     if (calls ? !quiet(c, f) && tick_full(c, f, line, TICK_DEFER) < 0 : tick(c, f, line)) return -1;
@@ -34160,8 +34169,10 @@ static SPYValue *name_deleted(SPYContext *c, Machine *m, SPYValue *state, SPYVal
 static NO_INLINE SPYValue *name_delete(SPYContext *c, Machine *m, Frame *f, NameOperand *n) {
     SPYValue *owner = binding_env(c, f->env, name_of(n->text)), *namespace = owner->as.map.namespace;
     SPYValue *function = namespace && namespace->type != SPY_DICT && owner->as.map.flags != 3 ? namespace_function(c, namespace, "__delitem__") : NULL;
-    if (!function) return name_unbind(c, f, n) ? NULL : spy_none(c);
+    int collides = !function && namespace && namespace->type == SPY_DICT && eq_keyed(namespace) && dict_collides(c, namespace, n->text);
+    if (!function && !collides) return name_unbind(c, f, n) ? NULL : spy_none(c);
     SPYValue *name = spy_string(c, n->text, strlen(n->text));
+    if (name && collides) return map_storek(c, m, namespace, namespace, name, NULL, name_deleted, name);
     return name ? methodk(c, m, function, 2, (SPYValue *[]){spy_retain(namespace), spy_retain(name)}, name_deleted, name) : NULL;
 }
 static NO_INLINE SPYValue *name_load(SPYContext *c, Machine *m, Frame *f, NameOperand *n) {

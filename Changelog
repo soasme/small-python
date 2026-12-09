@@ -3,6 +3,8 @@ Unreleased (0.11.2):
 - a special method held as an instance whose __call__ is a descriptor,
   property, static or class method, or a property of a plain class, pauses
 - storing new names in a class body costs about 3% fewer instructions again
+- reading, assigning and deleting an attribute or global name whose namespace
+  holds an equal str subclass key calls that key's own __eq__, as CPython
 
 2026-12-09 0.11.1:
 
