@@ -9,6 +9,22 @@ class Name(str):
     pass
 
 
+# The name of spelling "hashed": the lookups call its Python __hash__ and __eq__.
+hashes = 0
+
+
+class Hashed(str):
+    def __hash__(self):
+        global hashes
+        hashes += 1
+        return str.__hash__(self)
+
+    def __eq__(self, other):
+        for _ in ():
+            pass
+        return str.__eq__(self, other)
+
+
 name = None
 
 
@@ -126,6 +142,14 @@ def make(kind, getattr, hook):
 
 
 def perform(o, op):
+    global hashes
+    hashes = 0
+    actual = attempt(o, op)
+    # With no __getattribute__ hook the class lookup hashes a "hashed" name.
+    return "unhashed" if type(name) is Hashed and not hooked and op != "new" and not hashes else actual
+
+
+def attempt(o, op):
     try:
         if op == "get":
             return o.a if name is None else getattr(o, name)
@@ -159,7 +183,8 @@ for walk in walks():
     o = make(start["kind"], start["getattr"], start["hook"])
     if start["keyed"] and start["kind"] != "slot":
         object.__getattribute__(o, "__dict__")[Unequal()] = Value("unequal")
-    name = Name("a") if start["spelling"] == "named" else None
+    name = {"named": Name, "hashed": Hashed}.get(start["spelling"], lambda n: None)("a")
+    hooked = start["hook"] != "none"
     recent = []
     for state in steps:
         actual = perform(o, state["op"])

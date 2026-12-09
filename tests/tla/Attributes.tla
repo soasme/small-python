@@ -30,7 +30,8 @@
 (* or 'v2'), and del o.a; `stored` is what o's                             *)
 (* __dict__ or slot holds for a. Each is spelled with the attribute        *)
 (* (spelling "attr") or by getattr, setattr and delattr given an instance  *)
-(* n of a str subclass (spelling "named"), which answers alike: n itself   *)
+(* n of a str subclass (spelling "named"), or of one with a Python        *)
+(* __hash__ and __eq__ (spelling "hashed"), which answers alike: n itself  *)
 (* is the name __getattribute__ and __getattr__ receive, the name of       *)
 (* getattr's AttributeError, and the key o.__dict__ binds. When keyed,    *)
 (* o's __dict__ holds, before any step, a key of a's hash that is not      *)
@@ -49,7 +50,7 @@ Hooks == {"none", "pass", "super", "refuse", "bound", "boundrefuse", "twice", "b
 \* The class's __getattr__: none, a function, or a property giving one.
 Getattrs == {"none", "function", "descriptor"}
 
-Spellings == {"attr", "named"}
+Spellings == {"attr", "named", "hashed"}
 
 VARIABLES kind, getattr, hook, spelling, keyed, stored, op, result
 vars == <<kind, getattr, hook, spelling, keyed, stored, op, result>>

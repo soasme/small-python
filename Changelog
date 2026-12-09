@@ -5,6 +5,8 @@ Unreleased (0.11.2):
 - storing new names in a class body costs about 3% fewer instructions again
 - reading, assigning and deleting an attribute or global name whose namespace
   holds an equal str subclass key calls that key's own __eq__, as CPython
+- getattr, setattr, delattr and hasattr given a str subclass name with its own
+  __hash__ or __eq__ call them as CPython; setattr on a module keeps that name
 
 2026-12-09 0.11.1:
 

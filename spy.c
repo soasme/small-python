@@ -13905,7 +13905,7 @@ static SPYValue *attribute_value(SPYContext *c, SPYValue *v, const char *name) {
             spy_release(dict); return proxy;
         }
         SPYValue *held = value ? spy_retain(value) : NULL;
-        value = name_local(v, name);
+        value = searched ? NULL : name_local(v, name);
         if (value) { spy_release(held); return v->type == SPY_CLASS ? descriptor_get(c, value, NULL, v) : spy_retain(value); }
         value = instance_dict_search(c, v, name);
         if (value || c->error_type[0]) { spy_release(held); return value; }
@@ -14205,7 +14205,7 @@ static SPYValue *instance_getter(SPYContext *c, SPYValue *v, SPYValue *owner, co
         return property_enters(descriptor) ? spy_retain(descriptor) : NULL;
     }
     if (!((get && get_function(c, kind)) || (kind && super_binds(c, descriptor))) ||
-        !((data = class_lookup(kind, "__set__") || class_lookup(kind, "__delete__")) || !name_local(v, name)))
+        !((data = class_lookup(kind, "__set__") || class_lookup(kind, "__delete__")) || v == c->searched || !name_local(v, name)))
         return NULL;
     spy_retain(descriptor);
     if (!data && ((*own = instance_dict_search(c, v, name)) || c->error_type[0])) { spy_release(descriptor); return NULL; }
@@ -14267,19 +14267,21 @@ static NO_INLINE SPYValue *attribute_step(SPYContext *c, SPYValue *v, const char
     return NULL;
 }
 static int dict_collides(SPYContext *c, SPYValue *dict, const char *name);
+static SPYValue *attribute_class(SPYContext *c, SPYValue *v) { return v->type == SPY_INSTANCE ? v->as.map.parent : value_class(c, v); }
 static NO_INLINE int dict_reads(SPYContext *c, SPYValue *v, const char *name) {
     SPYValue *dict = dictionary_value(c, v->as.map.namespace);
-    return dict && v != c->searched && eq_keyed(dict) && strcmp(name, "__dict__") && !data_descriptor_get(instance_lookup(v->as.map.parent, name)) &&
+    return dict && v != c->searched && eq_keyed(dict) && strcmp(name, "__dict__") && !data_descriptor_get(instance_lookup(attribute_class(c, v), name)) &&
            !name_local(v, name) && dict_collides(c, dict, name);
 }
 static NO_INLINE int dict_searches(SPYContext *c, SPYValue *v, const char *name) {
-    SPYValue *definition = class_lookup(v->as.map.parent, "__getattribute__");
+    SPYValue *definition = v->type == SPY_MODULE ? NULL : class_lookup(v->as.map.parent, "__getattribute__");
     return (!definition || default_hook(definition, B_OBJECT_GETATTRIBUTE, B_TYPE_GETATTRIBUTE)) && dict_reads(c, v, name);
 }
 static NO_INLINE int dict_stores(SPYContext *c, SPYValue *v, const char *name) {
-    SPYValue *dict = v->type == SPY_INSTANCE && v->as.map.namespace ? dictionary_value(c, v->as.map.namespace) : NULL;
-    return dict && eq_keyed(dict) && strcmp(name, "__dict__") && strcmp(name, "__class__") &&
-           !data_descriptor(instance_lookup(v->as.map.parent, name)) && dict_collides(c, dict, name);
+    SPYValue *namespace = v->type == SPY_INSTANCE || v->type == SPY_MODULE ? v->as.map.namespace : NULL;
+    SPYValue *dict = namespace && eq_keyed(namespace) ? dictionary_value(c, namespace) : NULL;
+    return dict && strcmp(name, "__dict__") && strcmp(name, "__class__") &&
+           !data_descriptor(instance_lookup(attribute_class(c, v), name)) && dict_collides(c, dict, name);
 }
 static int dict_collides(SPYContext *c, SPYValue *dict, const char *name) {
     SPYValue *key = spy_string(c, name, strlen(name)), *storage = namespace_map(dict);
@@ -14295,7 +14297,7 @@ static int dict_collides(SPYContext *c, SPYValue *dict, const char *name) {
 }
 enum { SEARCH_OBJECT, SEARCH_DICT, SEARCH_KEY, SEARCH_CLASS, SEARCH_HOOK, SEARCH_KEPT };
 static NO_INLINE SPYValue *search_begin(SPYContext *c, Machine *m, SPYValue *v, const char *name, SPYValue *kept, Continuation k) {
-    SPYValue *cls = v->as.map.parent, *dict = dictionary_value(c, v->as.map.namespace), *key = spy_string(c, name, strlen(name));
+    SPYValue *cls = attribute_class(c, v), *dict = dictionary_value(c, v->as.map.namespace), *key = spy_string(c, name, strlen(name));
     SPYValue *before = instance_lookup(cls, name), *hook = class_lookup(cls, "__getattr__"), *state = NULL;
     int64_t hash;
     if (dict && key && !hash_value(c, key, &hash))
@@ -14343,9 +14345,15 @@ static HOT SPYValue *operand_attribute(SPYContext *c, SPYValue *v, AttributeOper
         c->annotating = 2;
         return NULL;
     }
-    if (calls && v->type == SPY_MODULE && UNLIKELY(c->lazy_modules != NULL) && lazy_pending(c, v, at->name->text)) {
-        c->annotating = 4;
-        return NULL;
+    if (calls && v->type == SPY_MODULE) {
+        if (UNLIKELY(c->lazy_modules != NULL) && lazy_pending(c, v, at->name->text)) {
+            c->annotating = 4;
+            return NULL;
+        }
+        if (UNLIKELY(eq_keyed(v)) && dict_searches(c, v, at->name->text)) {
+            c->annotating = 2;
+            return NULL;
+        }
     }
     return calls ? attribute_step(c, v, at->name->text) : attribute(c, v, at->name->text);
 }
@@ -21830,7 +21838,8 @@ static ALWAYS_INLINE int store_calls(SPYContext *c, SPYValue *object, SPYValue *
     return store_hooked(c, object, key, value);
 }
 static SPYValue *descriptor_setter(SPYContext *c, SPYValue *owner, const char *name, SPYValue **descriptor, int deleting) {
-    if (!data_descriptor(*descriptor = instance_lookup(owner, name))) return NULL;
+    *descriptor = c->searched && c->searched->as.map.parent == owner ? c->searched_class : instance_lookup(owner, name);
+    if (!data_descriptor(*descriptor)) return NULL;
     SPYValue *p = (*descriptor)->type == SPY_INSTANCE ? builtin_value(c, *descriptor, SPY_PROPERTY) : NULL;
     if (p && builtin_base(c, *descriptor, deleting ? "__delete__" : "__set__", NULL)) *descriptor = p;
     SPYValue *function = (*descriptor)->type == SPY_PROPERTY ? (deleting ? (*descriptor)->as.property.del : (*descriptor)->as.property.set) :
@@ -30416,6 +30425,10 @@ static NO_INLINE void next_unwrapped(SPYContext *c, SPYValue *callee, size_t arg
     SPYValue *base = argc <= 2 && is_builtin(callee, B_NEXT) ? iterator_base(c, argv[0]) : NULL;
     if (base) { spy_retain(base); spy_release(argv[0]); argv[0] = base; }
 }
+static int named_routes(SPYContext *, SPYValue *, SPYValue *, int, int);
+static ALWAYS_INLINE int named_hashes(SPYContext *c, SPYValue *v, SPYValue *name, int deleting, int setting) {
+    return UNLIKELY(name->type != SPY_STRING) && named_routes(c, v, name, deleting, setting);
+}
 static NO_INLINE SPYValue *stack_call(SPYContext *c, Machine *m, Instruction *ins, SPYValue **env) {
     size_t argc = (size_t)(ins->arg & CALL_COUNT);
     SPYValue **argv = &m->stack[m->len - argc], *callee = argv[-1], *result;
@@ -30564,9 +30577,9 @@ again:
             return NULL;
         }
     }
-    if (argc > 1 && (setter_object(argv[0]) || (argc == 3 && bases_named(argv[0], argv[1]))) && callee->type == SPY_NATIVE && callee->as.native.call == builtin &&
+    if (argc > 1 && callee->type == SPY_NATIVE && callee->as.native.call == builtin &&
         callee->as.native.data == (void *)(intptr_t)(argc == 3 ? B_SETATTR : argc == 2 ? B_DELATTR : -1) &&
-        attribute_named(c, argv[1]))
+        (setter_object(argv[0]) || (argc == 3 && bases_named(argv[0], argv[1])) || named_hashes(c, argv[0], argv[1], argc == 2, 1)) && attribute_named(c, argv[1]))
         return setattr_call(c, m, argc, env);
     if (!convert && argc == 2 && (argv[1]->type == SPY_INSTANCE || (argv[1]->type == SPY_CLASS && argv[1]->as.map.meta)) && (convert = check_method(c, callee, argv, found))) {
         release(callee);
@@ -33438,13 +33451,27 @@ static SPYValue *map_findk(SPYContext *c, Machine *m, SPYValue *map, SPYValue *k
     if (rich_function(c, candidate, key, R_EQ) || rich_reflection(c, key, candidate, R_EQ)) return equalk(c, m, candidate, key, map_compared, state);
     return comparek(c, m, spy_retain(candidate), spy_retain(key), R_EQ, map_compared, state);
 }
+static void own_missing(SPYContext *c, SPYValue **items) {
+    SPYValue *saved = c->attribute_name;
+    const char *name = builtin_value(c, items[2], SPY_STRING)->as.string.data;
+    c->attribute_name = items[2];
+    missing_attribute(c, items[0], name);
+    attribute_failed(c, items[0], name);
+    c->attribute_name = saved;
+}
+static void own_failed(SPYContext *c, SPYValue **items) {
+    if (items[0] == items[1] || !error_is(c, "KeyError")) return;
+    spy_clear_error(c);
+    own_missing(c, items);
+}
 static SPYValue *own_stored(SPYContext *c, Machine *m, SPYValue *state, SPYValue *result) {
     SPYValue **items = state->as.seq.items, *storage = namespace_map(items[1]);
+    if (!result) own_failed(c, items);
     ptrdiff_t i = result ? (ptrdiff_t)result->as.integer_data.small : -1;
     int status = -1;
     if (result && items[3] != c->unbound) status = map_put(c, storage, i, items[2], items[3], items[4]->as.integer_data.small);
     else if (result && i < 0 && items[0] == items[1]) missing_key(c, items[2]);
-    else if (result && i < 0) missing_attribute(c, items[0], builtin_value(c, items[2], SPY_STRING)->as.string.data);
+    else if (result && i < 0) own_missing(c, items);
     else if (result) {
         Entry old = map_remove(storage, (size_t)i);
         spy_release(old.key); spy_release(old.value);
@@ -33460,6 +33487,7 @@ static SPYValue *own_hashed(SPYContext *c, Machine *m, SPYValue *state, SPYValue
     int64_t hash;
     if (!result || hash_result(c, result, &hash) || !(spy_release(items[4]), items[4] = int_value(c, hash))) {
         hash_failed(c, items[1], items[2]);
+        own_failed(c, items);
         Continuation k;
         SPYValue *ctx = k_take(c, state, &k);
         return k(c, m, ctx, NULL);
@@ -33478,7 +33506,9 @@ static SPYValue *map_storek(SPYContext *c, Machine *m, SPYValue *object, SPYValu
     return map_findk(c, m, dict, key, hash, map_cursor(namespace_map(dict), hash), own_stored, state);
 }
 static SPYValue *own_storek(SPYContext *c, Machine *m, SPYValue *object, SPYValue *key, SPYValue *value, Continuation k, SPYValue *ctx) {
-    return map_storek(c, m, object, dictionary_value(c, object->as.map.namespace), key, value, k, ctx);
+    SPYValue *namespace = instance_dict(c, object), *dict = namespace ? dictionary_value(c, namespace) : NULL;
+    spy_release(namespace);
+    return dict ? map_storek(c, m, object, dict, key, value, k, ctx) : k(c, m, ctx, NULL);
 }
 static SPYValue *map_compared(SPYContext *c, Machine *m, SPYValue *state, SPYValue *result) {
     SPYValue **items = state->as.seq.items, *map = spy_retain(items[0]), *key = spy_retain(items[1]), *storage = namespace_map(map);
@@ -34946,14 +34976,101 @@ static SPYValue *getattr_annotated(SPYContext *c, Machine *m, SPYValue *ctx, SPY
     spy_release(ctx);
     return value;
 }
+enum { NAMED_OBJECT, NAMED_NAME, NAMED_AT, NAMED_CLASS, NAMED_KEPT, NAMED_HASH };
+static int named_key(SPYContext *c, SPYValue *name) {
+    return name->type != SPY_STRING && (hash_function(c, name) || rich_function(c, name, name, R_EQ));
+}
+static NO_INLINE int named_routes(SPYContext *c, SPYValue *v, SPYValue *name, int deleting, int setting) {
+    if ((v->type != SPY_INSTANCE && v->type != SPY_MODULE) || v == c->searched || !named_key(c, name)) return 0;
+    SPYValue *hook = v->type == SPY_MODULE ? NULL : class_lookup(v->as.map.parent, setting ? deleting ? "__delattr__" : "__setattr__" : "__getattribute__");
+    return !hook || (!setting ? default_hook(hook, B_OBJECT_GETATTRIBUTE, B_TYPE_GETATTRIBUTE) :
+                     deleting ? default_hook(hook, B_OBJECT_DELATTR, B_TYPE_DELATTR) : default_hook(hook, B_OBJECT_SETATTR, B_TYPE_SETATTR));
+}
+static SPYValue *named_probe(SPYContext *, Machine *, SPYValue *, SPYValue *);
+static SPYValue *named_hash(SPYContext *c, Machine *m, SPYValue *state, Continuation k) {
+    SPYValue *name = state->as.seq.items[NAMED_NAME], *function = hash_function(c, name);
+    int64_t hash = 0;
+    if (function) return callk(c, m, function, 1, (SPYValue *[]){spy_retain(hash_self(name))}, k, state);
+    hash_value(c, name, &hash);
+    return k(c, m, state, int_value(c, hash));
+}
+static SPYValue *named_begin(SPYContext *c, Machine *m, SPYValue *v, SPYValue *name, SPYValue *kept) {
+    SPYValue *state = spy_tuple(c, 6, (SPYValue *[]){v, name, c->unbound, c->unbound, kept, c->unbound});
+    return state ? named_hash(c, m, state, named_probe) : NULL;
+}
+static SPYValue *getattr_searched(SPYContext *, Machine *, SPYValue *, SPYValue *);
+static NO_INLINE SPYValue *setattr_call(SPYContext *, Machine *, size_t, SPYValue **);
+static SPYValue *named_found(SPYContext *c, Machine *m, SPYValue *state, SPYValue *hashed) {
+    SPYValue **items = state->as.seq.items, *v = items[NAMED_OBJECT], *env = NULL, *value;
+    SPYValue *hook = class_lookup(attribute_class(c, v), "__getattr__");
+    SPYValue *search = spy_tuple(c, 6, (SPYValue *[]){v, v, items[NAMED_NAME], items[NAMED_CLASS], hook ? hook : c->unbound, items[NAMED_KEPT]});
+    int64_t hash;
+    SPYValue *dict = search && hashed ? instance_dict(c, v) : NULL;
+    if (dict && hash_result(c, spy_retain(hashed), &hash)) hash_failed(c, dictionary_value(c, dict), items[NAMED_NAME]), spy_release(search), search = NULL;
+    spy_release(dict);
+    if (!search || (hashed && !dict)) { spy_release(search); spy_release(state); return NULL; }
+    if (hashed) {
+        spy_release(state);
+        return map_findk(c, m, v, search->as.seq.items[SEARCH_KEY], hash, map_cursor(namespace_map(v), hash), getattr_searched, search);
+    }
+    if (items[NAMED_KEPT]->type == SPY_BOOL) {
+        spy_release(state);
+        return getattr_searched(c, m, search, int_value(c, -1));
+    }
+    searched_go(c, search);
+    value = setattr_call(c, m, (size_t)items[NAMED_KEPT]->as.integer_data.small, &env);
+    searched_go(c, NULL);
+    spy_release(search); spy_release(state);
+    if (value == c->types[SPY_STRING]) {
+        spy_release(value); value = NULL;
+        c->k_fn = spy_retain(c->entering_init); c->k_env = env; c->k = NULL; c->k_ctx = NULL; c->k_kind = CALL_STORE;
+    }
+    return value;
+}
+static SPYValue *named_probed(SPYContext *c, Machine *m, SPYValue *state, SPYValue *result) {
+    SPYValue **items = state->as.seq.items, *mro = attribute_class(c, items[NAMED_OBJECT])->as.map.mro;
+    size_t at = (size_t)items[NAMED_AT]->as.integer_data.small;
+    ptrdiff_t i = result ? (ptrdiff_t)result->as.integer_data.small : -1;
+    spy_release(result);
+    if (!result) spy_clear_error(c), at = mro->as.seq.len;
+    else if (i >= 0) {
+        spy_release(items[NAMED_CLASS]);
+        items[NAMED_CLASS] = spy_retain(namespace_map(mro->as.seq.items[at])->as.map.items[i].value);
+        at = mro->as.seq.len;
+    }
+    spy_release(items[NAMED_AT]);
+    items[NAMED_AT] = int_value(c, (int64_t)at + 1);
+    return named_probe(c, m, state, NULL);
+}
+static SPYValue *named_probe(SPYContext *c, Machine *m, SPYValue *state, SPYValue *result) {
+    SPYValue **items = state->as.seq.items, *mro = attribute_class(c, items[NAMED_OBJECT])->as.map.mro, *name = items[NAMED_NAME];
+    int64_t hash;
+    if (result || c->error_type[0]) {
+        int failed = !result || hash_result(c, result, &hash);
+        if (failed) spy_clear_error(c);
+        else items[NAMED_HASH] = int_value(c, hash);
+        spy_release(items[NAMED_AT]);
+        items[NAMED_AT] = int_value(c, failed ? (int64_t)mro->as.seq.len : 0);
+    }
+    size_t at = (size_t)items[NAMED_AT]->as.integer_data.small;
+    if (at < mro->as.seq.len) {
+        hash = items[NAMED_HASH]->as.integer_data.small;
+        SPYValue *cls = mro->as.seq.items[at];
+        return map_findk(c, m, cls, name, hash, map_cursor(namespace_map(cls), hash), named_probed, state);
+    }
+    if (items[NAMED_KEPT]->type != SPY_BOOL || !instance_has_dict(items[NAMED_OBJECT]) || data_descriptor_get(items[NAMED_CLASS] == c->unbound ? NULL : items[NAMED_CLASS]))
+        return named_found(c, m, state, NULL);
+    return named_hash(c, m, state, named_found);
+}
 static NO_INLINE SPYValue *getattr_named(SPYContext *c, Machine *m, int defaulted, SPYValue **env, const char *text) {
     size_t n = 3 + (size_t)defaulted;
     SPYValue **slots = &m->stack[m->len - n], *v = slots[1], *name = slots[2], *method = NULL, *function, *argv[4] = {v, NULL, NULL}, *fallback = NULL;
     SPYValue *described = NULL;
     size_t argc = 1;
+    if (named_hashes(c, v, name, 0, 0)) return named_begin(c, m, v, name, c->booleans[defaulted]);
     int kind = plain_instance(v) && v != c->searched ? instance_access(c, v->as.map.parent, text, &method) & ATTR_READ : ATTR_SLOW;
     SPYValue *own = kind == ATTR_OWN ? name_local(v, text) : NULL;
-    if (!own && kind != ATTR_PROPERTY && v->type == SPY_INSTANCE && UNLIKELY(v->as.map.namespace) && dict_searches(c, v, text))
+    if (!own && kind != ATTR_PROPERTY && (v->type == SPY_INSTANCE || v->type == SPY_MODULE) && UNLIKELY(v->as.map.namespace) && dict_searches(c, v, text))
         return search_begin(c, m, v, text, c->booleans[defaulted], getattr_searched);
     SPYValue *annotate = UNLIKELY(annotated_type(v)) && !strcmp(text, "__annotations__") ? annotate_pending(c, v) : NULL;
     if (annotate) {
@@ -35022,8 +35139,13 @@ static NO_INLINE SPYValue *getattr_call(SPYContext *c, Machine *m, int defaulted
     return result;
 }
 static NO_INLINE SPYValue *setattr_call(SPYContext *c, Machine *m, size_t argc, SPYValue **env) {
-    SPYValue **slots = &m->stack[m->len - argc - 1], *descriptor, *saved = c->attribute_name;
+    SPYValue **slots = &m->stack[m->len - argc - 1], *descriptor = NULL, *saved = c->attribute_name;
     const char *name = builtin_value(c, slots[2], SPY_STRING)->as.string.data;
+    if (named_hashes(c, slots[1], slots[2], argc == 2, 1)) {
+        SPYValue *kept = int_value(c, (int64_t)argc), *result = kept ? named_begin(c, m, slots[1], slots[2], kept) : NULL;
+        spy_release(kept);
+        return result;
+    }
     c->attribute_name = slots[2];
     SPYValue *function = setter_object(slots[1]) ? setter_function(c, slots[1], name, &descriptor, argc == 2) : NULL;
     if (function && function != descriptor && !machine_function(c, function)) {
@@ -35042,7 +35164,7 @@ static NO_INLINE SPYValue *setattr_call(SPYContext *c, Machine *m, size_t argc, 
         release_all(argc + 1, slots);
         return result;
     }
-    if (!function && !c->error_type[0] && dict_stores(c, slots[1], name)) {
+    if (!function && !c->error_type[0] && ((slots[1] == c->searched && !data_descriptor(descriptor) && instance_has_dict(slots[1])) || dict_stores(c, slots[1], name))) {
         SPYValue *result = own_storek(c, m, slots[1], slots[2], argc == 3 ? slots[3] : NULL, none_returned, NULL);
         c->attribute_name = saved;
         m->len -= argc + 1;
@@ -44277,7 +44399,8 @@ static SPYValue *builtin(SPYContext *c, size_t argc, SPYValue *const *argv, void
         SPYValue *saved = c->attribute_name, *result;
         if (id != B_OBJECT_GETATTRIBUTE && argv[0]->type == SPY_INSTANCE &&
             (result = setter_steps(c, argv[0]->as.map.parent, argv[0], name, id == B_OBJECT_SETATTR ? argv[2] : NULL)) != c->unbound) return result;
-        if (id != B_OBJECT_GETATTRIBUTE && step_machine(c) && !c->error_type[0] && dict_stores(c, argv[0], name))
+        if (id != B_OBJECT_GETATTRIBUTE && step_machine(c) && !c->error_type[0] &&
+            (dict_stores(c, argv[0], name) || (instance_has_dict(argv[0]) && named_key(c, argv[1]))))
             return own_storek(c, step_machine(c), argv[0], argv[1], id == B_OBJECT_SETATTR ? argv[2] : NULL, none_returned, NULL);
         c->attribute_name = argv[1];
         if (id == B_OBJECT_GETATTRIBUTE) {
