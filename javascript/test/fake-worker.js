@@ -44,7 +44,7 @@ parentPort.once("message", async ({ inbox }) => {
     parentPort.postMessage(frame);
   };
   await receive();
-  const version = Buffer.from("0.11.0");
+  const version = Buffer.from("0.11.1");
   send([0x40, 0x73, version.length, 0, 0, 0, ...version]);
   await receive();
   if (which === "length over limit") parentPort.postMessage(new Uint8Array([0xff, 0xff, 0xff, 0xff]));

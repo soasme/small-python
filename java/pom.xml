@@ -11,7 +11,7 @@
 
   <groupId>io.github.soasme</groupId>
   <artifactId>small-python-parent</artifactId>
-  <version>0.11.0</version>
+  <version>0.11.1</version>
   <packaging>pom</packaging>
 
   <name>Small Python</name>
