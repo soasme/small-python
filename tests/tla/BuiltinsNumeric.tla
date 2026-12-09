@@ -59,7 +59,7 @@ Cases == {"round_half_even", "round_float_digits", "round_none", "round_keyword_
           "min_key_default", "minmax_python_iter", "min_empty", "max_empty", "min_default_with_many", "min_no_args",
           "min_first_of_equal", "max_mixed", "max_reflected_declined", "minmax_sources", "bin_index", "index_calls", "int_index_calls", "round_index_calls", "round_index_bad", "bin_float", "hex_float_method", "complex_forms",
           "complex_bad_string", "complex_string_second", "float_forms", "float_bad", "text_repr", "text_index", "int_forms",
-          "int_bad_base", "int_base_first", "complex_fallbacks", "complex_parts", "complex_from_number", "int_from_bytes", "int_leading_zero", "int_float_inf", "int_float_nan", "bool_forms", "bool_kw"}
+          "int_bad_base", "int_too_many", "int_base_first", "complex_fallbacks", "complex_parts", "complex_from_number", "int_from_bytes", "int_leading_zero", "int_float_inf", "int_float_nan", "bool_forms", "bool_kw"}
 Programs == [op : Ops, a : {-25, -15, -7, -1, 0, 3, 8, 25, 35}, b : {-3, -1, 0, 2, 5}]
             \cup [case : Cases]
 
@@ -146,6 +146,8 @@ Case(c) ==
       [] c = "text_repr" -> "['could not convert string to float: shown', 'invalid literal for int() with base 16: shown', 'could not convert string to float: array', \"invalid literal for int() with base 10: b'x'\"]"
       [] c = "int_forms" -> "(0, 3, -3, 31, 31, 5, 35, 1)"
       [] c = "int_bad_base" -> "ValueError: int() base must be >= 2 and <= 36, or 0"
+      \* Too many positional arguments: the count given includes the keywords.
+      [] c = "int_too_many" -> "('int() takes at most 2 arguments (4 given)', 'str() takes at most 3 arguments (5 given)')"
       \* The base converts, and is checked, before the value's type is.
       [] c = "int_base_first" -> "(4, 'TypeError', 'ValueError', 3)"
       \* complex() falls back to __float__, then __index__; given two parts it checks both are numbers first.

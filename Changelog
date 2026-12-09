@@ -17,6 +17,8 @@ Unreleased (0.11.2):
   are one expression; five syntax errors span the source CPython reports
 - a not after an operand with no in after it, as in a not b, is reported at
   the token after it
+- int() and str() given too many positional arguments count keyword
+  arguments too in the number given
 
 2026-12-09 0.11.1:
 

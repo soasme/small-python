@@ -46481,7 +46481,7 @@ static SPYValue *builtin_keywords(SPYContext *c, size_t argc, SPYValue *const *a
         case B_INT: {
             static const char *const names[] = {"x", "base"};
             SPYValue *args[2];
-            if (argc > 2) return errorf(c, "TypeError", "int() takes at most 2 arguments (%zu given)", argc);
+            if (argc > 2) return errorf(c, "TypeError", "int() takes at most 2 arguments (%zu given)", argc + (keywords ? keywords->as.map.len : 0));
             if (parse_arguments(c, "int", argc, argv, keywords, names, 2, 0, 1, args)) return NULL;
             if (!args[0]) return spy_error(c, "TypeError", "int() missing string argument");
             return builtin(c, 2, args, (void *)(intptr_t)id);
@@ -46655,7 +46655,8 @@ static SPYValue *type_new(SPYContext *c, size_t argc, SPYValue *const *argv, SPY
         return descriptor_new(c, cls, type, argc - 1, argv + 1, keywords);
     if ((type == SPY_TUPLE || type == SPY_FLOAT || type == SPY_FROZENSET) && replaces(cls, owner, "__init__")) keywords = NULL;
     size_t most = type == SPY_INT ? 2 : type == SPY_STRING ? 3 : SIZE_MAX;
-    if (argc - 1 > most) return errorf(c, "TypeError", "%s() takes at most %zu arguments (%zu given)", type == SPY_INT ? "int" : "str", most, argc - 1);
+    if (argc - 1 > most)
+        return errorf(c, "TypeError", "%s() takes at most %zu arguments (%zu given)", type == SPY_INT ? "int" : "str", most, argc - 1 + (keywords ? keywords->as.map.len : 0));
     SPYValue *base = type == SPY_BYTEARRAY ? bytearray_new(c, "", 0) : mutable_layout(type) ? value_new(c, type) :
         type == SPY_FROZENDICT ? frozendict_construct(c, argc - 1, argv + 1, keywords, 0) :
         builtin_keywords(c, argc - 1, argv + 1, owner->as.map.native - 1, keywords, owner);

@@ -172,6 +172,7 @@ SOURCES = {
                       "def bad(*a):\n    try: return int(*a)\n    except (TypeError, ValueError) as e: return type(e).__name__\n"
                       "result = (int('100', B()), bad(5, B()), bad(5, 99), len(log) + int('1', B()))",
     "int_bad_base": "result = int('10', 1)",
+    "int_too_many": "def m(f):\n    try: f()\n    except TypeError as e: return str(e)\nresult = (m(lambda: int(1, 2, 3, x=1)), m(lambda: str.__new__(str, 1, 2, 3, 4, x=1)))",
     "int_leading_zero": "result = int('010', 0)",
     "int_float_inf": "result = int(float('inf'))",
     "int_float_nan": "result = int(float('nan'))",
