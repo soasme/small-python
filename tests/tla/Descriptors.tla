@@ -36,13 +36,18 @@
 (* read's __get__ raises AttributeError, which the read names: x, and      *)
 (* getattr with a default returns the default and hasattr False; or, when  *)
 (* raises is "fallback", B's __getattr__ returning 'fallback' answers it.  *)
+(* A.x is also read by getattr given a str subclass with a Python          *)
+(* __hash__ (spelling hashed): the metaclass lookup hashes it once, and    *)
+(* the class lookup, which a metaclass data descriptor with __get__        *)
+(* skips, once again.                                                      *)
 (***************************************************************************)
 EXTENDS Naturals, Sequences
 
 Names == {"get", "set", "delete"}
 Ops == {"get", "getattr", "getattrd", "hasattr", "classget", "superget", "direct", "set", "del", "objset", "objdel", "classset", "metaget"}
 Programs == {p \in [methods : SUBSET Names, dict : BOOLEAN, op : Ops, base : {"object", "list"}, raises : {"no", "yes", "fallback"},
-                    get : {"function", "static", "callable"}] :
+                    get : {"function", "static", "callable"}, spelling : {"attr", "hashed"}] :
+                /\ p.spelling = "hashed" => p.op \in {"classget", "metaget"}
                 /\ p.raises # "no" => p.op \in {"get", "getattr", "getattrd", "hasattr"}
                 \* A staticmethod or callable __get__ called directly is not bound to the descriptor.
                 /\ p.get # "function" => p.op # "direct"}
@@ -66,16 +71,19 @@ Get(p) == CASE Data(p) /\ Has(p, "get") -> "get(a, A)"                 \* a data
 Read(p) == IF p.raises # "no" /\ Get(p) = "get(a, A)" THEN (IF p.raises = "fallback" THEN "'fallback'" ELSE "AttributeError x")
            ELSE Get(p)
 
+Hashed(p) == IF p.spelling = "attr" THEN ""
+             ELSE IF p.op = "metaget" /\ Data(p) /\ Has(p, "get") THEN " hashed once" ELSE " hashed twice"
+
 Run(p) ==
     CASE p.op \in {"get", "getattr"} -> Read(p)
       [] p.op = "getattrd" -> IF Read(p) = "AttributeError x" THEN "'dflt'" ELSE Read(p)
       [] p.op = "hasattr" -> IF Read(p) = "AttributeError x" THEN "False" ELSE "True"
-      [] p.op = "classget" -> IF Has(p, "get") THEN "get(None, A)" ELSE "D"
+      [] p.op = "classget" -> (IF Has(p, "get") THEN "get(None, A)" ELSE "D") \o Hashed(p)
       [] p.op = "superget" -> IF Has(p, "get") THEN "get(a, A)" ELSE "D"
-      [] p.op = "metaget" -> CASE Data(p) /\ Has(p, "get") -> "get(A, M)"   \* the metaclass's data descriptor wins
-                               [] p.dict -> "'cls'"                          \* then the class's own attribute
-                               [] Has(p, "get") -> "get(A, M)"
-                               [] OTHER -> "D"
+      [] p.op = "metaget" -> (CASE Data(p) /\ Has(p, "get") -> "get(A, M)"   \* the metaclass's data descriptor wins
+                                [] p.dict -> "'cls'"                          \* then the class's own attribute
+                                [] Has(p, "get") -> "get(A, M)"
+                                [] OTHER -> "D") \o Hashed(p)
       [] p.op = "direct" -> IF Has(p, "get") THEN "get(a, None)" ELSE "AttributeError"
       [] p.op \in {"set", "objset"} -> CASE Has(p, "set") -> "set(a, 1) " \o Dict(p)
                            [] Data(p) -> "AttributeError " \o Dict(p)       \* __delete__ only: no __set__

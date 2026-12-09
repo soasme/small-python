@@ -4,6 +4,8 @@
 # and again for the instance or module namespace, call __eq__ on a hash
 # match, discard errors of the class lookup, keep the name object as the
 # stored key, and turn a KeyError of a store or deletion into AttributeError.
+# On a class, getattr looks the name up in the metaclass, then the class;
+# object.__setattr__ and object.__delattr__ hash it as setattr and delattr do.
 from harness import *
 log = []
 out = []
@@ -92,6 +94,62 @@ step("module read", lambda: m.y)
 step("module getattr", lambda: getattr(m, "y"))
 def module_store(): m.y = 2; return [(type(k).__name__, v) for k, v in vars(m).items() if type(k) is not str]
 step("module store", module_store)
+class No(str):
+    def __hash__(self):
+        log.append("hash")
+        return str.__hash__(self)
+    def __eq__(self, o):
+        log.append("eq")
+        return False
+class Late(str):
+    def __hash__(self):
+        log.append("hash")
+        if len(log) == 2: raise ValueError("second")
+        return str.__hash__(self)
+class Get:
+    def __get__(self, o, t):
+        log.append(("get", o, t.__name__))
+        return 8
+class Meta(type):
+    m = 5
+    @property
+    def mp(cls): return 6
+class E(metaclass=Meta):
+    k = 1
+    g = Get()
+class MG(type):
+    def __getattr__(cls, n):
+        log.append(("getattr", type(n).__name__))
+        return 9
+class H(metaclass=MG): pass
+def class_miss():
+    try: getattr(E, N("z"))
+    except AttributeError as e: return (str(e), type(e.name).__name__, e.obj is E)
+step("class get", lambda: getattr(E, N("k")))
+step("class meta", lambda: getattr(E, N("m")))
+step("class meta property", lambda: getattr(E, N("mp")))
+step("class descriptor", lambda: getattr(E, N("g")))
+step("class native", lambda: getattr(E, N("__name__")))
+step("class miss", class_miss)
+step("class has", lambda: hasattr(E, N("z")))
+step("class eq false", lambda: getattr(E, No("k"), 3))
+step("class late", lambda: getattr(E, Late("k"), 4))
+step("class fallback", lambda: getattr(H, N("z")))
+step("instance class", lambda: getattr(o, N("__class__")) is C)
+class R:
+    @property
+    def p(self): return 5
+    @p.setter
+    def p(self, v): log.append(("set", v))
+    @p.deleter
+    def p(self): log.append("del")
+r = R()
+step("object set descriptor", lambda: object.__setattr__(r, N("p"), 1))
+step("object del descriptor", lambda: object.__delattr__(r, N("p")))
+step("object set", lambda: object.__setattr__(r, N("a"), 1))
+step("object del", lambda: object.__delattr__(r, N("a")))
+step("object del miss", lambda: object.__delattr__(r, N("a")))
+step("object no dict", lambda: object.__setattr__(s, N("t"), 1))
 expected = [
  ('set', None, [('hash', 'a'), ('hash', 'a')]),
  ('key', ['N'], []),
@@ -118,5 +176,22 @@ expected = [
  ('module read', 1, [('eq', 'y', 'str')]),
  ('module getattr', 1, [('eq', 'y', 'str')]),
  ('module store', [('N', 2)], [('eq', 'y', 'str')]),
+ ('class get', 1, [('hash', 'k'), ('hash', 'k'), ('eq', 'k', 'str')]),
+ ('class meta', 5, [('hash', 'm'), ('eq', 'm', 'str'), ('hash', 'm')]),
+ ('class meta property', 6, [('hash', 'mp'), ('eq', 'mp', 'str')]),
+ ('class descriptor', 8, [('hash', 'g'), ('hash', 'g'), ('eq', 'g', 'str'), ('get', None, 'E')]),
+ ('class native', 'E', [('hash', '__name__'), ('eq', '__name__', 'str')]),
+ ('class miss', ("type object 'E' has no attribute 'z'", 'N', True), [('hash', 'z'), ('hash', 'z')]),
+ ('class has', False, [('hash', 'z'), ('hash', 'z')]),
+ ('class eq false', 3, ['hash', 'hash', 'eq']),
+ ('class late', 4, ['hash', 'hash']),
+ ('class fallback', 9, [('hash', 'z'), ('hash', 'z'), ('getattr', 'N')]),
+ ('instance class', True, [('hash', '__class__'), ('eq', '__class__', 'str')]),
+ ('object set descriptor', None, [('hash', 'p'), ('eq', 'p', 'str'), ('set', 1)]),
+ ('object del descriptor', None, [('hash', 'p'), ('eq', 'p', 'str'), 'del']),
+ ('object set', None, [('hash', 'a'), ('hash', 'a')]),
+ ('object del', None, [('hash', 'a'), ('hash', 'a'), ('eq', 'a', 'N')]),
+ ('object del miss', ('AttributeError', "'R' object has no attribute 'a'"), [('hash', 'a'), ('hash', 'a')]),
+ ('object no dict', ('AttributeError', "'S' object has no attribute 't' and no __dict__ for setting new attributes"), [('hash', 't')]),
 ]
 assert_eq(out, expected)

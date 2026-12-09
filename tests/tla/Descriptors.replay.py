@@ -5,7 +5,16 @@ FIELDS = ("program", "outcome")
 CASES = ""  # filled in by tests/tla_check.py, with walks() and states()
 
 
-def read(op, a, A, B, label):
+hashes = []
+
+
+class Hashed(str):
+    def __hash__(self):
+        hashes.append(self)
+        return str.__hash__(self)
+
+
+def read(op, a, A, B, label, spelling):
     if op == "get":
         return label(a.x)
     if op == "getattr":
@@ -14,6 +23,9 @@ def read(op, a, A, B, label):
         return label(getattr(a, "x", "dflt"))
     if op == "hasattr":
         return repr(hasattr(a, "x"))
+    if op in ("classget", "metaget") and spelling == "hashed":
+        hashes.clear()
+        return label(getattr(A, Hashed("x"))) + {1: " hashed once", 2: " hashed twice"}.get(len(hashes), " hashed %d" % len(hashes))
     if op in ("classget", "metaget"):
         return label(A.x)
     if op == "superget":
@@ -71,7 +83,7 @@ def outcome(p):
     op = p["op"]
     try:
         if op in ("get", "getattr", "getattrd", "hasattr", "classget", "superget", "direct", "metaget"):
-            return read(op, a, A, B, label)
+            return read(op, a, A, B, label, p["spelling"])
     except AttributeError as e:
         return "AttributeError x" if p["raises"] == "yes" and e.name == "x" else "AttributeError"
     try:
