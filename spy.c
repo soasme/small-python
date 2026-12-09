@@ -7004,8 +7004,7 @@ static int line_ends_block(Parser *p) {
         kind = p->tokens[i].kind;
         if (kind == '(' || kind == '[' || kind == '{') depth++;
         else if (kind == ')' || kind == ']' || kind == '}') depth--;
-        else if (kind == ':' && !depth)
-            return keyword(p, "case") || (i + 1 < p->len && p->tokens[i + 1].kind == T_NL);
+        else if (kind == ':' && !depth && (keyword(p, "case") || (i + 1 < p->len && p->tokens[i + 1].kind == T_NL))) return 1;
     }
     return 0;
 }
@@ -7372,12 +7371,24 @@ static Node *case_header(Parser *p, Program **guard) {
     if (guard && !(*guard = guard_program(p))) return NULL;
     p->emitting = guard ? *guard : NULL;
     Emitted from = emit_mark(p);
+    size_t condition = p->pos;
     item->b = expression(p, 0);
+    if (item->b && at(p, '=') && named_equals_error(p, condition)) item->b = NULL;
     if (guard && !header_kept(p, item->b, from)) { free_program(*guard); *guard = NULL; }
     return item->b ? item : NULL;
 }
 static Node *match_subject(Parser *p) {
+    size_t item = p->pos;
     Node *subject = expression_items(p, 0, 1);
+    if (subject && at(p, '=')) {
+        for (size_t i = item, depth = 0; i < p->pos; i++) {
+            int kind = p->tokens[i].kind;
+            if (kind == '(' || kind == '[' || kind == '{') depth++;
+            else if (kind == ')' || kind == ']' || kind == '}') depth--;
+            else if (kind == ',' && !depth) item = i + 1;
+        }
+        if (named_equals_error(p, item)) return NULL;
+    }
     return subject && subject->kind == N_STAR ? syntax(p, "invalid syntax") : subject;
 }
 static Node *match_statement(Parser *p) {
@@ -7529,7 +7540,7 @@ static void soft_keyword_error(Parser *p, size_t start) {
         int plain = !strcmp(message, "invalid syntax");
         if (subject && at(p, T_NL)) { syntax_reached(p, "expected ':'"); return; }
         if (subject && (!take(p, ':') || !at(p, T_NL)) && plain && peek(p)->start > error_start) { syntax(p, "invalid syntax"); return; }
-        if (error_is(c, "SyntaxError") && strncmp(c->error_message, "invalid syntax", 14)) return;
+        if (error_is(c, "SyntaxError") && strcmp(c->error_message, "invalid syntax")) return;
         if (!subject && plain && error_is(c, "SyntaxError") && p->error_start > error_start) return;
     } else if (case_header(p, NULL) && at(p, ':')) {
         Token *colon = peek(p);
