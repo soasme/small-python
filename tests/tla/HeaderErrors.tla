@@ -9,12 +9,13 @@
 (* after one with a default (16.7), spanning it; a lambda's bare * before  *)
 (* ** (16.1.1), at the **; with (yield): taking the second with form       *)
 (* (15.5); and async with outside an async function (15.5.2), spanning the *)
-(* statement. The outcome is the message, column and end column.           *)
+(* statement; and a not after an operand without in (18.2.2), at the      *)
+(* token after it. The outcome is the message, column and end column.      *)
 (***************************************************************************)
 EXTENDS Naturals
 
 Programs == {"def_name", "def_bound", "class_name", "alias_equals", "tuple_bound", "spec_constraints", "decorator",
-             "import", "lazy_import", "default_after", "lambda_star", "with_yield", "async_with"}
+             "import", "lazy_import", "default_after", "lambda_star", "with_yield", "async_with", "stray_not"}
 
 VARIABLES program, outcome
 vars == <<program, outcome>>
@@ -32,6 +33,7 @@ Reported(p) == CASE p = "def_name" -> <<"expected '('", 6, 7>>
                  [] p = "lambda_star" -> <<"named parameters must follow bare *", 14, 16>>
                  [] p = "with_yield" -> <<"'yield' outside function", 7, 12>>
                  [] p = "async_with" -> <<"'async with' outside async function", 1, 19>>
+                 [] p = "stray_not" -> <<"invalid syntax", 11, 12>>
 
 Init == program \in Programs /\ outcome = <<"pending", 0, 0>>
 Execute == outcome[1] = "pending" /\ outcome' = Reported(program) /\ UNCHANGED program
@@ -47,5 +49,8 @@ ForcedParen == Done /\ outcome[1] = "expected '('" => program = "def_name"
 Located == Done => outcome[2] < outcome[3] \/ program = "import"
 
 \* Parentheses enclosing no with items begin the single expression of a with.
+\* A not after an operand is consumed as the start of not in.
+NotConsumed == Done /\ program = "stray_not" => outcome[2] = 11
+
 SecondForm == Done /\ program = "with_yield" => outcome[1] = "'yield' outside function"
 =============================================================================

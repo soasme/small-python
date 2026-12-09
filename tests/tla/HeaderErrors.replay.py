@@ -7,7 +7,8 @@ SOURCES = {"def_name": "def f[T U](): pass", "def_bound": "def f[T: a b](): pass
            "alias_equals": "type X[T] 1", "tuple_bound": "def f[*Ts: int | str](): pass",
            "spec_constraints": "def f[**P: (a, b)](): pass", "decorator": "@a b\ndef f(): pass", "import": "import\n",
            "lazy_import": "lazy import\n", "default_after": "def f[T = int, U: str](): pass",
-           "lambda_star": "lambda a, *, **k: 0", "with_yield": "with (yield): pass", "async_with": "async with a: pass"}
+           "lambda_star": "lambda a, *, **k: 0", "with_yield": "with (yield): pass", "async_with": "async with a: pass",
+           "stray_not": "x = a not b"}
 
 
 def outcome(program):

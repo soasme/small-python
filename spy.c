@@ -9774,8 +9774,12 @@ static void invalid_expression_error(Parser *p) {
         }
     }
     if (!message) {
+        Token *before = f ? &p->tokens[f - 1] : NULL;
         spy_error(c, "SyntaxError", "invalid syntax");
         c->line = line; p->error_start = error_start; p->error_end = error_end; p->error_end_zero = zero;
+        if (before && ((before->kind == T_NAME && !reserved(before)) || (before->kind >= T_INT && before->kind <= T_STRING) ||
+                       before->kind == ')' || before->kind == ']' || before->kind == '}') &&
+            token_is(&p->tokens[f], "not") && f + 1 < p->len && !token_is(&p->tokens[f + 1], "in")) error_token(p, &p->tokens[f + 1]);
         return;
     }
     Token *last = &p->tokens[end - 1], *head = &p->tokens[a];

@@ -283,7 +283,7 @@ Contents | - navigation
 18 Error Handling > 18.1 Exceptions > 18.1.4 Uncaught exceptions | Exceptions
 18 Error Handling > 18.2 Syntax errors | = sections
 18 Error Handling > 18.2 Syntax errors > 18.2.1 SyntaxError objects | ConcreteExceptions, Grammar
-18 Error Handling > 18.2 Syntax errors > 18.2.2 Default message | Grammar
+18 Error Handling > 18.2 Syntax errors > 18.2.2 Default message | Grammar, HeaderErrors
 18 Error Handling > 18.2 Syntax errors > 18.2.3 Limits | Grammar
 18 Error Handling > 18.3 Warnings | - the warning machinery is the host hook HostWarn (Annex B)
 18 Error Handling > 18.4 Forbidden extensions | - a constraint on implementations, not a behavior a program can observe

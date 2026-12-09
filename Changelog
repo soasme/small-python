@@ -15,6 +15,8 @@ Unreleased (0.11.2):
   suggests '==' or ':=' as after an if condition
 - with (a, *b):, with (yield): and other parentheses holding no with items
   are one expression; five syntax errors span the source CPython reports
+- a not after an operand with no in after it, as in a not b, is reported at
+  the token after it
 
 2026-12-09 0.11.1:
 
