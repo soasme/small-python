@@ -5077,7 +5077,7 @@ static int rules_star_etc(ParamRules *r) {
     if (take(p, '*')) {
         if (at(p, close) || (at(p, ',') && p->pos + 1 < p->len &&
                              (p->tokens[p->pos + 1].kind == close || p->tokens[p->pos + 1].kind == T_POW)))
-            return r->lambda ? (syntax(p, "named parameters must follow bare *"), -1) : rules_raise(p, start, "named parameters must follow bare *");
+            return r->lambda ? (p->pos += at(p, ','), syntax(p, "named parameters must follow bare *"), -1) : rules_raise(p, start, "named parameters must follow bare *");
         if ((status = rules_param(r, 0)) < 0) return -1;
         if (status && at(p, '=')) return rules_raise(p, p->pos, "var-positional parameter cannot have default value");
         p->pos = start + 1;
@@ -7483,9 +7483,9 @@ static Node *type_params(Parser *p) {
             if (!(param->c = lazy_function(p, param->name.text, value))) return NULL;
             defaults = 1;
         } else if (defaults) {
-            p->ctx->line = param->line;
-            errorf(p->ctx, "SyntaxError", "non-default type parameter '%s' follows default type parameter", source_name(param));
-            return NULL;
+            char message[sizeof(p->ctx->error_message)];
+            snprintf(message, sizeof message, "non-default type parameter '%s' follows default type parameter", source_name(param));
+            return syntax_span(p, first, p->pos, message);
         }
         Token *last = &p->tokens[p->pos - 1];
         param->start = p->tokens[first].start; param->end = last->start + last->len;
@@ -7583,6 +7583,7 @@ static Node *statement(Parser *p) {
          n->kind == N_DELETE || (n->kind == N_ASSIGN && n->op == '=' && n->args))) n->flags |= F_NAMESPACE;
     if (n && same_line) p->future_end = p->tokens[p->pos - 1].start + p->tokens[p->pos - 1].len;
     if (n && !n->spanned) span_block(p, n, (size_t)(first - p->tokens));
+    if (n && (n->kind == N_WITH || n->kind == N_FOR) && p->deferred_start == first->start && token_is(first, "async")) p->deferred_end = n->end;
     if (n && !p->ctx->error_type[0] && parse_children(p, n)) return NULL;
     if (!p->statement_level) {
         if (!future && !(!p->top_statements && n && n->kind == N_EXPR && (n->flags & F_STRING)) && !p->future_closed) {
@@ -7647,11 +7648,17 @@ static Node *statement_body(Parser *p, int emits) {
         int grouped = 0;
         if (at(p, '(')) {
             size_t depth = 0;
+            int named = 0, single = 0;
             for (size_t i = p->pos; i < p->len; i++) {
-                if (p->tokens[i].kind == '(') depth++;
-                if (p->tokens[i].kind == ')' && !--depth) {
-                    grouped = i + 1 < p->len && (p->tokens[i + 1].kind == ':' || p->tokens[i + 1].kind == T_NL);
+                Token *t = &p->tokens[i];
+                if (t->kind == '(' || t->kind == '[' || t->kind == '{') depth++;
+                else if ((t->kind == ')' || t->kind == ']' || t->kind == '}') && !--depth) {
+                    grouped = i + 1 < p->len && (t[1].kind == ':' || t[1].kind == T_NL) && (named || !(single || i == p->pos + 1));
                     break;
+                } else if (depth == 1) {
+                    int first = t[-1].kind == ',' || i == p->pos + 1;
+                    named |= token_is(t, "as");
+                    single |= token_is(t, "for") || (first && (t->kind == '*' || t->kind == T_POW || token_is(t, "yield")));
                 }
             }
             if (grouped) p->pos++;
@@ -7778,7 +7785,10 @@ static Node *statement_body(Parser *p, int emits) {
             size_t except_line = keyword_line(p), except_at = p->pos - 1;
             if (bare) {
                 size_t here = p->pos;
-                p->pos = bare_at; defer(p, "default 'except:' must be last"); p->pos = here;
+                Token *last = &p->tokens[except_at - 1];
+                while (last->kind == T_NL || last->kind == T_DEDENT) last--;
+                if (!p->deferred) p->pos = bare_at, defer(p, "default 'except:' must be last"), p->deferred_end = last->start + last->len;
+                p->pos = here;
                 bare = 0;
             }
 

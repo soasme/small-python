@@ -13,6 +13,8 @@ Unreleased (0.11.2):
   __release_buffer__ runs after the last one, leaving the returned view open
 - a match subject may be a lambda; '=' after a subject or a case guard
   suggests '==' or ':=' as after an if condition
+- with (a, *b):, with (yield): and other parentheses holding no with items
+  are one expression; five syntax errors span the source CPython reports
 
 2026-12-09 0.11.1:
 
