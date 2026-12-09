@@ -4631,7 +4631,7 @@ static Token *peek(Parser *p) {
 static int at(Parser *p, int kind) { return peek(p)->kind == kind; }
 static int keyword(Parser *p, const char *s) {
     Token *t = peek(p);
-    return t->kind == T_NAME && strlen(s) == t->len && !memcmp(s, t->start, t->len);
+    return t->kind == T_NAME && *t->start == *s && !strncmp(s, t->start, t->len) && !s[t->len];
 }
 static int take(Parser *p, int kind) { if (!at(p, kind)) return 0; p->pos++; return 1; }
 static int take_word(Parser *p, const char *s) { if (!keyword(p, s)) return 0; p->pos++; return 1; }
@@ -46628,8 +46628,8 @@ static NO_INLINE SPYValue *getattribute_entered(SPYContext *c, Machine *m, SPYVa
     if (type) descriptor = spy_retain(class_getter(c, v, text->as.string.data));
     else {
         dict = v->as.map.namespace ? dictionary_value(c, v->as.map.namespace) : NULL;
-        if (dict && v != c->searched && !string_keys(c, dict) && !data_descriptor_get(instance_lookup(v->as.map.parent, text->as.string.data)))
-            return dict_reads(c, v, text->as.string.data) ? search_begin(c, m, v, text->as.string.data, name, getattribute_searched) : NULL;
+        if (dict && !data_descriptor_get(instance_lookup(v->as.map.parent, text->as.string.data)) && dict_reads(c, v, text->as.string.data))
+            return search_begin(c, m, v, text->as.string.data, name, getattribute_searched);
         descriptor = instance_getter(c, v, v->as.map.parent, text->as.string.data, &own);
         spy_release(own);
         if (descriptor && super_binds(c, descriptor)) {
