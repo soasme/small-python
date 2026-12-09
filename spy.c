@@ -4631,7 +4631,7 @@ static Token *peek(Parser *p) {
 static int at(Parser *p, int kind) { return peek(p)->kind == kind; }
 static int keyword(Parser *p, const char *s) {
     Token *t = peek(p);
-    return t->kind == T_NAME && *t->start == *s && !strncmp(s, t->start, t->len) && !s[t->len];
+    return t->kind == T_NAME && *t->start == *s && strlen(s) == t->len && !memcmp(s, t->start, t->len);
 }
 static int take(Parser *p, int kind) { if (!at(p, kind)) return 0; p->pos++; return 1; }
 static int take_word(Parser *p, const char *s) { if (!keyword(p, s)) return 0; p->pos++; return 1; }
@@ -18809,7 +18809,7 @@ static SPYValue *function_new(SPYContext *c, Frame *f, Scope *s) {
     const char *name = s->form == N_LAMBDA ? "<lambda>" : s->form == N_COMPREHENSION ? "<genexpr>" : scope_name(s);
     SPYValue *text = spy_string(c, name, strlen(name));
     SPYValue *qualname = qualified_name(c, s);
-    SPYValue *module = name_local(module_env(c, f->env), "__name__");
+    SPYValue *module = local_value(module_env(c, f->env), name_of("__name__"));
     SPYValue *doc = s->form == N_COMPREHENSION || !s->doc ? spy_none(c) : spy_retain(s->doc);
     if (text && qualname && doc && fn->as.function.metadata) {
         name_set(c, fn->as.function.metadata, "__name__", text);
