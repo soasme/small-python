@@ -1,4 +1,4 @@
-Unreleased (0.11.1):
+2026-12-09 0.11.1:
 
 - make builds the engine profile-guided, trained on the specification
   tests: 2-27% faster and about 400 KB larger; CONFIG_PGO=n builds it plain
