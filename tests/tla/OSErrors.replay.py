@@ -22,6 +22,8 @@ SOURCES = {
     "args_kept": "e = OSError(2, 'm', 'f')\nresult = e.args",
     "blocking_written": "e = BlockingIOError(11, 'm', 3)\nresult = (e.characters_written, e.filename)",
     "blocking_unset": "BlockingIOError(11, 'm').characters_written",
+    "blocking_written_index": "class Index:\n    def __index__(self): return 3\ne = BlockingIOError(11, 'm', Index())\nresult = (type(e.args[2]).__name__, e.characters_written)",
+    "unicode_index_args": "class Index:\n    def __index__(self): return 1\ne = UnicodeEncodeError('a', 'ab', Index(), 2, 'r')\nresult = (type(e.args[2]).__name__, e.start)",
     "blocking_written_args": "e = BlockingIOError(11, 'm', 3, 4, 'g')\nresult = (e.args, e.characters_written, e.filename, e.filename2)",
     "blocking_subclass": "class B(BlockingIOError): pass\ne = B(11, 'm', 3)\nresult = (e.args, e.filename, hasattr(e, 'characters_written'))",
     "blocking_delete": "e = BlockingIOError(11, 'm', 3)\ndel e.characters_written\nresult = hasattr(e, 'characters_written')",

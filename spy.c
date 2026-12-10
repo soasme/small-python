@@ -18310,12 +18310,14 @@ static SPYValue *slot_call(SPYContext *, size_t, SPYValue *const *, SPYValue *, 
 static ALWAYS_INLINE int proxies_instance(SPYValue *v) {
     return v->type == SPY_MAPPINGPROXY && v->as.bound.self->type == SPY_INSTANCE;
 }
+static unsigned exception_indices(SPYContext *, SPYValue *, size_t, SPYValue *const *);
 static ALWAYS_INLINE int class_steps(SPYContext *c, SPYValue *callee, size_t argc, SPYValue *const *argv) {
     return callee->type == SPY_CLASS &&
            (callee == c->types[SPY_PROPERTY] ||
             (argc == 1 && callee == c->iterator_types[IT_REVERSED] && proxies_instance(argv[0])) ||
             (argc == 1 && (callee == c->types[SPY_STATICMETHOD] || callee == c->types[SPY_CLASSMETHOD]) &&
-             (argv[0]->type == SPY_INSTANCE || argv[0]->type == SPY_CLASS)));
+             (argv[0]->type == SPY_INSTANCE || argv[0]->type == SPY_CLASS)) ||
+            (argc >= 3 && argc <= 5 && exception_indices(c, callee, argc, argv)));
 }
 static int is_builtin(SPYValue *, int);
 static NO_INLINE int proxy_unwrapped(SPYContext *c, SPYValue *callee, int method, size_t argc, SPYValue **argv) {
@@ -19244,6 +19246,13 @@ static const char *oserror_subclass(int64_t code) {
     for (size_t i = 0; errno_classes[i].name; i++) if (code == errno_classes[i].code) return errno_classes[i].name;
     return NULL;
 }
+static int written_store(SPYContext *c, SPYValue *v, SPYValue *given, SPYValue *written) {
+    int status = !written ? -1 : written->as.integer_data.big ?
+        (errorf(c, "ValueError", "cannot fit '%s' into an index-sized integer", type_name(given)), -1) : set_hidden_field(c, v, "characters_written", written);
+    spy_release(written);
+    return status;
+}
+static int fields_deferred(SPYContext *, SPYValue *, size_t, SPYValue *const *);
 static int oserror_counts(SPYContext *c, SPYValue *v, size_t argc, SPYValue *const *argv) {
     return argc >= 3 && argc <= 5 && argv[2]->type != SPY_NONE && v->as.map.parent == name_local(c->classes, "BlockingIOError") &&
            (number_like(c, argv[2], 1) || class_lookup(value_class(c, argv[2]), "__int__"));
@@ -19252,13 +19261,7 @@ static int oserror_fields(SPYContext *c, SPYValue *v, size_t argc, SPYValue *con
     if (argc < 2 || argc > 5) return 0;
     if (set_hidden_field(c, v, "errno", argv[0]) || set_hidden_field(c, v, "strerror", argv[1])) return -1;
     if (argc < 3 || argv[2]->type == SPY_NONE) return 0;
-    if (oserror_counts(c, v, argc, argv)) {
-        SPYValue *written = index_object(c, argv[2]);
-        int status = !written ? -1 : written->as.integer_data.big ?
-            (errorf(c, "ValueError", "cannot fit '%s' into an index-sized integer", type_name(argv[2])), -1) : set_hidden_field(c, v, "characters_written", written);
-        spy_release(written);
-        return status;
-    }
+    if (oserror_counts(c, v, argc, argv)) return fields_deferred(c, v, argc, argv) ? 0 : written_store(c, v, argv[2], index_object(c, argv[2]));
     if (set_hidden_field(c, v, "filename", argv[2]) || (argc == 5 && set_hidden_field(c, v, "filename2", argv[4]))) return -1;
     return exception_args(c, v, 2, argv);
 }
@@ -19398,6 +19401,60 @@ static int oserror_use_init(SPYContext *c, SPYValue *cls) {
     SPYValue *oserror = c->exceptions[X_OSERROR];
     return class_lookup(cls, "__init__") != name_local(oserror, "__init__") && class_lookup(cls, "__new__") == name_local(oserror, "__new__");
 }
+enum { FIELDS_WRITTEN = 3 };
+static int fields_span(SPYContext *c, SPYValue *v, size_t argc, SPYValue *const *argv, size_t *next) {
+    int kind = unicode_error_kind(c, value_class(c, v));
+    if (kind >= 0) {
+        *next = kind == 2 ? 1 : 2;
+        return argc == (kind == 2 ? 4u : 5u) && (index_special(c, argv[*next]) || index_special(c, argv[*next + 1])) ? kind : -1;
+    }
+    *next = 2;
+    return oserror_counts(c, v, argc, argv) && index_special(c, argv[2]) ? FIELDS_WRITTEN : -1;
+}
+static int fields_deferred(SPYContext *c, SPYValue *v, size_t argc, SPYValue *const *argv) {
+    size_t next;
+    return step_machine(c) && fields_span(c, v, argc, argv, &next) >= 0;
+}
+static SPYValue *fields_indexed(SPYContext *, Machine *, SPYValue *, SPYValue *);
+static SPYValue *fields_indexk(SPYContext *c, Machine *m, SPYValue *state) {
+    SPYValue **parts = state->as.seq.items, *v = parts[0], *args = parts[3];
+    int op = (int)parts[4]->as.integer_data.small;
+    size_t next = (size_t)parts[5]->as.integer_data.small, stop = op == FIELDS_WRITTEN ? next : next + 1;
+    for (; next <= stop; next++) {
+        if (index_special(c, args->as.seq.items[next])) {
+            SPYValue *at = int_value(c, (int64_t)next);
+            if (!at) { spy_release(state); return NULL; }
+            spy_release(parts[5]); parts[5] = at;
+            return indexk(c, m, spy_retain(args->as.seq.items[next]), fields_indexed, state);
+        }
+    }
+    int status = op == FIELDS_WRITTEN ? written_store(c, v, parts[2]->as.seq.items[2], spy_retain(args->as.seq.items[2])) :
+                 unicode_fields(c, v, op, args->as.seq.len, args->as.seq.items);
+    SPYValue *result = status ? NULL : spy_retain(parts[1]);
+    spy_release(state);
+    return result;
+}
+static SPYValue *fields_indexed(SPYContext *c, Machine *m, SPYValue *state, SPYValue *index) {
+    SPYValue **parts = state->as.seq.items, *args = parts[3];
+    size_t at = (size_t)parts[5]->as.integer_data.small;
+    SPYValue *value = index ? index_result(c, parts[2]->as.seq.items[at], index) : NULL, *copy = value ? tuple_of(c, args->as.seq.len, args->as.seq.items) : NULL;
+    if (!copy) { spy_release(value); spy_release(state); return NULL; }
+    spy_release(copy->as.seq.items[at]); copy->as.seq.items[at] = value;
+    SPYValue *next = int_value(c, (int64_t)at + 1);
+    if (!next) { spy_release(copy); spy_release(state); return NULL; }
+    spy_release(args); parts[3] = copy;
+    spy_release(parts[5]); parts[5] = next;
+    return fields_indexk(c, m, state);
+}
+static SPYValue *fields_after(SPYContext *c, SPYValue *v, SPYValue *result, size_t argc, SPYValue *const *argv) {
+    size_t next;
+    int op = result && step_machine(c) ? fields_span(c, v, argc, argv, &next) : -1;
+    if (op < 0) return result;
+    SPYValue *args = tuple_of(c, argc, argv), *parts[] = {v, result, args, args, int_value(c, op), int_value(c, (int64_t)next)};
+    SPYValue *state = args && parts[4] && parts[5] ? spy_tuple(c, 6, parts) : NULL;
+    release_all(4, (SPYValue *[]){args, parts[4], parts[5], result});
+    return state ? fields_indexk(c, step_machine(c), state) : NULL;
+}
 static int exception_fields(SPYContext *c, SPYValue *self, SPYValue *cls, size_t argc, SPYValue *const *argv) {
     if (cls == c->exceptions[X_OSERROR])
         return oserror_use_init(c, value_class(c, self)) ? exception_args(c, self, argc, argv) || oserror_fields(c, self, argc, argv) : 0;
@@ -19410,7 +19467,7 @@ static int exception_fields(SPYContext *c, SPYValue *self, SPYValue *cls, size_t
     }
     if (cls == c->exceptions[X_IMPORT_ERROR]) return set_hidden_field(c, self, "msg", argc == 1 ? first : c->none);
     int kind = unicode_error_kind(c, cls);
-    if (kind >= 0) return unicode_fields(c, self, kind, argc, argv);
+    if (kind >= 0) return fields_deferred(c, self, argc, argv) ? 0 : unicode_fields(c, self, kind, argc, argv);
     if (cls != c->exceptions[X_SYNTAX_ERROR] || !argc) return 0;
     if (set_hidden_field(c, self, "msg", first)) return -1;
     if (argc != 2) return 0;
@@ -19454,12 +19511,12 @@ static SPYValue *exception_init(SPYContext *c, SPYValue *fn, size_t argc, SPYVal
         Entry *entry = &map_items(keywords)[i];
         if (set_hidden_field(c, self, builtin_value(c, entry->key, SPY_STRING)->as.string.data, entry->value)) return NULL;
     }
-    return spy_none(c);
+    return fields_after(c, self, spy_none(c), argc - 1, argv + 1);
 }
 static SPYValue *exception_create(SPYContext *c, SPYValue *cls, size_t argc, SPYValue *const *argv) {
     SPYValue *v = new_exception(c, cls, argc, argv), *init = v ? class_lookup(value_class(c, v), "__init__") : NULL;
     if (init && exception_fields(c, v, init->as.native.owner, argc, argv)) { spy_release(v); return NULL; }
-    return v;
+    return fields_after(c, v, v, argc, argv);
 }
 static size_t utf8_valid(const unsigned char *, size_t, const char **, size_t *);
 static void attach_syntax_error(SPYContext *c, const char *filename, const char *source,
@@ -20638,7 +20695,7 @@ static SPYValue *type_call(SPYContext *c, SPYValue *fn, size_t argc, SPYValue *c
     if ((plain = plain_init(c, fn))) result = plain_construct(c, fn, plain, argc, argv, keywords);
     else {
         SPYValue *allocator = slot_new(c, fn);
-        if ((!keywords || !keywords->as.map.len) && builtin_id(allocator) == B_EXCEPTION_NEW &&
+        if ((!keywords || !keywords->as.map.len) && (builtin_id(allocator) == B_EXCEPTION_NEW || builtin_id(allocator) == B_OSERROR_NEW) &&
             builtin_id(class_lookup(fn, "__init__")) == B_EXCEPTION_INIT)
             return exception_create(c, fn, argc, argv);
         result = class_allocate(c, fn, allocator, argc, argv, keywords);
@@ -29217,7 +29274,7 @@ static SPYValue *set_chain_call(SPYValue *, size_t, SPYValue *const *, int *, si
 static int keys_set_call(SPYContext *, SPYValue *, size_t, SPYValue *const *);
 static SPYValue *set_call(SPYContext *, Machine *, SPYValue *, size_t, SPYValue **, SPYValue **);
 enum { INDEX_PARTS = 1u << 8, INDEX_BUFFERS = 1u << 9, INDEX_LENGTH = 1u << 10, INDEX_NEEDLE = 1u << 11, INDEX_SLICE = 1u << 12,
-       INDEX_TWICE = 1u << 13, INDEX_MOST = 5 };
+       INDEX_TWICE = 1u << 13, INDEX_STEP = 1u << 14, INDEX_MOST = 6 };
 static int hex_separator(SPYContext *, SPYValue *, size_t, SPYValue *const *);
 static int hex_viewing(SPYValue *);
 static int index_marked(unsigned mask, size_t i) { return i < 8 && mask >> i & 1; }
@@ -29592,7 +29649,20 @@ static int subscript_slot(SPYContext *c, SPYValue *fn, SPYValue *self, size_t ar
 }
 static SPYValue *bytearray_resize_method(SPYContext *, size_t, SPYValue *const *, SPYValue *, void *);
 static unsigned written_index(SPYContext *c, size_t argc, SPYValue *const *argv) {
-    return argc >= 3 && argc <= 5 && index_special(c, argv[2]) ? 4 : 0;
+    return argc >= 3 && argc <= 5 && index_special(c, argv[2]) ? INDEX_STEP : 0;
+}
+static int unicode_initialized(SPYContext *c, SPYValue *cls) {
+    SPYValue *init = class_lookup(cls, "__init__");
+    return init && builtin_id(init) == B_EXCEPTION_INIT && unicode_error_kind(c, init->as.native.owner) >= 0;
+}
+static unsigned unicode_index(SPYContext *c, SPYValue *owner, size_t argc, SPYValue *const *argv) {
+    int kind = unicode_error_kind(c, owner);
+    size_t at = kind == 2 ? 1 : 2;
+    return kind >= 0 && argc == (kind == 2 ? 4u : 5u) && (index_special(c, argv[at]) || index_special(c, argv[at + 1])) ? INDEX_STEP : 0;
+}
+static NO_INLINE unsigned exception_indices(SPYContext *c, SPYValue *cls, size_t argc, SPYValue *const *argv) {
+    return cls == name_local(c->classes, "BlockingIOError") ? written_index(c, argc, argv) :
+           unicode_initialized(c, cls) ? unicode_index(c, cls, argc, argv) : 0;
 }
 static unsigned native_indices(SPYContext *c, SPYValue *fn, SPYValue *self, size_t argc, SPYValue *const *argv) {
     SPYValue *(*call)(SPYContext *, size_t, SPYValue *const *, SPYValue *, void *) = fn->as.native.kwcall;
@@ -29604,6 +29674,7 @@ static unsigned native_indices(SPYContext *c, SPYValue *fn, SPYValue *self, size
         return which == BA_INSERT ? argc == 2 ? 3 : 0 : (which == BA_POP || which == BA_APPEND || which == BA_REMOVE) && argc == 1;
     if (call == bytearray_resize_method) return argc == 1;
     if (fn->as.native.call == builtin && which == B_OSERROR_NEW) return self == name_local(c->classes, "BlockingIOError") ? written_index(c, argc, argv) : 0;
+    if (fn->as.native.call == builtin && which == B_EXCEPTION_INIT) return unicode_index(c, fn->as.native.owner, argc, argv);
     if (fn->as.native.call == iterator_state_call) {
         SPYValue *it = builtin_value(c, self, SPY_ITERATOR);
         return argc == 1 && which == (1 << 8 | IT_RANGE) && it && iterator_class_id(it) == IT_RANGE;
@@ -29696,7 +29767,6 @@ static NO_INLINE unsigned index_arguments_rest(SPYContext *c, SPYValue *callee, 
     unsigned mask = method >= 0 ? callee->type == SPY_LIST && ((method == M_POP && argc == 1) || (method == M_INSERT && argc == 2)) ?
                                   1 : indices ? 1 | INDEX_PARTS : search_bounds(c, callee, method, argc, argv) :
                     callee == c->types[SPY_RANGE] ? argc && argc <= 3 ? (1u << argc) - 1 : 0 :
-                    callee == name_local(c->classes, "BlockingIOError") ? written_index(c, argc, argv) :
                     callee->type == SPY_NATIVE ? argc ? index_shifted(native_indices(c, callee, argv[0], argc - 1, argv + 1)) : 0 :
                     callee == c->types[SPY_INT] || callee == c->iterator_types[IT_ENUMERATE] ? argc == 2 ? 2 : 0 :
                     callee->type == SPY_METHOD && callee->as.method.function->type == SPY_NATIVE ?
@@ -29705,6 +29775,7 @@ static NO_INLINE unsigned index_arguments_rest(SPYContext *c, SPYValue *callee, 
                     class_lookup(value_class(c, argv[0]), "__index__") &&
                     (callee == c->types[SPY_BYTEARRAY] || (callee == c->types[SPY_BYTES] && !class_lookup(value_class(c, argv[0]), "__bytes__")));
     if (hex_separator(c, callee, argc, argv) >= 0) return mask | buffers | INDEX_LENGTH;
+    if (mask & INDEX_STEP) return mask | buffers;
     for (size_t i = 0; i < argc; i++) if (index_marked(mask, i) && instance_like(argv[i])) return mask | buffers;
     return indices && slice_part(c, callee) ? mask | buffers : buffers;
 }
@@ -29793,6 +29864,12 @@ static SPYValue *slice_copied(SPYContext *c, Machine *m, SPYValue *state, SPYVal
     return value;
 }
 static SPYValue *index_from(SPYContext *c, Machine *m, SPYValue *callee, int method, SPYValue *name, SPYValue *args, size_t i, unsigned mask) {
+    if (mask & INDEX_STEP) {
+        size_t n = args->as.seq.len, bound = callee->type == SPY_METHOD;
+        SPYValue *items[INDEX_MOST + 1] = {bound ? callee->as.method.self : NULL};
+        memcpy(items + bound, args->as.seq.items, n * sizeof(*items));
+        return step_native(c, m, bound ? callee->as.method.function : callee, method, NULL, n + bound, items, NULL);
+    }
     for (; i < args->as.seq.len; i++) {
         SPYValue *item = args->as.seq.items[i], *function = index_marked(mask, i) ? index_special(c, item) : NULL;
         if (function) {
@@ -46367,7 +46444,8 @@ static SPYValue *builtin_keywords(SPYContext *c, size_t argc, SPYValue *const *a
         if (!mro) return errorf(c, "TypeError", "cannot create '%s' instances", class_tname(cls));
         if (id == B_OSERROR_NEW && keywords && keywords->as.map.len && !oserror_use_init(c, cls))
             return errorf(c, "TypeError", "%s() takes no keyword arguments", name_text(cls, "__name__")->as.string.data);
-        return new_exception(c, cls, argc - 1, argv + 1);
+        SPYValue *v = new_exception(c, cls, argc - 1, argv + 1);
+        return id == B_OSERROR_NEW ? fields_after(c, v, v, argc - 1, argv + 1) : v;
     }
     case B_OBJECT_NEW: case B_OBJECT_INIT: {
         if (!argc) return spy_error(c, "TypeError", id == B_OBJECT_NEW ? "object.__new__(): not enough arguments" :
