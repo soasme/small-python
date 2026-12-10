@@ -43,3 +43,8 @@ assert_eq(message(lambda: (3).to_bytes(1, "x", signed=Failing())), "KeyError: 'f
 assert_eq(message(lambda: (3).to_bytes(-1, "x")), "ValueError: length cannot be negative")
 assert_eq(message(lambda: int.from_bytes(b"a", 5, signed=Failing())), "TypeError: from_bytes() argument 'byteorder' must be str, not int")
 assert_eq(message(lambda: int.from_bytes(b"a", "x", signed=Failing())), "KeyError: 'flag'")
+class Plain:
+    pass
+class Listed(list):
+    pass
+assert_eq(["a\nb".splitlines(Plain()), "a\nb".splitlines(keepends=Listed())], [["a\n", "b"], ["a", "b"]])

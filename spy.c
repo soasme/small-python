@@ -19423,7 +19423,7 @@ static SPYValue *fields_indexed(SPYContext *, Machine *, SPYValue *, SPYValue *)
 static SPYValue *fields_indexk(SPYContext *c, Machine *m, SPYValue *state) {
     SPYValue **parts = state->as.seq.items, *v = parts[0], *args = parts[3];
     int op = (int)parts[4]->as.integer_data.small;
-    size_t next = (size_t)parts[5]->as.integer_data.small, stop = op == FIELDS_WRITTEN ? next : next + 1;
+    size_t next = (size_t)parts[5]->as.integer_data.small, stop = op == FIELDS_WRITTEN || op == 2 ? 2 : 3;
     for (; next <= stop; next++) {
         if (index_special(c, args->as.seq.items[next])) {
             SPYValue *at = int_value(c, (int64_t)next);
