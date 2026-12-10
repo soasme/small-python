@@ -75,3 +75,10 @@ for complex_format, size in (("Zd", 16), ("Zf", 8)):
 assert_eq(str(assert_raises(TypeError, lambda: memoryview(b"abc").index(98, None))), "slice indices must be integers or have an __index__ method")
 assert_raises(TypeError, lambda: memoryview(b"abc").index(98, 0, None))
 assert_eq(memoryview(b"abc").index(98, -2), 1)
+class Bound:
+    def __init__(self, value):
+        self.value = value
+    def __index__(self):
+        return self.value
+assert_eq([memoryview(b"abcb").index(98, Bound(2)), memoryview(b"abcb").index(98, 0, Bound(2))], [3, 1])
+assert_raises(ValueError, lambda: memoryview(b"abcb").index(98, Bound(-1), Bound(-1)))

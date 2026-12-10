@@ -42,7 +42,8 @@ Unreleased (0.11.2):
   arguments as other built-in methods do
 - a __bool__ or __len__ given as keepends, strict or signed pauses, and
   to_bytes and from_bytes check byteorder before calling it
-- memoryview.index refuses None as start or stop
+- memoryview.index refuses None as start or stop, and an __index__ bound
+  pauses
 - replace's count with __index__ pauses, after old and new are checked
 
 2026-12-09 0.11.1:

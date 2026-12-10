@@ -29325,6 +29325,7 @@ enum { INDEX_PARTS = 1u << 8, INDEX_BUFFERS = 1u << 9, INDEX_LENGTH = 1u << 10, 
        INDEX_TWICE = 1u << 13, INDEX_STEP = 1u << 14, INDEX_MOST = 6 };
 static int hex_separator(SPYContext *, SPYValue *, size_t, SPYValue *const *);
 static int hex_viewing(SPYValue *);
+static int index_viewing(SPYValue *);
 static int index_marked(unsigned mask, size_t i) { return i < 8 && mask >> i & 1; }
 static unsigned index_arguments_rest(SPYContext *, SPYValue *, int, size_t, SPYValue *const *);
 static ALWAYS_INLINE unsigned index_arguments(SPYContext *c, SPYValue *callee, int method, size_t argc, SPYValue *const *argv) {
@@ -29726,6 +29727,7 @@ static unsigned native_indices(SPYContext *c, SPYValue *fn, SPYValue *self, size
     intptr_t which = (intptr_t)fn->as.native.data;
     if (call == text_pad) return argc == 1 || (argc == 2 && (which & 0xff) != 3);
     if (call == text_expandtabs) return argc == 1;
+    if (index_viewing(fn)) return argc == 2 ? 2 : argc == 3 ? 6 : 0;
     if (call == text_replace) return argc == 3 && replace_operands(c, self, argv) ? 4 : 0;
     if (call == bytes_splitlines) return argc == 1 ? INDEX_STEP : 0;
     if (call == int_to_bytes) return argc == 1 || argc == 2;
@@ -43610,6 +43612,7 @@ static int memory_slot(SPYValue *fn, SPYValue *self, size_t argc, SPYValue *cons
            (argv[1]->type == SPY_BYTES || argv[1]->type == SPY_BYTEARRAY || argv[1]->type == SPY_MEMORYVIEW);
 }
 static int hex_viewing(SPYValue *fn) { return fn->as.native.kwcall == memory_method && (intptr_t)fn->as.native.data == MV_HEX; }
+static int index_viewing(SPYValue *fn) { return fn->as.native.kwcall == memory_method && (intptr_t)fn->as.native.data == MV_INDEX; }
 static int hex_separator(SPYContext *c, SPYValue *callee, size_t argc, SPYValue *const *argv) {
     int bound = callee->type == SPY_METHOD;
     SPYValue *fn = bound ? callee->as.method.function : callee;

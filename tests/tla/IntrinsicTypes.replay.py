@@ -159,6 +159,7 @@ SOURCES = {
     "method_descr_no_arg": 'object.__format__()',
     "method_keywords_first": '"a".capitalize(1, x=1)',
     "wrapper_keywords": '(1).__setattr__("a", 1, x=1)',
+    "view_index_bound": "class Bound:\n    def __index__(self): return 2\nresult = memoryview(b'abcb').index(98, Bound())",
     "replace_count": "class Count:\n    def __index__(self): return 2\nresult = 'aaa'.replace('a', 'b', count=Count())",
     "flag_truth": "class Flag:\n    def __bool__(self): return True\nresult = 'a\\nb'.splitlines(Flag())",
     "flag_order": "class Flag:\n    def __bool__(self): raise KeyError('flag')\n(3).to_bytes(1, 5, signed=Flag())",
