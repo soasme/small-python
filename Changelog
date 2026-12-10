@@ -28,6 +28,10 @@ Unreleased (0.11.2):
   keeping all its arguments in args
 - FrameLocalsProxy and lazy_import methods name their type when refusing
   arguments; FrameLocalsProxy's __getitem__ and __contains__ are methods
+- built-in methods check their instance before refusing keywords
+- the __new__ of the types of None, Ellipsis and NotImplemented counts
+  keywords as arguments
+- FrameLocalsProxy compares with <, <=, > and >= against a dict
 
 2026-12-09 0.11.1:
 

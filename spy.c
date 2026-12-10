@@ -634,6 +634,7 @@ static void leave_frame(SPYContext *, SPYValue *);
 enum { TRACE_CALL, TRACE_LINE, TRACE_RETURN, TRACE_EXCEPTION };
 static int trace_event(SPYContext *, int, SPYValue *);
 static SPYValue *call_keywords(SPYContext *, SPYValue *, size_t, SPYValue *const *, SPYValue *);
+static SPYValue *keywords_refused(SPYContext *, SPYValue *, size_t, SPYValue *const *);
 static NO_INLINE SPYValue *call(SPYContext *c, SPYValue *fn, size_t argc, SPYValue *const *argv) { return call_keywords(c, fn, argc, argv, NULL); }
 static void schedule_poll(SPYContext *);
 static NO_INLINE int halt(SPYContext *c, int reason) {
@@ -18596,7 +18597,7 @@ static int quiet(SPYContext *c, Frame *f) {
 }
 static void relocate(SPYContext *, size_t);
 static ALWAYS_INLINE int tick(SPYContext *c, Frame *f, size_t line) {
-    if (!quiet(c, f)) return tick_full(c, f, line, 0);
+    if (!quiet(c, f)) return tick_full(c, f, line, TICK_DEFER);
     relocate(c, line);
     return 0;
 }
@@ -20411,8 +20412,7 @@ static SPYValue *call_keywords(SPYContext *c, SPYValue *fn, size_t argc, SPYValu
     } else if (fn->type == SPY_NATIVE || fn->type == SPY_BOUND_METHOD) {
         if (fn->type == SPY_NATIVE && fn->as.native.call == builtin)
             result = builtin_keywords(c, argc, argv, (int)(intptr_t)fn->as.native.data, keywords, fn);
-        else if (keywords && keywords->as.map.len && native_kind(fn) == NATIVE_WRAPPER_DESCRIPTOR)
-            wrapper_arguments(c, fn->as.native.name->as.string.data, argc, keywords, 0, 0);
+        else if (keywords && keywords->as.map.len && fn->type == SPY_NATIVE) result = keywords_refused(c, fn, argc, argv);
         else if (keywords && keywords->as.map.len) {
             SPYValue *name = attribute(c, fn, "__qualname__");
             if (name) errorf(c, "TypeError", "%s() takes no keyword arguments", name->as.string.data);
@@ -33070,8 +33070,8 @@ static int operator_declines(SPYContext *c, SPYValue *cls, int type, const Opera
 }
 static int frame_key_calls(SPYContext *, SPYValue *);
 static SPYValue *frame_operatek(SPYContext *, Machine *, int, SPYValue *, SPYValue *, SPYValue *, Continuation, SPYValue *);
-enum { FL_GETITEM, FL_SETITEM, FL_DELITEM, FL_CONTAINS, FL_ITER, FL_LEN, FL_REVERSED, FL_EQ, FL_NE,
-       FL_OR, FL_ROR, FL_IOR, FL_REPR, FL_UPDATE, FL_COPY, FL_KEYS, FL_VALUES, FL_ITEMS, FL_GET, FL_POP, FL_SETDEFAULT };
+enum { FL_GETITEM, FL_SETITEM, FL_DELITEM, FL_CONTAINS, FL_ITER, FL_LEN, FL_REVERSED, FL_EQ, FL_NE, FL_LT, FL_LE,
+       FL_GT, FL_GE, FL_OR, FL_ROR, FL_IOR, FL_REPR, FL_UPDATE, FL_COPY, FL_KEYS, FL_VALUES, FL_ITEMS, FL_GET, FL_POP, FL_SETDEFAULT };
 static int keyed_dict(SPYContext *c, SPYValue *v) {
     return v->type == SPY_INSTANCE && v->as.map.base && is_dict(v->as.map.base) && !builtin_base(c, v, "__iter__", NULL);
 }
@@ -33721,15 +33721,19 @@ static NO_INLINE SPYValue *view_step(SPYContext *c, Machine *m, Instruction *ins
     int op = 0, kind = step_operation(ins, &op), rich = kind == OPERATE_INPLACE ? -1 : rich_kind(op), in = op == O_IN || op == O_NOTIN;
     int frame = x->type == SPY_FRAME_LOCALS ? kind == OPERATE_INDEX && frame_key_calls(c, y) :
                 in && y->type == SPY_FRAME_LOCALS && frame_key_calls(c, x);
+    int ordered = rich >= 0 && !in && x->type == SPY_FRAME_LOCALS && builtin_value(c, y, SPY_DICT);
     int contains = in && set_view(y), token = kind == OPERATE_BINARY ? op : kind == OPERATE_INPLACE ? operators[op - T_ADDEQ].token : 0;
     int set = view_set_operation(token, x, y, kind == OPERATE_INPLACE);
-    if (!frame && !contains && !set && (rich < 0 || !view_operands(x, y))) return c->unbound;
+    if (!frame && !ordered && !contains && !set && (rich < 0 || !view_operands(x, y))) return c->unbound;
+    SPYValue *copy = ordered ? frame_contents(c, x->as.bound.self, FRAME_DICT) : NULL;
+    if (ordered && !copy) return NULL;
     size_t at = (size_t)(ins - m->code->items);
     SPYValue *index = int_value(c, (int64_t)at), *state = index ? spy_tuple(c, 2, (SPYValue *[]){index, y}) : NULL;
     spy_release(index);
-    if (!state) return NULL;
+    if (!state) { spy_release(copy); return NULL; }
     m->pc = at + 1;
     SPYValue *result = frame ? frame_operatek(c, m, in ? FL_CONTAINS : FL_GETITEM, in ? y : x, in ? x : y, NULL, view_stepped, state) :
+                       ordered ? comparek(c, m, copy, spy_retain(y), rich, view_stepped, state) :
                        contains ? view_containsk(c, m, x, y, view_stepped, state) :
                        set ? view_binaryk(c, m, token, x, y, view_stepped, state) :
                        set_view(x) ? view_comparek(c, m, op, x, y, view_stepped, state) :
@@ -38590,20 +38594,23 @@ static SPYValue *type_hash(SPYContext *c, size_t argc, SPYValue *const *argv, vo
     int64_t hash;
     return hash_value(c, self, &hash) ? NULL : spy_int(c, hash);
 }
-static SPYValue *singleton_method(SPYContext *c, size_t argc, SPYValue *const *argv, void *data) {
-    int type = (int)(intptr_t)data, reduce = type < 0;
-    if (reduce) type = -type;
-    SPYValue *cls = c->types[type], *singleton = type == SPY_NONE ? c->none : type == SPY_ELLIPSIS ? c->ellipsis : c->not_implemented;
-    const char *name = name_text(cls, "__name__")->as.string.data;
-    if (reduce) {
-        if (argc != 1 || argv[0] != singleton)
-            return argc ? errorf(c, "TypeError", "descriptor '__reduce__' for '%s' objects doesn't apply to a '%s' object", name, type_name(argv[0]))
-                        : errorf(c, "TypeError", "descriptor '__reduce__' of '%s' object needs an argument", name);
-        return spy_string(c, type == SPY_ELLIPSIS ? "Ellipsis" : "NotImplemented", type == SPY_ELLIPSIS ? 8 : 14);
-    }
-    if (new_check(c, cls, argc, argv)) return NULL;
-    if (argc > 1) return errorf(c, "TypeError", "%s takes no arguments", type == SPY_ELLIPSIS ? "EllipsisType" : name);
-    return spy_retain(singleton);
+static SPYValue *singleton_value(SPYContext *c, int type) {
+    return type == SPY_NONE ? c->none : type == SPY_ELLIPSIS ? c->ellipsis : c->not_implemented;
+}
+static SPYValue *singleton_reduce(SPYContext *c, size_t argc, SPYValue *const *argv, void *data) {
+    int type = (int)(intptr_t)data;
+    const char *name = name_text(c->types[type], "__name__")->as.string.data;
+    if (argc != 1 || argv[0] != singleton_value(c, type))
+        return argc ? errorf(c, "TypeError", "descriptor '__reduce__' for '%s' objects doesn't apply to a '%s' object", name, type_name(argv[0]))
+                    : errorf(c, "TypeError", "descriptor '__reduce__' of '%s' object needs an argument", name);
+    return spy_string(c, type == SPY_ELLIPSIS ? "Ellipsis" : "NotImplemented", type == SPY_ELLIPSIS ? 8 : 14);
+}
+static SPYValue *singleton_new(SPYContext *c, size_t argc, SPYValue *const *argv, SPYValue *keywords, void *data) {
+    int type = (int)(intptr_t)data;
+    if (new_check(c, c->types[type], argc, argv)) return NULL;
+    if (argc > 1 || (keywords && keywords->as.map.len))
+        return errorf(c, "TypeError", "%s takes no arguments", type == SPY_ELLIPSIS ? "EllipsisType" : name_text(c->types[type], "__name__")->as.string.data);
+    return spy_retain(singleton_value(c, type));
 }
 static SPYValue *type_round(SPYContext *c, size_t argc, SPYValue *const *argv, void *data) {
     int type = (int)(intptr_t)data;
@@ -39263,8 +39270,8 @@ static SPYValue *frame_clear(SPYContext *c, SPYValue *frame) {
     return spy_none(c);
 }
 static const char *const frame_locals_methods[] = {
-    "__getitem__", "__setitem__", "__delitem__", "__contains__", "__iter__", "__len__", "__reversed__", "__eq__", "__ne__",
-    "__or__", "__ror__", "__ior__", "__repr__", "update", "copy", "keys", "values", "items", "get", "pop", "setdefault"
+    "__getitem__", "__setitem__", "__delitem__", "__contains__", "__iter__", "__len__", "__reversed__", "__eq__", "__ne__", "__lt__",
+    "__le__", "__gt__", "__ge__", "__or__", "__ror__", "__ior__", "__repr__", "update", "copy", "keys", "values", "items", "get", "pop", "setdefault"
 };
 static SPYValue *frame_locals_construct(SPYContext *c, size_t argc, SPYValue *const *argv, SPYValue *keywords) {
     if (argc != 1) return errorf(c, "TypeError", "FrameLocalsProxy expected 1 argument, got %zu", argc);
@@ -39473,7 +39480,7 @@ static SPYValue *frame_locals_method(SPYContext *c, size_t argc, SPYValue *const
     int op = (int)(intptr_t)data;
     const char *name = frame_locals_methods[op];
     if (!argc || argv[0]->type != SPY_FRAME_LOCALS)
-        return errorf(c, "TypeError", "descriptor '%s' for 'FrameLocalsProxy' objects doesn't apply to a '%s' object", name, argc ? type_name(argv[0]) : "nothing");
+        return misapplied(c, "FrameLocalsProxy", name, argc, argv);
     SPYValue *proxy = argv[0], *frame = proxy->as.bound.self, *args[2] = {NULL, NULL};
     size_t n = argc - 1, count = op == FL_SETITEM || op == FL_GET || op == FL_POP || op == FL_SETDEFAULT ? 2 :
         op == FL_GETITEM || op == FL_DELITEM || op == FL_CONTAINS || (op >= FL_EQ && op <= FL_IOR) || op == FL_UPDATE;
@@ -39540,12 +39547,12 @@ static SPYValue *frame_locals_apply(SPYContext *c, int op, SPYValue *proxy, SPYV
     }
     case FL_COPY: return frame_contents(c, frame, FRAME_DICT);
     case FL_REPR: return spy_repr(c, proxy);
-    case FL_EQ: case FL_NE: {
-        if (args[0]->type == SPY_FRAME_LOCALS) return spy_bool(c, (args[0]->as.bound.self == frame) == (op == FL_EQ));
+    case FL_EQ: case FL_NE: case FL_LT: case FL_LE: case FL_GT: case FL_GE: {
+        static const int rich[] = {2, 3, 0, 1, 4, 5};
+        if (args[0]->type == SPY_FRAME_LOCALS && op <= FL_NE) return spy_bool(c, (args[0]->as.bound.self == frame) == (op == FL_EQ));
         if (!builtin_value(c, args[0], SPY_DICT)) return spy_retain(c->not_implemented);
         SPYValue *copy = frame_contents(c, frame, FRAME_DICT);
-        SPYValue *result = copy ? comparison(c, op == FL_EQ ? T_EQ : T_NE, copy, args[0]) : NULL;
-        spy_release(copy); return result;
+        return copy ? comparek(c, step_machine(c), copy, spy_retain(args[0]), rich[op - FL_EQ], unchanged, NULL) : NULL;
     }
     case FL_OR: case FL_ROR: {
         if (!frame_locals_mapping(args[0])) return spy_retain(c->not_implemented);
@@ -43497,7 +43504,7 @@ static const char *const cell_methods[] = {"__lt__", "__le__", "__eq__", "__ne__
 static SPYValue *cell_method(SPYContext *c, size_t argc, SPYValue *const *argv, SPYValue *keywords, void *data) {
     int op = (int)(intptr_t)data;
     if (!argc || argv[0]->type != SPY_CELL)
-        return errorf(c, "TypeError", "descriptor '%s' requires a 'cell' object but received a '%s'", cell_methods[op], argc ? type_name(argv[0]) : "nothing");
+        return misapplied(c, "cell", cell_methods[op], argc, argv);
     if (keywords && keywords->as.map.len) return errorf(c, "TypeError", "expected 1 argument, got %zu", argc - 1);
     if (argc != 2) return errorf(c, "TypeError", "expected 1 argument, got %zu", argc - 1);
     if (argv[1]->type != SPY_CELL) return spy_retain(c->not_implemented);
@@ -46293,7 +46300,7 @@ static NO_INLINE SPYValue *keywords_refused(SPYContext *c, SPYValue *fn, size_t 
     int kind = native_kind(fn);
     if (!kind) return errorf(c, "TypeError", "%s() takes no keyword arguments", name);
     const char *owner = class_tname(fn->as.native.owner);
-    if (!argc) return misapplied(c, owner, name, 0, argv);
+    if (!argc || !subclass(value_class(c, argv[0]), fn->as.native.owner)) return misapplied(c, owner, name, argc, argv);
     if (kind == NATIVE_WRAPPER_DESCRIPTOR) return errorf(c, "TypeError", "wrapper %s() takes no keyword arguments", name);
     return errorf(c, "TypeError", "%s.%s() takes no keyword arguments", owner, name);
 }
@@ -46702,8 +46709,7 @@ static SPYValue *type_init(SPYContext *c, size_t argc, SPYValue *const *argv, SP
     int type = (int)(intptr_t)data;
     SPYValue *owner = c->types[type], *self = argc ? builtin_value(c, argv[0], type) : NULL;
     const char *name = name_text(owner, "__name__")->as.string.data;
-    if (!self) return errorf(c, "TypeError", "descriptor '__init__' requires a '%s' object but received a '%s'",
-                             name, argc ? type_name(argv[0]) : "nothing");
+    if (!self) return misapplied(c, name, "__init__", argc, argv);
     if (type == SPY_LIST && replaces(value_class(c, argv[0]), owner, "__new__")) keywords = NULL;
     if (type == SPY_LIST && argc <= 2 && (!keywords || !keywords->as.map.len)) {
         list_clear(self);
@@ -47727,7 +47733,7 @@ static SPYValue *object_method(SPYContext *c, size_t argc, SPYValue *const *argv
     int op = (int)(intptr_t)data;
     const char *name = object_method_names[op];
     if (op >= TYPE_DIR && (!argc || argv[0]->type != SPY_CLASS))
-        return errorf(c, "TypeError", "descriptor '%s' for 'type' objects doesn't apply to a '%s' object", name, argc ? type_name(argv[0]) : "nothing");
+        return misapplied(c, "type", name, argc, argv);
     if (!argc) return errorf(c, "TypeError", "unbound method object.%s() needs an argument", name);
     size_t count = op == OBJ_DIR || op == OBJ_SIZEOF || op == TYPE_DIR ? 0 : 1;
     if (op < TYPE_OR) { if (positional_only(c, op >= TYPE_DIR ? "type" : "object", name, count, count, argc - 1, keywords)) return NULL; }
@@ -48203,10 +48209,11 @@ SPYContext *spy_context_new(void) {
     for (size_t i = 0; i < sizeof(singletons) / sizeof(*singletons); i++) {
         SPYValue *method = value_new(c, SPY_NATIVE);
         if (!method) { spy_release(module); goto fail; }
-        method->as.native.call = singleton_method;
-        method->as.native.data = (void *)(intptr_t)singletons[i];
-        method->as.native.method = singletons[i] < 0;
         int type = singletons[i] < 0 ? -singletons[i] : singletons[i];
+        if (singletons[i] < 0) method->as.native.call = singleton_reduce;
+        else method->as.native.kwcall = singleton_new;
+        method->as.native.data = (void *)(intptr_t)type;
+        method->as.native.method = singletons[i] < 0;
         int status = name_set(c, c->types[type], singletons[i] < 0 ? "__reduce__" : "__new__", method);
         spy_release(method);
         if (status) { spy_release(module); goto fail; }
