@@ -19237,12 +19237,21 @@ static const char *oserror_subclass(int64_t code) {
     for (size_t i = 0; errno_classes[i].name; i++) if (code == errno_classes[i].code) return errno_classes[i].name;
     return NULL;
 }
+static int oserror_counts(SPYContext *c, SPYValue *v, size_t argc, SPYValue *const *argv) {
+    return argc >= 3 && argc <= 5 && argv[2]->type != SPY_NONE && v->as.map.parent == name_local(c->classes, "BlockingIOError") &&
+           (number_like(c, argv[2], 1) || class_lookup(value_class(c, argv[2]), "__int__"));
+}
 static int oserror_fields(SPYContext *c, SPYValue *v, size_t argc, SPYValue *const *argv) {
     if (argc < 2 || argc > 5) return 0;
     if (set_hidden_field(c, v, "errno", argv[0]) || set_hidden_field(c, v, "strerror", argv[1])) return -1;
     if (argc < 3 || argv[2]->type == SPY_NONE) return 0;
-    if (argc == 3 && argv[2]->type == SPY_INT && subclass(v->as.map.parent, name_local(c->classes, "BlockingIOError")))
-        return set_hidden_field(c, v, "characters_written", argv[2]);
+    if (oserror_counts(c, v, argc, argv)) {
+        SPYValue *written = index_object(c, argv[2]);
+        int status = !written ? -1 : written->as.integer_data.big ?
+            (errorf(c, "ValueError", "cannot fit '%s' into an index-sized integer", type_name(argv[2])), -1) : set_hidden_field(c, v, "characters_written", written);
+        spy_release(written);
+        return status;
+    }
     if (set_hidden_field(c, v, "filename", argv[2]) || (argc == 5 && set_hidden_field(c, v, "filename2", argv[4]))) return -1;
     return exception_args(c, v, 2, argv);
 }
@@ -29202,7 +29211,7 @@ static SPYValue *set_chain_call(SPYValue *, size_t, SPYValue *const *, int *, si
 static int keys_set_call(SPYContext *, SPYValue *, size_t, SPYValue *const *);
 static SPYValue *set_call(SPYContext *, Machine *, SPYValue *, size_t, SPYValue **, SPYValue **);
 enum { INDEX_PARTS = 1u << 8, INDEX_BUFFERS = 1u << 9, INDEX_LENGTH = 1u << 10, INDEX_NEEDLE = 1u << 11, INDEX_SLICE = 1u << 12,
-       INDEX_TWICE = 1u << 13, INDEX_MOST = 4 };
+       INDEX_TWICE = 1u << 13, INDEX_MOST = 5 };
 static int hex_separator(SPYContext *, SPYValue *, size_t, SPYValue *const *);
 static int hex_viewing(SPYValue *);
 static int index_marked(unsigned mask, size_t i) { return i < 8 && mask >> i & 1; }
@@ -29576,6 +29585,9 @@ static int subscript_slot(SPYContext *c, SPYValue *fn, SPYValue *self, size_t ar
     return 0;
 }
 static SPYValue *bytearray_resize_method(SPYContext *, size_t, SPYValue *const *, SPYValue *, void *);
+static unsigned written_index(SPYContext *c, size_t argc, SPYValue *const *argv) {
+    return argc >= 3 && argc <= 5 && index_special(c, argv[2]) ? 4 : 0;
+}
 static unsigned native_indices(SPYContext *c, SPYValue *fn, SPYValue *self, size_t argc, SPYValue *const *argv) {
     SPYValue *(*call)(SPYContext *, size_t, SPYValue *const *, SPYValue *, void *) = fn->as.native.kwcall;
     intptr_t which = (intptr_t)fn->as.native.data;
@@ -29585,6 +29597,7 @@ static unsigned native_indices(SPYContext *c, SPYValue *fn, SPYValue *self, size
     if (call == bytearray_method)
         return which == BA_INSERT ? argc == 2 ? 3 : 0 : (which == BA_POP || which == BA_APPEND || which == BA_REMOVE) && argc == 1;
     if (call == bytearray_resize_method) return argc == 1;
+    if (fn->as.native.call == builtin && which == B_OSERROR_NEW) return self == name_local(c->classes, "BlockingIOError") ? written_index(c, argc, argv) : 0;
     if (fn->as.native.call == iterator_state_call) {
         SPYValue *it = builtin_value(c, self, SPY_ITERATOR);
         return argc == 1 && which == (1 << 8 | IT_RANGE) && it && iterator_class_id(it) == IT_RANGE;
@@ -29677,6 +29690,7 @@ static NO_INLINE unsigned index_arguments_rest(SPYContext *c, SPYValue *callee, 
     unsigned mask = method >= 0 ? callee->type == SPY_LIST && ((method == M_POP && argc == 1) || (method == M_INSERT && argc == 2)) ?
                                   1 : indices ? 1 | INDEX_PARTS : search_bounds(c, callee, method, argc, argv) :
                     callee == c->types[SPY_RANGE] ? argc && argc <= 3 ? (1u << argc) - 1 : 0 :
+                    callee == name_local(c->classes, "BlockingIOError") ? written_index(c, argc, argv) :
                     callee->type == SPY_NATIVE ? argc ? index_shifted(native_indices(c, callee, argv[0], argc - 1, argv + 1)) : 0 :
                     callee == c->types[SPY_INT] || callee == c->iterator_types[IT_ENUMERATE] ? argc == 2 ? 2 : 0 :
                     callee->type == SPY_METHOD && callee->as.method.function->type == SPY_NATIVE ?

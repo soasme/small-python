@@ -24,6 +24,8 @@ Unreleased (0.11.2):
 - from_number refuses values without __float__ or __index__, and
   str.maketrans checks its second and third arguments before its first
 - function, method and cell have their own __new__ as in CPython
+- BlockingIOError takes a number as its third argument as characters_written,
+  keeping all its arguments in args
 
 2026-12-09 0.11.1:
 

@@ -22,6 +22,8 @@ SOURCES = {
     "args_kept": "e = OSError(2, 'm', 'f')\nresult = e.args",
     "blocking_written": "e = BlockingIOError(11, 'm', 3)\nresult = (e.characters_written, e.filename)",
     "blocking_unset": "BlockingIOError(11, 'm').characters_written",
+    "blocking_written_args": "e = BlockingIOError(11, 'm', 3, 4, 'g')\nresult = (e.args, e.characters_written, e.filename, e.filename2)",
+    "blocking_subclass": "class B(BlockingIOError): pass\ne = B(11, 'm', 3)\nresult = (e.args, e.filename, hasattr(e, 'characters_written'))",
     "blocking_delete": "e = BlockingIOError(11, 'm', 3)\ndel e.characters_written\nresult = hasattr(e, 'characters_written')",
     "attrs_writable": "e = OSError(1, 'm')\ne.errno = 7\ne.strerror = 's'\ne.filename = 'q'\nresult = (str(e), e.args)",
     "connection_family": 'result = [c.__name__ for c in (BrokenPipeError, ConnectionAbortedError, ConnectionRefusedError, ConnectionResetError) if issubclass(c, ConnectionError)]',
