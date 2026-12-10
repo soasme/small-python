@@ -82,3 +82,9 @@ class Bound:
         return self.value
 assert_eq([memoryview(b"abcb").index(98, Bound(2)), memoryview(b"abcb").index(98, 0, Bound(2))], [3, 1])
 assert_raises(ValueError, lambda: memoryview(b"abcb").index(98, Bound(-1), Bound(-1)))
+view = memoryview(bytearray(b"abc"))
+view.__setitem__(Bound(1), 120)
+assert_eq([view.__getitem__(Bound(1)), bytes(view)], [120, b"axc"])
+assert_eq(str(assert_raises(TypeError, lambda: view.__delitem__(Bound(1)))), "cannot delete memory")
+view.release()
+assert_raises(ValueError, lambda: view.__getitem__(Bound(1)))
