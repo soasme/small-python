@@ -18,6 +18,8 @@ assert_eq(str(e), "cannot create 'lazy_import' instances")
 with assert_raises(TypeError):
     class Sub(LazyImportType):
         pass
+assert_eq(str(assert_raises(TypeError, lambda: held[0].resolve(1))), "lazy_import.resolve() takes no arguments (1 given)")
+assert_eq(str(assert_raises(TypeError, lambda: held[0].resolve(x=1))), "lazy_import.resolve() takes no keyword arguments")
 # resolve() imports without rebinding the name.
 module = held[0].resolve()
 assert_eq(module.value, "loaded")

@@ -8,6 +8,20 @@ def current():
     except ValueError as e:
         return e.__traceback__.tb_frame.f_back
 
+def refusals(p):
+    for call, message in ((lambda: p.pop(y=1), "FrameLocalsProxy.pop() takes no keyword arguments"),
+                          (lambda: p.get("x", y=1), "FrameLocalsProxy.get() takes no keyword arguments"),
+                          (lambda: p.copy(1), "FrameLocalsProxy.copy() takes no arguments (1 given)"),
+                          (lambda: p.update(), "FrameLocalsProxy.update() takes exactly one argument (0 given)"),
+                          (lambda: p.__getitem__(1, 2), "FrameLocalsProxy.__getitem__() takes exactly one argument (2 given)"),
+                          (lambda: p.__reversed__(y=1), "FrameLocalsProxy.__reversed__() takes no keyword arguments"),
+                          (lambda: p.__setitem__(1), "__setitem__ expected 2 arguments, got 1"),
+                          (lambda: p.__len__(1), "expected 0 arguments, got 1"),
+                          (lambda: p.__or__(y=1), "wrapper __or__() takes no keyword arguments")):
+        assert_eq(str(assert_raises(TypeError, call)), message)
+    kinds = [type(type(p).__dict__[name]).__name__ for name in ("__getitem__", "__contains__", "__reversed__", "__setitem__")]
+    assert_eq(kinds, ["method_descriptor", "method_descriptor", "method_descriptor", "wrapper_descriptor"])
+
 def demo():
     x = 1
     p = current().f_locals
@@ -16,6 +30,7 @@ def demo():
     assert_raises(TypeError, p.get, message="get expected 1 or 2 arguments")
     assert_raises(TypeError, p.pop, message="pop expected at least 1 argument, got 0")
     assert_raises(TypeError, p.pop, 1, 2, 3, message="pop expected at most 2 arguments, got 3")
+    refusals(p)
     assert_raises(KeyError, lambda: p["nope"], message="\"local variable ''nope'' is not defined\"")
     assert_eq(p.setdefault("y", 5), 5)
     assert_eq(p.get("zz", 7), 7)

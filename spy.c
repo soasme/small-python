@@ -2801,8 +2801,10 @@ static int slot_wrapper(const char *owner, const char *name) {
     int wrapper = len > 4 && !strncmp(name, "__", 2) && !strcmp(name + len - 2, "__");
     for (size_t i = 0; wrapper && i < sizeof(methods) / sizeof(*methods); i++) if (!strcmp(name, methods[i])) wrapper = 0;
     if (wrapper && !strcmp(name, "__contains__"))
-        wrapper = strcmp(owner, "dict") && strcmp(owner, "frozendict") && strcmp(owner, "set") && strcmp(owner, "frozenset");
-    if (wrapper && !strcmp(name, "__getitem__")) wrapper = strcmp(owner, "list") && strcmp(owner, "dict") && strcmp(owner, "frozendict");
+        wrapper = strcmp(owner, "dict") && strcmp(owner, "frozendict") && strcmp(owner, "set") && strcmp(owner, "frozenset") &&
+                  strcmp(owner, "FrameLocalsProxy");
+    if (wrapper && !strcmp(name, "__getitem__"))
+        wrapper = strcmp(owner, "list") && strcmp(owner, "dict") && strcmp(owner, "frozendict") && strcmp(owner, "FrameLocalsProxy");
     return wrapper;
 }
 static const char *class_tname(SPYValue *cls) {
@@ -39478,9 +39480,12 @@ static SPYValue *frame_locals_method(SPYContext *c, size_t argc, SPYValue *const
     size_t required = op == FL_GET || op == FL_POP || op == FL_SETDEFAULT ? 1 : count;
     if ((op == FL_GET || op == FL_SETDEFAULT) && (n < 1 || n > 2) && !(keywords && keywords->as.map.len))
         return errorf(c, "TypeError", "%s expected 1 or 2 arguments", name);
-    if (op == FL_POP && (n < 1 || n > 2))
+    if (op == FL_POP && (n < 1 || n > 2) && !(keywords && keywords->as.map.len))
         return errorf(c, "TypeError", n < 1 ? "pop expected at least 1 argument, got %zu" : "pop expected at most 2 arguments, got %zu", n);
-    if (parse_arguments(c, name, n, argv + 1, keywords, NULL, count, required, 0, args)) return NULL;
+    int wrapper = op < FL_UPDATE && op != FL_GETITEM && op != FL_CONTAINS && op != FL_REVERSED;
+    if (wrapper ? wrapper_arguments(c, name, n, keywords, count, op == FL_SETITEM) :
+                  positional_arguments(c, "FrameLocalsProxy", name, n, argv + 1, keywords, required, count, args)) return NULL;
+    if (wrapper) for (size_t i = 0; i < n; i++) args[i] = argv[i + 1];
     SPYValue *key = NULL;
     if ((op <= FL_CONTAINS || op >= FL_GET) && step_machine(c) && frame_key_calls(c, args[0]))
         return frame_operatek(c, step_machine(c), op, proxy, args[0], args[1], unchanged, NULL);
@@ -40077,13 +40082,7 @@ static SPYValue *unknown_compared(SPYContext *c, Machine *m, SPYValue *state, SP
 static int parse_arguments(SPYContext *c, const char *function, size_t argc, SPYValue *const *argv,
                            SPYValue *keywords, const char *const *names, size_t count, size_t required,
                            size_t keyword_start, SPYValue **out) {
-    if (!names) keyword_start = count;
     size_t given = argc + (keywords ? keywords->as.map.len : 0);
-    if (keyword_start == count && given > argc) {
-        errorf(c, "TypeError", "%s() takes no keyword arguments", function);
-        return -1;
-    }
-    if (!count && argc) { errorf(c, "TypeError", "%s() takes no arguments (%zu given)", function, argc); return -1; }
     if (given > count) {
         errorf(c, "TypeError", "%s() takes at most %zu %sargument%s (%zu given)", function, count, argc ? "" : "keyword ",
                count == 1 ? "" : "s", given);
@@ -40104,11 +40103,10 @@ static int parse_arguments(SPYContext *c, const char *function, size_t argc, SPY
     for (size_t i = 0; i < required; i++)
         if (!out[i]) {
             size_t positional = required < keyword_start ? required : keyword_start;
-            if (names && i < keyword_start)
+            if (i < keyword_start)
                 errorf(c, "TypeError", "%s() takes %s %zu positional argument%s (%zu given)", function,
                        positional < count ? "at least" : "exactly", positional, positional == 1 ? "" : "s", argc);
-            else if (names) errorf(c, "TypeError", "%s() missing required argument '%s' (pos %zu)", function, names[i], i + 1);
-            else errorf(c, "TypeError", "%s() takes at least %zu argument%s (%zu given)", function, required, required == 1 ? "" : "s", argc);
+            else errorf(c, "TypeError", "%s() missing required argument '%s' (pos %zu)", function, names[i], i + 1);
             return -1;
         }
     if (clash) {
@@ -41819,7 +41817,7 @@ static int same_word(const char *s, size_t len, const char *word) {
 }
 static SPYValue *lazy_import_resolve(SPYContext *c, size_t argc, SPYValue *const *argv, SPYValue *keywords, void *data) {
     (void)data;
-    if (parse_arguments(c, "resolve", argc - 1, argv + 1, keywords, NULL, 0, 0, 0, NULL)) return NULL;
+    if (positional_only(c, "lazy_import", "resolve", 0, 0, argc - 1, keywords)) return NULL;
     if (argv[0]->type != SPY_LAZY_IMPORT) return spy_error(c, "TypeError", "descriptor 'resolve' requires a 'lazy_import' object");
     return lazy_resolvek(c, step_machine(c), argv[0], unchanged, NULL);
 }

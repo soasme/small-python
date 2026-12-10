@@ -26,6 +26,8 @@ Unreleased (0.11.2):
 - function, method and cell have their own __new__ as in CPython
 - BlockingIOError takes a number as its third argument as characters_written,
   keeping all its arguments in args
+- FrameLocalsProxy and lazy_import methods name their type when refusing
+  arguments; FrameLocalsProxy's __getitem__ and __contains__ are methods
 
 2026-12-09 0.11.1:
 

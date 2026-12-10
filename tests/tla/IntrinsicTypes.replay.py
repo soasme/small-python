@@ -159,6 +159,7 @@ SOURCES = {
     "method_descr_no_arg": 'object.__format__()',
     "method_keywords_first": '"a".capitalize(1, x=1)',
     "wrapper_keywords": '(1).__setattr__("a", 1, x=1)',
+    "frame_locals_keywords": "def g():\n    try:\n        raise ValueError\n    except ValueError as e:\n        return e.__traceback__.tb_frame.f_locals\ng().pop(y=1)",
     "function_new": "def f(x): return x + 1\nF, M, C = types.FunctionType, types.MethodType, types.CellType\n"
                     "result = (F.__new__(F, f.__code__, {})(2), M.__new__(M, f, 5)(), C.__new__(C, 3).cell_contents, '__new__' in F.__dict__, f.__init__(1, 2))",
     "wrapper_descr_no_arg": 'int.__index__()',
