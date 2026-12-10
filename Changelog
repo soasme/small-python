@@ -23,6 +23,7 @@ Unreleased (0.11.2):
   name their type, as str.center() or wrapper __setattr__(), as CPython
 - from_number refuses values without __float__ or __index__, and
   str.maketrans checks its second and third arguments before its first
+- function, method and cell have their own __new__ as in CPython
 
 2026-12-09 0.11.1:
 

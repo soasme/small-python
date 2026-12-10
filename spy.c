@@ -46637,6 +46637,9 @@ static SPYValue *native_new(SPYContext *c, size_t argc, SPYValue *const *argv, S
             builtin(c, args[1] ? 2 : 1, args, (void *)(intptr_t)B_ENUMERATE);
     else if (owner == c->types[SPY_MODULE]) base = module_allocate(c);
     else if (owner == c->types[SPY_SENTINEL]) base = sentinel_construct(c, argc - 1, argv + 1, keywords);
+    else if (owner == c->types[SPY_FUNCTION]) base = function_construct(c, argc - 1, argv + 1, keywords);
+    else if (owner == c->types[SPY_METHOD]) base = method_construct(c, argc - 1, argv + 1, keywords);
+    else if (owner == c->types[SPY_CELL]) base = cell_construct(c, argc - 1, argv + 1, keywords);
     else if (owner == c->types[SPY_SUPER]) base = value_new(c, SPY_SUPER);
     else base = builtin_keywords(c, argc - 1, argv + 1, id, keywords, owner);
     if (!base || cls == owner || value_class(c, base) != owner) return base;
@@ -47458,7 +47461,8 @@ static int register_descriptor_methods(SPYContext *c) {
 static int register_native_new(SPYContext *c) {
     SPYValue *natives[] = {c->iterator_types[IT_MAP], c->iterator_types[IT_ZIP], c->iterator_types[IT_ENUMERATE],
                            c->iterator_types[IT_FILTER], c->iterator_types[IT_REVERSED], c->types[SPY_SUPER], c->types[SPY_MODULE],
-                           c->types[SPY_RANGE], c->types[SPY_SLICE], c->types[SPY_SENTINEL]};
+                           c->types[SPY_RANGE], c->types[SPY_SLICE], c->types[SPY_SENTINEL], c->types[SPY_FUNCTION],
+                           c->types[SPY_METHOD], c->types[SPY_CELL]};
     for (size_t i = 0; i < sizeof(natives) / sizeof(*natives); i++) {
         SPYValue *method = value_new(c, SPY_NATIVE);
         if (!method) return -1;
