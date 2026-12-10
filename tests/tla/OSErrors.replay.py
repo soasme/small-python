@@ -22,6 +22,7 @@ SOURCES = {
     "args_kept": "e = OSError(2, 'm', 'f')\nresult = e.args",
     "blocking_written": "e = BlockingIOError(11, 'm', 3)\nresult = (e.characters_written, e.filename)",
     "blocking_unset": "BlockingIOError(11, 'm').characters_written",
+    "again_written_index": "class Index:\n    def __index__(self): return 3\nagain = next(n for n in range(1, 256) if type(OSError(n, 'm')) is BlockingIOError)\ne = OSError(again, 'm', Index())\nresult = (type(e).__name__, type(e.args[2]).__name__, e.characters_written)",
     "blocking_written_index": "class Index:\n    def __index__(self): return 3\ne = BlockingIOError(11, 'm', Index())\nresult = (type(e.args[2]).__name__, e.characters_written)",
     "unicode_index_args": "class Index:\n    def __index__(self): return 1\ne = UnicodeEncodeError('a', 'ab', Index(), 2, 'r')\nresult = (type(e.args[2]).__name__, e.start)",
     "blocking_written_args": "e = BlockingIOError(11, 'm', 3, 4, 'g')\nresult = (e.args, e.characters_written, e.filename, e.filename2)",

@@ -19370,14 +19370,16 @@ static void codec_error(SPYContext *c, const char *type, const char *encoding, S
     spy_release(error);
     for (size_t i = 0; i < 5; i++) spy_release(args[i]);
 }
+static SPYValue *oserror_mapped(SPYContext *c, SPYValue *cls, size_t argc, SPYValue *const *argv) {
+    if (cls != c->exceptions[X_OSERROR] || argc < 2 || argc > 5 || argv[0]->type != SPY_INT || oserror_use_init(c, cls)) return cls;
+    int64_t code;
+    const char *mapped = spy_as_int(c, argv[0], &code) ? (spy_clear_error(c), NULL) : oserror_subclass(code);
+    return mapped ? name_local(c->classes, mapped) : cls;
+}
 static SPYValue *new_exception(SPYContext *c, SPYValue *cls, size_t argc, SPYValue *const *argv) {
     SPYValue *oserror = c->exceptions[X_OSERROR];
     int parsed = subclass(cls, oserror) && !oserror_use_init(c, cls);
-    if (parsed && cls == oserror && argc >= 2 && argc <= 5 && argv[0]->type == SPY_INT) {
-        int64_t code;
-        const char *mapped = spy_as_int(c, argv[0], &code) ? (spy_clear_error(c), NULL) : oserror_subclass(code);
-        if (mapped) cls = name_local(c->classes, mapped);
-    }
+    cls = oserror_mapped(c, cls, argc, argv);
     SPYValue *v = new_instance(c, cls), *fields = c->exception_fields;
     if (!v) return NULL;
     int status = !(v->as.map.class_cell = value_new(c, SPY_DICT));
@@ -29659,7 +29661,7 @@ static unsigned unicode_index(SPYContext *c, SPYValue *owner, size_t argc, SPYVa
     return kind >= 0 && argc == (kind == 2 ? 4u : 5u) && (index_special(c, argv[at]) || index_special(c, argv[at + 1])) ? INDEX_STEP : 0;
 }
 static NO_INLINE unsigned exception_indices(SPYContext *c, SPYValue *cls, size_t argc, SPYValue *const *argv) {
-    return cls == name_local(c->classes, "BlockingIOError") ? written_index(c, argc, argv) :
+    return oserror_mapped(c, cls, argc, argv) == name_local(c->classes, "BlockingIOError") ? written_index(c, argc, argv) :
            unicode_initialized(c, cls) ? unicode_index(c, cls, argc, argv) : 0;
 }
 static unsigned native_indices(SPYContext *c, SPYValue *fn, SPYValue *self, size_t argc, SPYValue *const *argv) {
@@ -29671,7 +29673,7 @@ static unsigned native_indices(SPYContext *c, SPYValue *fn, SPYValue *self, size
     if (call == bytearray_method)
         return which == BA_INSERT ? argc == 2 ? 3 : 0 : (which == BA_POP || which == BA_APPEND || which == BA_REMOVE) && argc == 1;
     if (call == bytearray_resize_method) return argc == 1;
-    if (fn->as.native.call == builtin && which == B_OSERROR_NEW) return self == name_local(c->classes, "BlockingIOError") ? written_index(c, argc, argv) : 0;
+    if (fn->as.native.call == builtin && which == B_OSERROR_NEW) return self->type == SPY_CLASS && oserror_mapped(c, self, argc, argv) == name_local(c->classes, "BlockingIOError") ? written_index(c, argc, argv) : 0;
     if (fn->as.native.call == builtin && which == B_EXCEPTION_INIT) return unicode_index(c, fn->as.native.owner, argc, argv);
     if (fn->as.native.call == iterator_state_call) {
         SPYValue *it = builtin_value(c, self, SPY_ITERATOR);

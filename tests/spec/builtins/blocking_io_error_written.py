@@ -28,3 +28,7 @@ for value, error, message in ((5.0, TypeError, "'float' object cannot be interpr
                               (1j, TypeError, "'complex' object cannot be interpreted as an integer"),
                               (2 ** 70, ValueError, "cannot fit 'int' into an index-sized integer")):
     assert_eq(str(assert_raises(error, lambda: BlockingIOError(1, "a", value))), message)
+again = next(code for code in range(1, 256) if type(OSError(code, "m")) is BlockingIOError)
+e = OSError(again, "a", Indexed())
+assert_eq([type(e), type(e.args[2]), e.characters_written], [BlockingIOError, Indexed, 4])
+assert_eq(OSError.__new__(OSError, again, "a", Indexed()).characters_written, 4)

@@ -46,7 +46,7 @@ Text(p) == "[Errno " \o R(p.errno) \o "] m" \o (IF p.arity >= 3 THEN ": 'f'" ELS
            \o (IF p.arity = 5 THEN " -> 'g'" ELSE "")
 
 
-Cases == {"six_args", "none_errno", "str_errno", "args_kept", "blocking_written", "blocking_written_args", "blocking_written_index", "unicode_index_args", "blocking_subclass", "blocking_unset", "blocking_delete",
+Cases == {"six_args", "none_errno", "str_errno", "args_kept", "blocking_written", "blocking_written_args", "blocking_written_index", "again_written_index", "unicode_index_args", "blocking_subclass", "blocking_unset", "blocking_delete",
           "attrs_writable", "connection_family", "timeout_alias", "kwargs_refused",
           "subclass_init_override", "subclass_new_override", "reduce", "filename_repr", "filename_int",
           "empty"}
@@ -73,6 +73,7 @@ Case(c) ==
       \* A number written keeps every argument in args; only BlockingIOError itself takes it so
       [] c = "blocking_written_args" -> "((11, 'm', 3, 4, 'g'), 3, None, None)"
       [] c = "blocking_written_index" -> "('Index', 3)"
+      [] c = "again_written_index" -> "('BlockingIOError', 'Index', 3)"
       [] c = "unicode_index_args" -> "('Index', 1)"
       [] c = "blocking_subclass" -> "((11, 'm'), 3, False)"
       [] c = "blocking_unset" -> "AttributeError: characters_written"
