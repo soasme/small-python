@@ -12954,12 +12954,12 @@ static int member_set(SPYContext *c, SPYValue *d, SPYValue *object, SPYValue *va
 static SPYValue *member_method(SPYContext *c, size_t argc, SPYValue *const *argv, SPYValue *keywords, void *data) {
     int which = (int)(intptr_t)data;
     static const char *const names[] = {"__get__", "__set__", "__delete__"};
-    if (keywords && keywords->as.map.len) return errorf(c, "TypeError", "%s() takes no keyword arguments", names[which]);
+    if (keywords && keywords->as.map.len) return errorf(c, "TypeError", "wrapper %s() takes no keyword arguments", names[which]);
     if (!argc || !is_member(argv[0])) return errorf(c, "TypeError", "descriptor '%s' requires a descriptor", names[which]);
     SPYValue *self = argv[0];
     argc--; argv++;
     if (which == 0) {
-        if (argc < 1 || argc > 2) return errorf(c, "TypeError", "expected 1 or 2 arguments, got %zu", argc);
+        if (argc < 1 || argc > 2) return errorf(c, "TypeError", "__get__ expected at %s, got %zu", argc ? "most 2 arguments" : "least 1 argument", argc);
         if (argv[0]->type == SPY_NONE) {
             if (argc < 2 || argv[1]->type == SPY_NONE) return spy_error(c, "TypeError", "__get__(None, None) is invalid");
             return spy_retain(self);
@@ -12967,7 +12967,8 @@ static SPYValue *member_method(SPYContext *c, size_t argc, SPYValue *const *argv
         return member_get(c, self, argv[0]);
     }
     size_t expected = which == 1 ? 2 : 1;
-    if (argc != expected) return errorf(c, "TypeError", "expected %zu argument%s, got %zu", expected, expected == 1 ? "" : "s", argc);
+    if (argc != expected) return errorf(c, "TypeError", "%s%sexpected %zu argument%s, got %zu", which == 1 ? names[which] : "", which == 1 ? " " : "",
+                                        expected, expected == 1 ? "" : "s", argc);
     return member_set(c, self, argv[0], which == 1 ? argv[1] : NULL) ? NULL : spy_none(c);
 }
 static int data_descriptor(SPYValue *);
@@ -15406,6 +15407,12 @@ static NO_INLINE int positional_only(SPYContext *c, const char *owner, const cha
     else if (argc < min || argc > max) method_arity(c, owner, name, min, max, argc);
     return c->error_type[0] ? -1 : 0;
 }
+static int positional_arguments(SPYContext *c, const char *owner, const char *name, size_t argc, SPYValue *const *argv, SPYValue *keywords,
+                                size_t min, size_t max, SPYValue **out) {
+    if (owner ? positional_only(c, owner, name, min, max, argc, keywords) : wrapper_arguments(c, name, argc, keywords, max, 0)) return -1;
+    for (size_t i = 0; i < max; i++) out[i] = i < argc ? argv[i] : NULL;
+    return 0;
+}
 static SPYValue *method_arity_error(SPYContext *c, SPYValue *self, int method, SPYValue *method_name, size_t argc) {
     const char *name = method_name ? method_name->as.string.data : "method", *owner = type_name(self);
     size_t min = 0, max = 0;
@@ -15909,8 +15916,9 @@ static SPYValue *call_method(SPYContext *c, SPYValue *self, int method, SPYValue
         return result;
     case M_SPLITLINES:
         if (keywords && keywords->as.map.len) {
-            SPYValue *keepends = name_local(keywords, "keepends");
-            if (argc || !keepends || keywords->as.map.len != 1) return spy_error(c, "TypeError", "invalid splitlines arguments");
+            static const char *const keepends_name[] = {"keepends"};
+            SPYValue *keepends;
+            if (parse_arguments(c, "splitlines", argc, argv, keywords, keepends_name, 1, 0, 0, &keepends)) return NULL;
             return method_call(c, self, method, name, 1, &keepends);
         }
         break;
@@ -19220,6 +19228,11 @@ static const struct { int code; const char *name; } errno_classes[] = {
 #endif
     {0, NULL}
 };
+static int number_like(SPYContext *c, SPYValue *v, int imaginary) {
+    SPYValue *cls = value_class(c, v);
+    return builtin_value(c, v, SPY_INT) || builtin_value(c, v, SPY_FLOAT) || (imaginary && builtin_value(c, v, SPY_COMPLEX)) ||
+           class_lookup(cls, "__index__") || class_lookup(cls, "__float__") || (imaginary && class_lookup(cls, "__complex__"));
+}
 static const char *oserror_subclass(int64_t code) {
     for (size_t i = 0; errno_classes[i].name; i++) if (code == errno_classes[i].code) return errno_classes[i].name;
     return NULL;
@@ -39010,7 +39023,8 @@ done:
 #undef SORT_NUMBERS
 static int sort_arguments(SPYContext *c, size_t argc, SPYValue *keywords, SPYValue **key, int *descending) {
     static const char *const names[] = {"key", "reverse"};
-    if (argc > 2) { errorf(c, "TypeError", "sort() takes at most 2 arguments (%zu given)", argc); return -1; }
+    size_t given = argc + (keywords ? keywords->as.map.len : 0);
+    if (argc && given > 2) { errorf(c, "TypeError", "sort() takes at most 2 arguments (%zu given)", given); return -1; }
     if (argc) { spy_error(c, "TypeError", "sort() takes no positional arguments"); return -1; }
     if (keyword_limit(c, "sort", keywords, 2)) return -1;
     *key = keywords ? name_local(keywords, names[0]) : NULL;
@@ -40050,13 +40064,12 @@ static int parse_arguments(SPYContext *c, const char *function, size_t argc, SPY
                            SPYValue *keywords, const char *const *names, size_t count, size_t required,
                            size_t keyword_start, SPYValue **out) {
     if (!names) keyword_start = count;
-    if (!count && argc) { errorf(c, "TypeError", "%s() takes no arguments (%zu given)", function, argc); return -1; }
-    if (!count && keywords && keywords->as.map.len) { errorf(c, "TypeError", "%s() takes no keyword arguments", function); return -1; }
     size_t given = argc + (keywords ? keywords->as.map.len : 0);
     if (keyword_start == count && given > argc) {
         errorf(c, "TypeError", "%s() takes no keyword arguments", function);
         return -1;
     }
+    if (!count && argc) { errorf(c, "TypeError", "%s() takes no arguments (%zu given)", function, argc); return -1; }
     if (given > count) {
         errorf(c, "TypeError", "%s() takes at most %zu %sargument%s (%zu given)", function, count, argc ? "" : "keyword ",
                count == 1 ? "" : "s", given);
@@ -40160,7 +40173,8 @@ static SPYValue *mappingproxy_method(SPYContext *c, size_t argc, SPYValue *const
     SPYValue *proxy = argv[0], *mapping = proxy->as.bound.self, *args[2] = {NULL, NULL};
     int64_t hash;
     size_t required = op == MP_GETITEM || op == MP_CONTAINS || (op >= MP_EQ && op <= MP_IOR) || op == MP_GET;
-    if (parse_arguments(c, name, argc - 1, argv + 1, keywords, NULL, op == MP_GET ? 2 : required, required, 0, args)) return NULL;
+    if (positional_arguments(c, op == MP_REVERSED || op >= MP_GET ? "mappingproxy" : NULL, name, argc - 1, argv + 1, keywords, required,
+                             op == MP_GET ? 2 : required, args)) return NULL;
     Machine *m = mapping->type == SPY_INSTANCE ? step_machine(c) : NULL;
     SPYValue *function = m && op == MP_GETITEM ? item_special(c, mapping, "__getitem__") : NULL;
     if (function) return special_callk(c, m, function, mapping, 1, (SPYValue *[]){spy_retain(args[0])}, NULL, unchanged, NULL);
@@ -40226,9 +40240,9 @@ static SPYValue *template_method(SPYContext *c, size_t argc, SPYValue *const *ar
     int type = (int)(intptr_t)data;
     if (type == SPY_TEMPLATE_ITERATOR) {
         SPYValue *args[1];
-        if (parse_arguments(c, "__next__", argc, argv, keywords, NULL, 1, 1, 1, args)) return NULL;
-        if (args[0]->type != SPY_TEMPLATE_ITERATOR) return spy_error(c, "TypeError", "__next__ requires a TemplateIter");
-        SPYValue *result = iterator_next(c, args[0]);
+        if (!argc || positional_arguments(c, NULL, "__next__", argc - 1, argv + 1, keywords, 0, 0, args)) return NULL;
+        if (argv[0]->type != SPY_TEMPLATE_ITERATOR) return spy_error(c, "TypeError", "__next__ requires a TemplateIter");
+        SPYValue *result = iterator_next(c, argv[0]);
         if (!result && !c->error_type[0]) spy_error(c, "StopIteration", "");
         return result;
     }
@@ -40243,9 +40257,7 @@ static SPYValue *builtin_value_base(SPYContext *c, SPYValue *v, int type) {
 }
 static int no_arguments(SPYContext *c, int type, const char *name, size_t argc, SPYValue *keywords) {
     if (!argc && (!keywords || !keywords->as.map.len)) return 0;
-    char label[64];
-    snprintf(label, sizeof(label), "%s.%s", name_text(c->types[type], "__name__")->as.string.data, name);
-    return parse_arguments(c, label, argc, NULL, keywords, NULL, 0, 0, 0, NULL);
+    return positional_only(c, class_tname(c->types[type]), name, 0, 0, argc, keywords);
 }
 static NO_INLINE SPYValue *method_misapplied(SPYContext *c, size_t argc, SPYValue *const *argv, int type, const char *name) {
     return misapplied(c, name_text(c->types[type], "__name__")->as.string.data, name, argc, argv);
@@ -40714,7 +40726,7 @@ static const char *const strip_names[] = {"strip", "lstrip", "rstrip"};
 static SPYValue *text_strip(SPYContext *c, size_t argc, SPYValue *const *argv, SPYValue *keywords, void *data) {
     int type = (int)((intptr_t)data >> 8), sides = (int)((intptr_t)data & 255);
     SPYValue *self = method_self(c, argc, argv, type, strip_names[sides]), *args[1];
-    if (!self || parse_arguments(c, strip_names[sides], argc - 1, argv + 1, keywords, NULL, 1, 0, 0, args)) return NULL;
+    if (!self || positional_arguments(c, class_tname(c->types[type]), strip_names[sides], argc - 1, argv + 1, keywords, 0, 1, args)) return NULL;
     Units text, chars = {0};
     int whitespace = !args[0] || args[0]->type == SPY_NONE;
     if (!whitespace && type == SPY_STRING && !builtin_value(c, args[0], SPY_STRING))
@@ -40779,9 +40791,8 @@ static const char *const pad_names[] = {"center", "ljust", "rjust", "zfill"};
 static SPYValue *text_pad(SPYContext *c, size_t argc, SPYValue *const *argv, SPYValue *keywords, void *data) {
     int type = (int)((intptr_t)data >> 8), mode = (int)((intptr_t)data & 255);
     SPYValue *self = method_self(c, argc, argv, type, pad_names[mode]), *args[2] = {NULL, NULL};
-    if (self && (!keywords || !keywords->as.map.len) && (argc < 2 || argc > (mode == 3 ? 2u : 3u)))
-        return method_arity(c, type_name(self), pad_names[mode], 1, mode == 3 ? 1 : 2, argc - 1);
-    if (!self || parse_arguments(c, pad_names[mode], argc - 1, argv + 1, keywords, NULL, mode == 3 ? 1 : 2, 1, 0, args)) return NULL;
+    if (!self || positional_arguments(c, class_tname(c->types[type]), pad_names[mode], argc - 1, argv + 1, keywords, 1, mode == 3 ? 1 : 2, args))
+        return NULL;
     int64_t width;
     if (index_value(c, args[0], &width)) return NULL;
     uint32_t fill = mode == 3 ? '0' : ' ';
@@ -40818,7 +40829,7 @@ static SPYValue *text_partition(SPYContext *c, size_t argc, SPYValue *const *arg
     int type = (int)((intptr_t)data >> 8), reverse = (int)((intptr_t)data & 1);
     const char *name = reverse ? "rpartition" : "partition";
     SPYValue *self = method_self(c, argc, argv, type, name), *args[1];
-    if (!self || parse_arguments(c, name, argc - 1, argv + 1, keywords, NULL, 1, 1, 0, args)) return NULL;
+    if (!self || positional_arguments(c, class_tname(c->types[type]), name, argc - 1, argv + 1, keywords, 1, 1, args)) return NULL;
     Units text, sep = {0};
     if (units_from(c, self, &text)) return NULL;
     SPYValue *tuple = NULL;
@@ -40848,7 +40859,7 @@ static SPYValue *text_affix(SPYContext *c, size_t argc, SPYValue *const *argv, S
     int type = (int)((intptr_t)data >> 8), suffix = (int)((intptr_t)data & 1);
     const char *name = suffix ? "removesuffix" : "removeprefix";
     SPYValue *self = method_self(c, argc, argv, type, name), *args[1];
-    if (!self || parse_arguments(c, name, argc - 1, argv + 1, keywords, NULL, 1, 1, 0, args)) return NULL;
+    if (!self || positional_arguments(c, class_tname(c->types[type]), name, argc - 1, argv + 1, keywords, 1, 1, args)) return NULL;
     Units text = {0}, affix = {0};
     SPYValue *result = NULL;
     char what[64];
@@ -40896,7 +40907,7 @@ static SPYValue *buffer_kept(SPYContext *, SPYValue *, SPYValue **, SPYValue *, 
 static SPYValue *bytes_join(SPYContext *c, size_t argc, SPYValue *const *argv, SPYValue *keywords, void *data) {
     int type = (int)(intptr_t)data;
     SPYValue *self = method_self(c, argc, argv, type, "join"), *args[1];
-    if (!self || parse_arguments(c, "join", argc - 1, argv + 1, keywords, NULL, 1, 1, 0, args)) return NULL;
+    if (!self || positional_arguments(c, class_tname(c->types[type]), "join", argc - 1, argv + 1, keywords, 1, 1, args)) return NULL;
     size_t n;
     SPYValue *seq = buffer_fast(c, args[0], &n), *views = seq ? spy_list(c) : NULL;
     if (!views) { spy_release(seq); return NULL; }
@@ -41251,7 +41262,7 @@ static int codec_argument_types(SPYContext *c, const char *function, SPYValue *e
     if (!bad) return 0;
     char fq[256];
     errorf(c, "TypeError", "%s() argument '%s' must be str, not %s", function, bad == encoding ? "encoding" : "errors",
-           strcmp(function, "str") ? type_name(bad) : type_fqname(bad, fq, sizeof(fq)));
+           !strcmp(function, "str") ? type_fqname(bad, fq, sizeof(fq)) : bad->type == SPY_NONE ? "None" : type_name(bad));
     return -1;
 }
 static SPYValue *str_encode(SPYContext *c, size_t argc, SPYValue *const *argv, SPYValue *keywords, void *data) {
@@ -41341,7 +41352,7 @@ static SPYValue *bytes_fromhex(SPYContext *c, size_t argc, SPYValue *const *argv
 static SPYValue *str_maketrans(SPYContext *c, size_t argc, SPYValue *const *argv, SPYValue *keywords, void *data) {
     (void)data;
     SPYValue *args[3];
-    if (parse_arguments(c, "maketrans", argc, argv, keywords, NULL, 3, 1, 0, args)) return NULL;
+    if (positional_arguments(c, "str", "maketrans", argc, argv, keywords, 1, 3, args)) return NULL;
     SPYValue *table = value_new(c, SPY_DICT);
     if (!table) return NULL;
     if (!args[1]) {
@@ -41362,8 +41373,9 @@ static SPYValue *str_maketrans(SPYContext *c, size_t argc, SPYValue *const *argv
     } else {
         Units from = {0}, to = {0}, drop = {0};
         SPYValue *texts[3] = {builtin_value(c, args[0], SPY_STRING), builtin_value(c, args[1], SPY_STRING), args[2] ? builtin_value(c, args[2], SPY_STRING) : NULL};
-        int bad = !texts[0] ? 0 : !texts[1] ? 1 : args[2] && !texts[2] ? 2 : -1;
-        if (bad >= 0) errorf(c, "TypeError", "maketrans() argument %d must be str, not %s", bad + 1, type_name(args[bad]));
+        int bad = !texts[1] ? 1 : args[2] && !texts[2] ? 2 : !texts[0] ? 0 : -1;
+        if (!bad) spy_error(c, "TypeError", "first maketrans argument must be a string if there is a second argument");
+        else if (bad > 0) errorf(c, "TypeError", "maketrans() argument %d must be str, not %s", bad + 1, type_name(args[bad]));
         else if (!units_from(c, texts[0], &from) && !units_from(c, texts[1], &to) && (!texts[2] || !units_from(c, texts[2], &drop))) {
             if (from.len != to.len) spy_error(c, "ValueError", "the first two maketrans arguments must have equal length");
             for (size_t i = 0; i < from.len && !c->error_type[0]; i++) {
@@ -41422,7 +41434,7 @@ static SPYValue *translate_next(SPYContext *c, Machine *m, SPYValue *state, SPYV
 static SPYValue *str_translate(SPYContext *c, size_t argc, SPYValue *const *argv, SPYValue *keywords, void *data) {
     (void)data;
     SPYValue *self = method_self(c, argc, argv, SPY_STRING, "translate"), *args[1];
-    if (!self || parse_arguments(c, "translate", argc - 1, argv + 1, keywords, NULL, 1, 1, 0, args)) return NULL;
+    if (!self || positional_arguments(c, "str", "translate", argc - 1, argv + 1, keywords, 1, 1, args)) return NULL;
     Machine *m = step_machine(c);
     SPYValue *function = m ? getitem_function(c, args[0]) : NULL;
     if (function && machine_function(c, function)) {
@@ -41494,7 +41506,7 @@ static SPYValue *bytes_translate(SPYContext *c, size_t argc, SPYValue *const *ar
 static SPYValue *str_format_map(SPYContext *c, size_t argc, SPYValue *const *argv, SPYValue *keywords, void *data) {
     (void)data;
     SPYValue *self = method_self(c, argc, argv, SPY_STRING, "format_map"), *args[1];
-    if (!self || parse_arguments(c, "format_map", argc - 1, argv + 1, keywords, NULL, 1, 1, 0, args)) return NULL;
+    if (!self || positional_arguments(c, "str", "format_map", argc - 1, argv + 1, keywords, 1, 1, args)) return NULL;
     return string_format(c, self, 0, NULL, args[0], 0);
 }
 
@@ -41800,7 +41812,7 @@ static SPYValue *lazy_import_resolve(SPYContext *c, size_t argc, SPYValue *const
 static SPYValue *float_getformat(SPYContext *c, size_t argc, SPYValue *const *argv, SPYValue *keywords, void *data) {
     (void)data;
     SPYValue *args[1];
-    if (parse_arguments(c, "__getformat__", argc - 1, argv + 1, keywords, NULL, 1, 1, 0, args)) return NULL;
+    if (positional_arguments(c, class_tname(argv[0]), "__getformat__", argc - 1, argv + 1, keywords, 1, 1, args)) return NULL;
     SPYValue *text = builtin_value(c, args[0], SPY_STRING);
     if (!text) return errorf(c, "TypeError", "__getformat__() argument must be str, not %s", type_name(args[0]));
     if (strcmp(text->as.string.data, "double") && strcmp(text->as.string.data, "float"))
@@ -43519,7 +43531,8 @@ static SPYValue *buffer_export(SPYContext *c, size_t argc, SPYValue *const *argv
     if (!argc) return errorf(c, "TypeError", "descriptor '%s' of '%s' object needs an argument", name, owner);
     if (!builtin_value(c, argv[0], release ? -type : type))
         return errorf(c, "TypeError", "descriptor '%s' requires a '%s' object but received a '%s'", name, owner, type_name(argv[0]));
-    if (parse_arguments(c, name, argc - 1, argv + 1, keywords, NULL, 1, 1, 0, &arg)) return NULL;
+    if (wrapper_arguments(c, name, argc - 1, keywords, 1, 1)) return NULL;
+    arg = argv[1];
     if (release) {
         if (arg->type != SPY_MEMORYVIEW) return spy_error(c, "TypeError", "expected a memoryview object");
         if (arg->as.memory.obj != argv[0]) return spy_error(c, "ValueError", "memoryview's buffer is not this object");
@@ -43542,7 +43555,7 @@ static SPYValue *memory_method(SPYContext *c, size_t argc, SPYValue *const *argv
     SPYValue *m = argv[0], *args[3] = {NULL, NULL, NULL};
     static const char *const hex_names[] = {"sep", "bytes_per_sep"}, *const cast_names[] = {"format", "shape"},
                       *const tobytes_names[] = {"order"};
-    if (op == MV_EXIT) return memory_release(c, m) ? NULL : spy_none(c);
+    if (op == MV_EXIT) return positional_only(c, "memoryview", name, 0, SIZE_MAX, argc - 1, keywords) || memory_release(c, m) ? NULL : spy_none(c);
     size_t count = op == MV_SETITEM ? 2 : op == MV_GETITEM || op == MV_DELITEM || op == MV_EQ || op == MV_NE || op == MV_BUFFER ||
         op == MV_RELEASE_BUFFER || op == MV_COUNT || op == MV_TOBYTES ? 1 : op == MV_HEX || op == MV_CAST ? 2 : op == MV_INDEX ? 3 : 0;
     size_t required = op == MV_TOBYTES || op == MV_HEX ? 0 : op == MV_CAST || op == MV_INDEX ? 1 : count;
@@ -46262,6 +46275,16 @@ static SPYValue *keys_stored(SPYContext *c, Machine *m, SPYValue *state, SPYValu
     spy_release(result);
     return keys_from(c, m, d, keywords, i + 1);
 }
+static NO_INLINE SPYValue *keywords_refused(SPYContext *c, SPYValue *fn, size_t argc, SPYValue *const *argv) {
+    if (fn->type != SPY_NATIVE) return errorf(c, "TypeError", "%s() takes no keyword arguments", name_text(fn, "__name__")->as.string.data);
+    const char *name = fn->as.native.name ? fn->as.native.name->as.string.data : "builtin";
+    int kind = native_kind(fn);
+    if (!kind) return errorf(c, "TypeError", "%s() takes no keyword arguments", name);
+    const char *owner = class_tname(fn->as.native.owner);
+    if (!argc) return misapplied(c, owner, name, 0, argv);
+    if (kind == NATIVE_WRAPPER_DESCRIPTOR) return errorf(c, "TypeError", "wrapper %s() takes no keyword arguments", name);
+    return errorf(c, "TypeError", "%s.%s() takes no keyword arguments", owner, name);
+}
 static SPYValue *builtin_keywords(SPYContext *c, size_t argc, SPYValue *const *argv, int id, SPYValue *keywords, SPYValue *owner) {
     switch (id) {
     case B_EXCEPTION_REPR: case B_EXCEPTION_STR: return exception_text_method(c, owner, argc, argv, keywords, id == B_EXCEPTION_REPR);
@@ -46488,9 +46511,7 @@ static SPYValue *builtin_keywords(SPYContext *c, size_t argc, SPYValue *const *a
         }
         default: break;
         }
-        if (id != B_DICT)
-            return errorf(c, "TypeError", "%s() takes no keyword arguments", owner->type != SPY_NATIVE ? name_text(owner, "__name__")->as.string.data :
-                          owner->as.native.name ? owner->as.native.name->as.string.data : "builtin");
+        if (id != B_DICT) return keywords_refused(c, owner, argc, argv);
     }
     SPYValue *value = builtin(c, argc, argv, (void *)(intptr_t)id);
     if (value && id == B_DICT && keywords) return keys_from(c, step_machine(c), value, spy_retain(keywords), 0);
@@ -47383,14 +47404,13 @@ static int register_method(SPYContext *, int, const char *, NativeMethod, intptr
 static int class_method_set(SPYContext *, SPYValue *, const char *, NativeMethod, intptr_t, int);
 static SPYValue *class_getitem(SPYContext *c, size_t argc, SPYValue *const *argv, SPYValue *keywords, void *data) {
     (void)data;
-    if (keywords && keywords->as.map.len) return spy_error(c, "TypeError", "__class_getitem__() takes no keyword arguments");
-    if (argc != 2) return errorf(c, "TypeError", "__class_getitem__() takes exactly one argument (%zu given)", argc ? argc - 1 : 0);
+    if (positional_only(c, class_tname(argv[0]), "__class_getitem__", 1, 1, argc - 1, keywords)) return NULL;
     return call_intrinsic(c, "_class_getitem", 2, argv);
 }
 enum { GET_FUNCTION, GET_METHOD, GET_NATIVE };
 static SPYValue *callable_get(SPYContext *c, size_t argc, SPYValue *const *argv, SPYValue *keywords, void *data) {
     int kind = (int)(intptr_t)data;
-    if (keywords && keywords->as.map.len) return spy_error(c, "TypeError", "__get__() takes no keyword arguments");
+    if (keywords && keywords->as.map.len) return spy_error(c, "TypeError", "wrapper __get__() takes no keyword arguments");
     if (argc < 2) return errorf(c, "TypeError", "__get__ expected at least 1 argument, got %zu", argc ? argc - 1 : 0);
     if (argc > 3) return errorf(c, "TypeError", "__get__ expected at most 2 arguments, got %zu", argc - 1);
     SPYValue *self = argv[0], *instance = argv[1], *owner = argc > 2 ? argv[2] : c->none;
@@ -47585,9 +47605,8 @@ static SPYValue *bytes_splitlines(SPYContext *c, size_t argc, SPYValue *const *a
     return lines;
 }
 static SPYValue *bytes_maketrans(SPYContext *c, size_t argc, SPYValue *const *argv, SPYValue *keywords, void *data) {
-    (void)data;
     SPYValue *args[2];
-    if (parse_arguments(c, "maketrans", argc, argv, keywords, NULL, 2, 2, 0, args)) return NULL;
+    if (positional_arguments(c, class_tname(c->types[(int)(intptr_t)data]), "maketrans", argc, argv, keywords, 2, 2, args)) return NULL;
     SPYValue *text[2], *copy[2] = {NULL, NULL}, *result = NULL;
     for (int i = 0; i < 2; i++)
         if (!(text[i] = buffer_bytes(c, args[i], &copy[i]))) {
@@ -47615,11 +47634,9 @@ static SPYValue *from_floated(SPYContext *c, Machine *m, SPYValue *cls, SPYValue
 static SPYValue *from_number(SPYContext *c, size_t argc, SPYValue *const *argv, SPYValue *keywords, void *data) {
     int type = (int)(intptr_t)data;
     SPYValue *args[1];
-    if (parse_arguments(c, "from_number", argc - 1, argv + 1, keywords, NULL, 1, 1, 0, args)) return NULL;
+    if (positional_arguments(c, class_tname(argv[0]), "from_number", argc - 1, argv + 1, keywords, 1, 1, args)) return NULL;
     SPYValue *number = args[0];
-    if (builtin_value(c, number, SPY_STRING) || builtin_value(c, number, SPY_BYTES) || builtin_value(c, number, SPY_BYTEARRAY) ||
-        (type == SPY_FLOAT && builtin_value(c, number, SPY_COMPLEX)))
-        return errorf(c, "TypeError", "must be real number, not %s", type_name(number));
+    if (!number_like(c, number, type == SPY_COMPLEX)) return errorf(c, "TypeError", "must be real number, not %s", type_name(number));
     Machine *m = step_machine(c);
     if (m && type == SPY_COMPLEX) return complex_construct(c, m, number, NULL, 0, argv[0] == c->types[type] ? NULL : argv[0]);
     SPYValue *call_args = m ? tuple_of(c, 1, &number) : NULL;
@@ -47825,8 +47842,8 @@ static int register_core_methods(SPYContext *c) {
         if (class_method_set(c, c->types[generators[i]], "__class_getitem__", class_getitem, 0, METHOD_CLASS)) return -1;
     return register_method(c, SPY_BYTES, "splitlines", bytes_splitlines, SPY_BYTES, METHOD_INSTANCE) ||
         register_method(c, SPY_BYTEARRAY, "splitlines", bytes_splitlines, SPY_BYTEARRAY, METHOD_INSTANCE) ||
-        register_method(c, SPY_BYTES, "maketrans", bytes_maketrans, 0, METHOD_STATIC) ||
-        register_method(c, SPY_BYTEARRAY, "maketrans", bytes_maketrans, 0, METHOD_STATIC) ||
+        register_method(c, SPY_BYTES, "maketrans", bytes_maketrans, SPY_BYTES, METHOD_STATIC) ||
+        register_method(c, SPY_BYTEARRAY, "maketrans", bytes_maketrans, SPY_BYTEARRAY, METHOD_STATIC) ||
         register_method(c, SPY_FLOAT, "from_number", from_number, SPY_FLOAT, METHOD_CLASS) ||
         register_method(c, SPY_COMPLEX, "from_number", from_number, SPY_COMPLEX, METHOD_CLASS) ? -1 :
         (name_local(c->types[SPY_COMPLEX], "from_number")->as.wrapper.function->as.native.host = 2,

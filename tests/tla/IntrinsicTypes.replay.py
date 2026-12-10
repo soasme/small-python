@@ -157,6 +157,8 @@ SOURCES = {
     "member_set": "class S:\n    __slots__ = ('a',)\ns = S()\nS.a.__set__(s, 7)\nresult = (s.a, S.a.__name__, S.a.__objclass__ is S)",
     "method_descr_wrong_type": 'str.join(1, [])',
     "method_descr_no_arg": 'object.__format__()',
+    "method_keywords_first": '"a".capitalize(1, x=1)',
+    "wrapper_keywords": '(1).__setattr__("a", 1, x=1)',
     "wrapper_descr_no_arg": 'int.__index__()',
     "nonslot_dunder_kinds": "k = lambda t, n: type(vars(t)[n]).__name__\n"
                             "result = (k(property, '__set_name__'), k(memoryview, '__enter__'), k(memoryview, '__exit__'), k(memoryview, '__len__'))",

@@ -45,7 +45,7 @@ Cases == {"method_ctor", "method_not_callable", "module_ctor", "module_bad_name"
           "classmethod_descr_repr", "classmethod_descr_call", "classmethod_descr_get",
           "classmethod_descr_instance", "classmethod_descr_objclass", "classmethod_descr_no_arg", "classmethod_descr_named",
           "classmethod_descr_not_type", "classmethod_descr_not_subtype", "getset_get", "getset_readonly",
-          "member_unset", "member_set", "method_descr_wrong_type", "method_descr_objclass", "method_descr_no_arg",
+          "member_unset", "member_set", "method_descr_wrong_type", "method_descr_objclass", "method_descr_no_arg", "method_keywords_first", "wrapper_keywords",
           "wrapper_descr_no_arg", "nonslot_dunder_kinds",
           "wrapper_descr_call", "method_wrapper_self", "generator_wrappers", "view_descriptors", "class_slot_bound", "descriptor_kinds", "builtin_self", "generator_no_ctor",
           "function_no_subclass", "traceback_fields", "frame_back"}
@@ -109,6 +109,10 @@ Case(c) ==
       [] c = "method_descr_wrong_type" -> "TypeError: descriptor 'join' for 'str' objects doesn't apply to a 'int' object"
       [] c = "method_descr_objclass" -> "(True, 'join', 'str.join')"
       [] c = "method_descr_no_arg" -> "TypeError: unbound method object.__format__() needs an argument"
+      \* A method of positional parameters refuses keywords before counting, naming its owner
+      [] c = "method_keywords_first" -> "TypeError: str.capitalize() takes no keyword arguments"
+      \* A slot wrapper, bound or not, refuses keywords as a wrapper
+      [] c = "wrapper_keywords" -> "TypeError: wrapper __setattr__() takes no keyword arguments"
       [] c = "wrapper_descr_no_arg" -> "TypeError: descriptor '__index__' of 'int' object needs an argument"
       [] c = "nonslot_dunder_kinds" -> "('method_descriptor', 'method_descriptor', 'method_descriptor', 'wrapper_descriptor')"
       [] c = "wrapper_descr_call" -> "('ab', True)"
