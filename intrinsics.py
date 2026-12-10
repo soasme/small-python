@@ -617,7 +617,7 @@ def _clinic(function, arguments, keywords, params, positional, variadic=False):
 
 def _param_init(self, name, bound, covariant, contravariant, infer_variance, default, module):
     if not _is(name, str):
-        raise TypeError(f"{type(self).__name__.lower()}() argument 'name' must be str, not {_type_name(name)}")
+        raise TypeError(f"{type(self).__name__.lower()}() argument 'name' must be str, not {'None' if name is None else _type_name(name)}")
     if covariant and contravariant:
         raise ValueError('Bivariant types are not supported.')
     if infer_variance and (covariant or contravariant):
@@ -1256,7 +1256,7 @@ class TypeAliasType:
         name, value, type_params, qualname = _clinic(
             'typealias', arguments, keywords, {'name': _UNSET, 'value': _UNSET, 'type_params': (), 'qualname': None}, 2)
         if not _is(name, str):
-            raise TypeError(f"typealias() argument 'name' must be str, not {_type_name(name)}")
+            raise TypeError(f"typealias() argument 'name' must be str, not {'None' if name is None else _type_name(name)}")
         if not _is(type_params, tuple):
             raise TypeError("type_params must be a tuple")
         default_seen = False

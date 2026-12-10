@@ -32,6 +32,10 @@ Unreleased (0.11.2):
 - the __new__ of the types of None, Ellipsis and NotImplemented counts
   keywords as arguments
 - FrameLocalsProxy compares with <, <=, > and >= against a dict
+- argument type errors name None as None, and __format__ errors no longer
+  name the type
+- bytes comparison methods return NotImplemented for other types, and
+  float.__pow__ refuses a modulus
 
 2026-12-09 0.11.1:
 

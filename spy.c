@@ -2854,6 +2854,10 @@ static int new_check(SPYContext *c, SPYValue *owner, size_t argc, SPYValue *cons
     errorf(c, "TypeError", "%s.__new__(%s): %s is not a subtype of %s", name, other, other, name);
     return -1;
 }
+static SPYValue *float_modulus(SPYContext *c) {
+    return spy_error(c, "TypeError", "pow() 3rd argument not allowed unless all arguments are integers");
+}
+static const char *argument_tname(SPYValue *v) { return v->type == SPY_NONE ? "None" : type_name(v); }
 static const char *type_fqname(SPYValue *value, char *buffer, size_t size) {
     SPYValue *kind = value->type == SPY_INSTANCE ? value->as.map.parent :
         value->type == SPY_CLASS && value->as.map.meta ? value->as.map.meta : NULL;
@@ -15283,7 +15287,7 @@ static SPYValue *string_search(SPYContext *c, SPYValue *self, int method, size_t
     }
 search:;
     if (self->type == SPY_STRING && !tail && !builtin_value(c, argv[0], SPY_STRING))
-        return errorf(c, "TypeError", "%s() argument 1 must be str, not %s", name, argv[0]->type == SPY_NONE ? "None" : type_name(argv[0]));
+        return errorf(c, "TypeError", "%s() argument 1 must be str, not %s", name, argument_tname(argv[0]));
     int64_t start = 0, end = INT64_MAX;
     if (argc > 1 && argv[1]->type != SPY_NONE && search_bound(c, argv[1], &start)) return NULL;
     if (argc > 2 && argv[2]->type != SPY_NONE && search_bound(c, argv[2], &end)) return NULL;
@@ -15485,7 +15489,7 @@ static SPYValue *code_replace(SPYContext *c, SPYValue *code, SPYValue *changes) 
         int kind = i == 7 || i >= 16 ? SPY_BYTES : i < 13 ? SPY_TUPLE : SPY_STRING;
         if (!builtin_value(c, given, kind)) {
             errorf(c, "TypeError", "replace() argument '%s' must be %s, not %s", names[i],
-                   kind == SPY_BYTES ? "bytes" : kind == SPY_TUPLE ? "tuple" : "str", type_name(given));
+                   kind == SPY_BYTES ? "bytes" : kind == SPY_TUPLE ? "tuple" : "str", argument_tname(given));
             break;
         }
         values[i] = spy_retain(given);
@@ -19276,9 +19280,9 @@ static int unicode_error_kind(SPYContext *c, SPYValue *cls) {
 static int unicode_fields(SPYContext *c, SPYValue *v, int kind, size_t argc, SPYValue *const *argv) {
     size_t want = kind == 2 ? 4 : 5, at = kind == 2 ? 0 : 1;
     if (argc != want) { errorf(c, "TypeError", "function takes exactly %zu arguments (%zu given)", want, argc); return -1; }
-    if (kind != 2 && !builtin_value(c, argv[0], SPY_STRING)) { errorf(c, "TypeError", "argument 1 must be str, not %s", type_name(argv[0])); return -1; }
+    if (kind != 2 && !builtin_value(c, argv[0], SPY_STRING)) { errorf(c, "TypeError", "argument 1 must be str, not %s", argument_tname(argv[0])); return -1; }
     if (kind != 1 && !builtin_value(c, argv[at], SPY_STRING)) {
-        errorf(c, "TypeError", "argument %zu must be str, not %s", at + 1, type_name(argv[at])); return -1;
+        errorf(c, "TypeError", "argument %zu must be str, not %s", at + 1, argument_tname(argv[at])); return -1;
     }
     int64_t bounds[2];
     for (size_t i = 0; i < 2; i++) {
@@ -19290,7 +19294,7 @@ static int unicode_fields(SPYContext *c, SPYValue *v, int kind, size_t argc, SPY
         if (big) { spy_error(c, "OverflowError", "Python int too large to convert to C ssize_t"); return -1; }
     }
     int64_t start = bounds[0], end = bounds[1];
-    if (!builtin_value(c, argv[at + 3], SPY_STRING)) { errorf(c, "TypeError", "argument %zu must be str, not %s", at + 4, type_name(argv[at + 3])); return -1; }
+    if (!builtin_value(c, argv[at + 3], SPY_STRING)) { errorf(c, "TypeError", "argument %zu must be str, not %s", at + 4, argument_tname(argv[at + 3])); return -1; }
     SPYValue *object = argv[at];
     if (kind == 1) {
         SPYValue *base = object->type == SPY_INSTANCE && object->as.map.base ? object->as.map.base : object;
@@ -20488,7 +20492,7 @@ static int module_init(SPYContext *c, SPYValue *module, size_t argc, SPYValue *c
     static const char *const names[] = {"name", "doc"};
     SPYValue *args[2];
     if (parse_arguments(c, "module", argc, argv, keywords, names, 2, 1, 0, args)) return -1;
-    if (args[0]->type != SPY_STRING) { errorf(c, "TypeError", "module() argument 'name' must be str, not %s", type_name(args[0])); return -1; }
+    if (args[0]->type != SPY_STRING) { errorf(c, "TypeError", "module() argument 'name' must be str, not %s", argument_tname(args[0])); return -1; }
     return name_set(c, module, "__name__", args[0]) || name_set(c, module, "__doc__", args[1] ? args[1] : c->none) ||
         name_set(c, module, "__package__", c->none) || name_set(c, module, "__loader__", c->none) || name_set(c, module, "__spec__", c->none);
 }
@@ -22645,8 +22649,8 @@ static SPYValue *create_class(SPYContext *c, SPYValue *meta, SPYValue *name, SPY
                               SPYValue **state, int checked) {
     SPYValue *storage = dictionary_value(c, namespace), *text = builtin_value(c, name, SPY_STRING);
     SPYValue *bases = builtin_value(c, given, SPY_TUPLE);
-    if (!text) return errorf(c, "TypeError", "type.__new__() argument 1 must be str, not %s", type_name(name));
-    if (!bases) return errorf(c, "TypeError", "type.__new__() argument 2 must be tuple, not %s", type_name(given));
+    if (!text) return errorf(c, "TypeError", "type.__new__() argument 1 must be str, not %s", argument_tname(name));
+    if (!bases) return errorf(c, "TypeError", "type.__new__() argument 2 must be tuple, not %s", argument_tname(given));
     char fq[256];
     if (!storage) return errorf(c, "TypeError", "type.__new__() argument 3 must be dict or frozendict, not %s", type_fqname(namespace, fq, sizeof(fq)));
     for (size_t i = 0; !checked && i < bases->as.seq.len; i++) {
@@ -23973,7 +23977,7 @@ const char *spy_error_display(SPYContext *c) {
     return text ? text : c->error_message;
 }
 static int exception_add_note(SPYContext *c, SPYValue *exception, SPYValue *note) {
-    if (!builtin_value(c, note, SPY_STRING)) { errorf(c, "TypeError", "add_note() argument must be str, not %s", type_name(note)); return -1; }
+    if (!builtin_value(c, note, SPY_STRING)) { errorf(c, "TypeError", "add_note() argument must be str, not %s", argument_tname(note)); return -1; }
     SPYValue *notes = name_local(exception, "__notes__");
     if (!notes) {
         notes = spy_list(c);
@@ -25058,7 +25062,7 @@ static SPYValue *group_method(SPYContext *c, size_t argc, SPYValue *const *argv,
         if (argc != 3) return errorf(c, "TypeError", "BaseExceptionGroup.__new__() takes exactly 2 arguments (%zu given)", argc ? argc - 1 : 0);
         SPYValue *cls = argv[0], *message = argv[1], *given = argv[2];
         if (cls->type != SPY_CLASS || !subclass(cls, base)) return spy_error(c, "TypeError", "BaseExceptionGroup.__new__(X): X is not a subtype of BaseExceptionGroup");
-        if (!builtin_value(c, message, SPY_STRING)) return errorf(c, "TypeError", "BaseExceptionGroup.__new__() argument 1 must be str, not %s", type_name(message));
+        if (!builtin_value(c, message, SPY_STRING)) return errorf(c, "TypeError", "BaseExceptionGroup.__new__() argument 1 must be str, not %s", argument_tname(message));
         if (!sequence_check(c, given)) return c->error_type[0] ? NULL : spy_error(c, "TypeError", "second argument (exceptions) must be a sequence");
         Machine *m = group_custom(c, given) ? step_machine(c) : NULL;
         if (m) {
@@ -40129,7 +40133,7 @@ static SPYValue *traceback_construct(SPYContext *c, size_t argc, SPYValue *const
     if (parse_arguments(c, "traceback", argc, argv, keywords, names, 4, 4, 0, args)) return NULL;
     if (args[0]->type != SPY_NONE && args[0]->type != SPY_TRACEBACK)
         return errorf(c, "TypeError", "expected traceback object or None, got '%s'", type_name(args[0]));
-    if (args[1]->type != SPY_FRAME) return errorf(c, "TypeError", "traceback() argument 'tb_frame' must be frame, not %s", type_name(args[1]));
+    if (args[1]->type != SPY_FRAME) return errorf(c, "TypeError", "traceback() argument 'tb_frame' must be frame, not %s", argument_tname(args[1]));
     if (index_int(c, args[2], &lasti) || index_int(c, args[3], &line)) return NULL;
     SPYValue *tb = value_new(c, SPY_TRACEBACK);
     if (!tb) return NULL;
@@ -40246,7 +40250,7 @@ static SPYValue *template_construct(SPYContext *c, int type, size_t argc, SPYVal
     for (size_t i = 1; i < 4; i++) {
         if (!args[i] || (i == 2 && args[i]->type == SPY_NONE)) continue;
         SPYValue *text = builtin_value(c, args[i], SPY_STRING);
-        if (!text) return errorf(c, "TypeError", "Interpolation() argument '%s' must be str, not %s", names[i], type_name(args[i]));
+        if (!text) return errorf(c, "TypeError", "Interpolation() argument '%s' must be str, not %s", names[i], argument_tname(args[i]));
         if (i == 2 && (text->as.string.len != 1 || !strchr("ars", text->as.string.data[0]) || !text->as.string.data[0]))
             return spy_error(c, "ValueError", "Interpolation() argument 'conversion' must be one of 's', 'a' or 'r'");
     }
@@ -41281,7 +41285,7 @@ static int codec_argument_types(SPYContext *c, const char *function, SPYValue *e
     if (!bad) return 0;
     char fq[256];
     errorf(c, "TypeError", "%s() argument '%s' must be str, not %s", function, bad == encoding ? "encoding" : "errors",
-           !strcmp(function, "str") ? type_fqname(bad, fq, sizeof(fq)) : bad->type == SPY_NONE ? "None" : type_name(bad));
+           !strcmp(function, "str") ? type_fqname(bad, fq, sizeof(fq)) : argument_tname(bad));
     return -1;
 }
 static SPYValue *str_encode(SPYContext *c, size_t argc, SPYValue *const *argv, SPYValue *keywords, void *data) {
@@ -41394,7 +41398,7 @@ static SPYValue *str_maketrans(SPYContext *c, size_t argc, SPYValue *const *argv
         SPYValue *texts[3] = {builtin_value(c, args[0], SPY_STRING), builtin_value(c, args[1], SPY_STRING), args[2] ? builtin_value(c, args[2], SPY_STRING) : NULL};
         int bad = !texts[1] ? 1 : args[2] && !texts[2] ? 2 : !texts[0] ? 0 : -1;
         if (!bad) spy_error(c, "TypeError", "first maketrans argument must be a string if there is a second argument");
-        else if (bad > 0) errorf(c, "TypeError", "maketrans() argument %d must be str, not %s", bad + 1, type_name(args[bad]));
+        else if (bad > 0) errorf(c, "TypeError", "maketrans() argument %d must be str, not %s", bad + 1, argument_tname(args[bad]));
         else if (!units_from(c, texts[0], &from) && !units_from(c, texts[1], &to) && (!texts[2] || !units_from(c, texts[2], &drop))) {
             if (from.len != to.len) spy_error(c, "ValueError", "the first two maketrans arguments must have equal length");
             for (size_t i = 0; i < from.len && !c->error_type[0]; i++) {
@@ -41534,7 +41538,7 @@ static int byteorder_argument(SPYContext *c, const char *function, SPYValue *val
     if (!value) return 0;
     SPYValue *text = builtin_value(c, value, SPY_STRING);
     if (!text) {
-        errorf(c, "TypeError", "%s() argument 'byteorder' must be str, not %s", function, type_name(value)); return -1;
+        errorf(c, "TypeError", "%s() argument 'byteorder' must be str, not %s", function, argument_tname(value)); return -1;
     }
     const char *order = strlen(text->as.string.data) == text->as.string.len ? text->as.string.data : "";
     if (!strcmp(order, "little")) { *little = 1; return 0; }
@@ -41833,7 +41837,7 @@ static SPYValue *float_getformat(SPYContext *c, size_t argc, SPYValue *const *ar
     SPYValue *args[1];
     if (positional_arguments(c, class_tname(argv[0]), "__getformat__", argc - 1, argv + 1, keywords, 1, 1, args)) return NULL;
     SPYValue *text = builtin_value(c, args[0], SPY_STRING);
-    if (!text) return errorf(c, "TypeError", "__getformat__() argument must be str, not %s", type_name(args[0]));
+    if (!text) return errorf(c, "TypeError", "__getformat__() argument must be str, not %s", argument_tname(args[0]));
     if (strcmp(text->as.string.data, "double") && strcmp(text->as.string.data, "float"))
         return spy_error(c, "ValueError", "__getformat__() argument 1 must be 'double' or 'float'");
     uint16_t probe = 1;
@@ -43194,7 +43198,7 @@ static SPYValue *memory_cast(SPYContext *c, SPYValue *m, SPYValue *format, SPYVa
         if (m->as.memory.ndim != 1 && ndim != 1) return spy_error(c, "TypeError", "memoryview: cast must be 1D -> ND or ND -> 1D");
     }
     SPYValue *text = builtin_value(c, format, SPY_STRING);
-    if (!text) return errorf(c, "TypeError", "cast() argument 'format' must be str, not %s", type_name(format));
+    if (!text) return errorf(c, "TypeError", "cast() argument 'format' must be str, not %s", argument_tname(format));
     size_t itemsize = strlen(text->as.string.data) == text->as.string.len ? memory_format_size(text->as.string.data) : 0;
     if (!itemsize) return spy_error(c, "ValueError", "memoryview: destination format must be a native format prefixed with an optional '@'");
     const char *destination = text->as.string.data + (text->as.string.data[0] == '@');
@@ -43487,7 +43491,7 @@ static SPYValue *sentinel_construct(SPYContext *c, size_t argc, SPYValue *const 
         else if (!builtin_value(c, repr, SPY_STRING))
             return errorf(c, "TypeError", "sentinel() argument 'repr' must be str or None, not %s", type_name(repr));
     }
-    if (!builtin_value(c, argv[0], SPY_STRING)) return errorf(c, "TypeError", "sentinel() argument 1 must be str, not %s", type_name(argv[0]));
+    if (!builtin_value(c, argv[0], SPY_STRING)) return errorf(c, "TypeError", "sentinel() argument 1 must be str, not %s", argument_tname(argv[0]));
     SPYValue *module = frame_module_name(c, 0);
     if (!module) return NULL;
     SPYValue *v = value_new(c, SPY_SENTINEL);
@@ -44435,7 +44439,7 @@ static SPYValue *power_slots(SPYContext *c, SPYValue *a, SPYValue *b, SPYValue *
     for (int i = 0; i < 2; i++) complexes &= is_int(values[i]) || values[i]->type == SPY_FLOAT || values[i]->type == SPY_COMPLEX;
     for (int i = 0; i < 3; i++) {
         int kind = is_int(values[i]) ? SPY_INT : values[i]->type;
-        if (kind == SPY_FLOAT) return spy_error(c, "TypeError", "pow() 3rd argument not allowed unless all arguments are integers");
+        if (kind == SPY_FLOAT) return float_modulus(c);
         if (kind == SPY_COMPLEX && complexes) return spy_error(c, "ValueError", "complex modulo");
     }
     return operand_error(c, "** or pow()", a, b, modulus);
@@ -44881,7 +44885,7 @@ static SPYValue *builtin(SPYContext *c, size_t argc, SPYValue *const *argv, void
     }
     case B_FORMAT: {
         if (argc < 1 || argc > 2) goto arity;
-        if (argc == 2 && !builtin_value(c, argv[1], SPY_STRING)) return errorf(c, "TypeError", "format() argument 2 must be str, not %s", type_name(argv[1]));
+        if (argc == 2 && !builtin_value(c, argv[1], SPY_STRING)) return errorf(c, "TypeError", "format() argument 2 must be str, not %s", argument_tname(argv[1]));
         return format_call(c, a, argc == 2 ? argv[1] : NULL);
     }
     case B_PROPERTY: {
@@ -45775,7 +45779,7 @@ static SPYValue *compile_step(SPYContext *c, Machine *m, SPYValue *state) {
         SPYValue *v = items[slot], *fn = NULL, *converted;
         if (v == c->unbound || stage == COMPILE_MODE) {
             if (stage == COMPILE_MODE && !builtin_value(c, v, SPY_STRING))
-                errorf(c, "TypeError", "compile() argument 'mode' must be str, not %s", type_name(v));
+                errorf(c, "TypeError", "compile() argument 'mode' must be str, not %s", argument_tname(v));
             continue;
         }
         if (stage == COMPILE_PATH) fn = builtin_value(c, v, SPY_STRING) || builtin_value(c, v, SPY_BYTES) ? NULL : item_special(c, v, "__fspath__");
@@ -46042,8 +46046,8 @@ static SPYValue *function_construct(SPYContext *c, size_t argc, SPYValue *const 
     SPYValue *args[6];
     if (parse_arguments(c, "function", argc, argv, keywords, names, 6, 2, 0, args)) return NULL;
     for (size_t i = 2; i < 6; i++) if (!args[i]) args[i] = c->none;
-    if (args[0]->type != SPY_CODE) return errorf(c, "TypeError", "function() argument 'code' must be code, not %s", type_name(args[0]));
-    if (!is_dict(args[1])) return errorf(c, "TypeError", "function() argument 'globals' must be dict, not %s", type_name(args[1]));
+    if (args[0]->type != SPY_CODE) return errorf(c, "TypeError", "function() argument 'code' must be code, not %s", argument_tname(args[0]));
+    if (!is_dict(args[1])) return errorf(c, "TypeError", "function() argument 'globals' must be dict, not %s", argument_tname(args[1]));
     if (args[2]->type != SPY_NONE && args[2]->type != SPY_STRING) return spy_error(c, "TypeError", "arg 3 (name) must be None or string");
     if (args[3]->type != SPY_NONE && args[3]->type != SPY_TUPLE) return spy_error(c, "TypeError", "arg 4 (defaults) must be None or tuple");
     Scope *def = args[0]->as.unit.definition;
@@ -47070,6 +47074,23 @@ static SPYValue *slot_result(SPYContext *c, SPYValue *result) {
     if (!result && error_is(c, "TypeError")) { spy_clear_error(c); return spy_retain(c->not_implemented); }
     return result;
 }
+static SPYValue *unequal_tested(SPYContext *c, Machine *m, SPYValue *held, SPYValue *result) {
+    int truth = result && truth_result(c, held->as.seq.items[0], held->as.seq.items[1] == c->booleans[1], result);
+    return k_resume(c, m, held, c->error_type[0] ? NULL : spy_bool(c, !truth));
+}
+static SPYValue *unequal_returned(SPYContext *c, Machine *m, SPYValue *ctx, SPYValue *result) {
+    (void)ctx;
+    if (!result || result == c->not_implemented) return result;
+    int length = 0;
+    SPYValue *bool_fn = result->type != SPY_BOOL && (result->type == SPY_INSTANCE || metaclassed(result)) ? truth_function(c, result, &length) : NULL;
+    if (bool_fn) {
+        SPYValue *held = k_state(c, 2, (SPYValue *[]){result, spy_bool(c, !length), NULL, NULL}, unchanged, NULL);
+        return held ? truth_callk(c, m, bool_fn, spy_retain(held->as.seq.items[0]), length, unequal_tested, held) : NULL;
+    }
+    int truth = truthy(result);
+    spy_release(result);
+    return c->error_type[0] ? NULL : spy_bool(c, !truth);
+}
 static SPYValue *slot_compared(SPYContext *c, Machine *m, SPYValue *ctx, SPYValue *result) {
     (void)m; (void)ctx;
     return slot_result(c, result);
@@ -47153,6 +47174,7 @@ static SPYValue *slot_call(SPYContext *c, size_t argc, SPYValue *const *argv, SP
             Machine *m = step_machine(c);
             return m ? view_binaryk(c, m, op, left, right, unchanged, NULL) : view_binary(c, op, left, right);
         }
+        if (type == SPY_FLOAT && op == T_POW && argc == 2 && argv[1]->type != SPY_NONE) return float_modulus(c);
         if (!slot_accepts(c, type, argv[0])) return spy_retain(c->not_implemented);
         if (op == '|' && (type == SPY_DICT || type == SPY_FROZENDICT))
             return dict_union(c, kind == SLOT_BINARY ? self : argv[0], kind == SLOT_BINARY ? argv[0] : self);
@@ -47183,14 +47205,12 @@ static SPYValue *slot_call(SPYContext *c, size_t argc, SPYValue *const *argv, SP
         if (type == 63) {
             if (op == R_EQ) return spy_retain(self == argv[0] ? c->booleans[1] : c->not_implemented);
             if (op == R_NE) {
-                SPYValue *eq = special_method(c, self, "__eq__"), *result;
-                if (eq) { result = call(c, eq, 1, argv); spy_release(eq); }
-                else if (c->error_type[0]) return NULL;
-                else result = spy_retain(self == argv[0] ? c->booleans[1] : c->not_implemented);
-                if (!result || result == c->not_implemented) return result;
-                int truth = truthy(result);
-                spy_release(result);
-                return c->error_type[0] ? NULL : spy_bool(c, !truth);
+                SPYValue *eq = class_lookup(value_class(c, self), "__eq__");
+                if (eq) return special_callk(c, step_machine(c), eq, self, 1, (SPYValue *[]){spy_retain(argv[0])}, NULL, unequal_returned, NULL);
+                SPYValue *result = (eq = special_method(c, self, "__eq__")) ? call(c, eq, 1, argv) : c->error_type[0] ? NULL :
+                                   spy_retain(self == argv[0] ? c->booleans[1] : c->not_implemented);
+                spy_release(eq);
+                return unequal_returned(c, step_machine(c), NULL, result);
             }
             return spy_retain(c->not_implemented);
         }
@@ -47202,12 +47222,13 @@ static SPYValue *slot_call(SPYContext *c, size_t argc, SPYValue *const *argv, SP
             return view_operands(value, argv[0]) ? view_comparek(c, step_machine(c), compare_tokens[op], value, argv[0], unchanged, NULL) :
                    spy_retain(c->not_implemented);
         if (!slot_accepts(c, type, argv[0]) || (type != SPY_FLOAT && type != SPY_COMPLEX && type != SPY_INT &&
-            builtin_type_id(c, value_class(c, other)) != type && type != SPY_SET && type != SPY_FROZENSET && type != SPY_BYTES && type != SPY_BYTEARRAY))
+            builtin_type_id(c, value_class(c, other)) != type && type != SPY_SET && type != SPY_FROZENSET))
             return spy_retain(c->not_implemented);
         return comparek(c, step_machine(c), spy_retain(value), spy_retain(other), op, slot_compared, NULL);
     case SLOT_UNARY: return unary(c, op, value);
     case SLOT_BUILTIN: {
         SPYValue *args[] = {value, argc ? argv[0] : NULL, argc > 1 ? argv[1] : NULL};
+        if (type == SPY_FLOAT && op == B_POW && argc == 2 && argv[1]->type != SPY_NONE) return float_modulus(c);
         if ((op == B_POW || op == B_DIVMOD) && !slot_accepts(c, type, argv[0])) return spy_retain(c->not_implemented);
         if (op == B_POW) args[1] = other;
         SPYValue *result = builtin(c, 1 + argc, args, (void *)(intptr_t)op);
@@ -47230,7 +47251,7 @@ static SPYValue *slot_call(SPYContext *c, size_t argc, SPYValue *const *argv, SP
         }
         return type == SPY_STRING ? spy_retain(value) : spy_repr(c, value);
     case SLOT_FORMAT:
-        if (argv[0]->type != SPY_STRING) return errorf(c, "TypeError", "%s.__format__() argument must be str, not %s", owner_name, type_name(argv[0]));
+        if (argv[0]->type != SPY_STRING) return errorf(c, "TypeError", "__format__() argument must be str, not %s", argument_tname(argv[0]));
         if (type == 63) {
             if (argv[0]->as.string.len) return errorf(c, "TypeError", "unsupported format string passed to %s.__format__", type_name(self));
             return conversion(c, self, 0);
