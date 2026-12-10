@@ -72,3 +72,6 @@ for complex_format, size in (("Zd", 16), ("Zf", 8)):
     view[0] = 1.5 + 2j
     view[-1] = 3
     assert_eq((view.itemsize, view.tolist()), (size, [1.5 + 2j] + [0j] * (32 // size - 2) + [3 + 0j]))
+assert_eq(str(assert_raises(TypeError, lambda: memoryview(b"abc").index(98, None))), "slice indices must be integers or have an __index__ method")
+assert_raises(TypeError, lambda: memoryview(b"abc").index(98, 0, None))
+assert_eq(memoryview(b"abc").index(98, -2), 1)

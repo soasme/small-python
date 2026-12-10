@@ -159,6 +159,8 @@ SOURCES = {
     "method_descr_no_arg": 'object.__format__()',
     "method_keywords_first": '"a".capitalize(1, x=1)',
     "wrapper_keywords": '(1).__setattr__("a", 1, x=1)',
+    "flag_truth": "class Flag:\n    def __bool__(self): return True\nresult = 'a\\nb'.splitlines(Flag())",
+    "flag_order": "class Flag:\n    def __bool__(self): raise KeyError('flag')\n(3).to_bytes(1, 5, signed=Flag())",
     "group_keywords": "ExceptionGroup('a', [ValueError()]).split(ValueError, x=1)",
     "argument_none_name": "Exception().add_note(None)",
     "bytes_eq_declines": "result = (b'a'.__eq__(bytearray(b'a')), b'a' == bytearray(b'a'))",

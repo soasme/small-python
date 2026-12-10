@@ -417,7 +417,7 @@ struct SPYContext {
     int buffer_flags;
     SPYValue *printer, *displayer, *unraisables;
     size_t weak_popped;
-    SPYValue *caller;
+    SPYValue *caller, *truth_pending, *truths;
 #ifdef SPY_NESTING_CHECK
     size_t hosts, machine_hosts;
 #endif
@@ -10517,6 +10517,7 @@ static SPYValue *iterator_length_hint(SPYContext *c, SPYValue *v) {
     }
 }
 static Machine *step_machine(SPYContext *);
+static int argument_truth(SPYContext *, SPYValue *);
 static SPYValue *length_hint_sized(SPYContext *c, Machine *m, SPYValue *v, SPYValue *result) {
     (void)m;
     int64_t len, index = (int64_t)v->as.iterator.index;
@@ -10886,8 +10887,8 @@ static SPYValue *iterator_state_call(SPYContext *c, size_t argc, SPYValue *const
         return reduce_made(c, it, id, cls, entry ? builtin_entry(c, entry) : spy_retain(cls), rest);
     }
     if (id == IT_ZIP || id == IT_MAP) {
-        int strict = truthy(argv[1]);
-        if (c->error_type[0]) return NULL;
+        int strict = argument_truth(c, argv[1]);
+        if (strict < 0) return NULL;
         it->as.iterator.size = (size_t)strict;
         return spy_none(c);
     } else if (id == IT_LIST_REVERSE || id == IT_REVERSED) {
@@ -15759,7 +15760,8 @@ static SPYValue *method_call(SPYContext *c, SPYValue *self, int method, SPYValue
         return spend(c, i / 64) ? NULL : spy_bool(c, all);
     case M_SPLITLINES: {
         if (argc > 1) break;
-        int keepends = argc && truthy(argv[0]);
+        int keepends = argc ? argument_truth(c, argv[0]) : 0;
+        if (keepends < 0) return NULL;
         const unsigned char *text = (const unsigned char *)self->as.string.data;
         size_t start = 0, len = self->as.string.len;
         SPYValue *lines = spy_list(c);
@@ -20452,7 +20454,7 @@ static NO_INLINE SPYValue *call_with_self(SPYContext *c, SPYValue *function, SPY
 static SPYValue *call_result(SPYContext *c, SPYValue *result) {
     c->depth--;
     if (c->error_type[0]) { release(result); result = NULL; }
-    if (!result && !c->error_type[0] && !c->k_fn) spy_error(c, "RuntimeError", "native function returned NULL without an error");
+    if (!result && !c->error_type[0] && !c->k_fn && !c->truth_pending) spy_error(c, "RuntimeError", "native function returned NULL without an error");
     return result;
 }
 static int any_keywords(SPYValue *fn) { return fn->type == SPY_BOUND_METHOD && fn->as.bound.method == M_FORMAT; }
@@ -20737,28 +20739,33 @@ static NO_INLINE SPYValue *host_call(SPYContext *c, Machine *m, SPYValue *fn, si
     }
     return result;
 }
-static NO_INLINE SPYValue *step_native(SPYContext *, Machine *, SPYValue *, int, AttributeOperand *, size_t, SPYValue *const *, SPYValue *);
+static NO_INLINE SPYValue *step_native(SPYContext *, Machine *, SPYValue *, int, SPYValue *, size_t, SPYValue *const *, SPYValue *);
+static SPYValue *truth_deferred(SPYContext *, Machine *, SPYValue *, int, SPYValue *, size_t, SPYValue *const *, SPYValue *);
+static SPYValue *method_name(int method, AttributeOperand *at) {
+    return method >= 0 ? at->name->global_key : NULL;
+}
 static ALWAYS_INLINE SPYValue *step_call(SPYContext *c, Machine *m, SPYValue *fn, int method, AttributeOperand *at, size_t argc, SPYValue *const *argv) {
     if (UNLIKELY(fn->type == SPY_NATIVE && fn->as.native.host))
-        return fn->as.native.host == 1 ? host_call(c, m, fn, argc, argv, NULL) : step_native(c, m, fn, method, at, argc, argv, NULL);
+        return fn->as.native.host == 1 ? host_call(c, m, fn, argc, argv, NULL) : step_native(c, m, fn, method, method_name(method, at), argc, argv, NULL);
     if (UNLIKELY(fn->type == SPY_MODULE || (fn->type == SPY_FUNCTION && (!fn->as.function.def ||
                                                                          fn->as.function.def->kind == S_COMPREHENSION))))
-        return step_native(c, m, fn, method, at, argc, argv, NULL);
+        return step_native(c, m, fn, method, method_name(method, at), argc, argv, NULL);
     return call_plain(c, fn, method, at, argc, argv);
 }
-static NO_INLINE SPYValue *step_native(SPYContext *c, Machine *m, SPYValue *fn, int method, AttributeOperand *at, size_t argc, SPYValue *const *argv,
+static NO_INLINE SPYValue *step_native(SPYContext *c, Machine *m, SPYValue *fn, int method, SPYValue *name, size_t argc, SPYValue *const *argv,
                                        SPYValue *keywords) {
     Machine *machine = c->step_m;
     int level = c->step_level;
     size_t depth = c->step_depth;
     c->step_m = m; c->step_level = c->machines; c->step_depth = c->depth;
-    SPYValue *result = keywords ? call_keywords(c, fn, argc, argv, keywords) : call_plain(c, fn, method, at, argc, argv);
+    SPYValue *result = keywords ? call_keywords(c, fn, argc, argv, keywords) :
+                       method >= 0 ? call_native_method(c, fn, method, name, argc, argv) : call_plain(c, fn, -1, NULL, argc, argv);
     c->step_m = machine; c->step_level = level; c->step_depth = depth;
-    return result;
+    return UNLIKELY(c->truth_pending != NULL) ? truth_deferred(c, m, fn, method, name, argc, argv, keywords) : result;
 }
 static ALWAYS_INLINE SPYValue *step_keywords(SPYContext *c, Machine *m, SPYValue *fn, size_t argc, SPYValue *const *argv, SPYValue *keywords) {
     if (UNLIKELY(fn->type == SPY_NATIVE && fn->as.native.host == 1)) return host_call(c, m, fn, argc, argv, keywords);
-    if (fn->type == SPY_METHOD && fn->as.method.function->type == SPY_NATIVE && fn->as.method.function->as.native.host == 2 && argc < 9) {
+    if (fn->type == SPY_METHOD && fn->as.method.function->type == SPY_NATIVE && fn->as.method.function->as.native.host != 1 && argc < 9) {
         SPYValue *args[9] = {fn->as.method.self};
         if (argc) memcpy(args + 1, argv, argc * sizeof(*argv));
         return step_native(c, m, fn->as.method.function, -1, NULL, argc + 1, args, keywords);
@@ -29026,6 +29033,47 @@ static SPYValue *truth_callk(SPYContext *c, Machine *m, SPYValue *function, SPYV
     spy_release(v);
     return result;
 }
+static int argument_truth(SPYContext *c, SPYValue *v) {
+    if (v->type != SPY_INSTANCE && !metaclassed(v)) return truthy(v);
+    for (size_t i = 0; c->truths && i < c->truths->as.seq.len; i += 2)
+        if (c->truths->as.seq.items[i] == v) return c->truths->as.seq.items[i + 1] == c->booleans[1];
+    int length = 0;
+    if (step_machine(c) && truth_function(c, v, &length)) { c->truth_pending = spy_retain(v); return -1; }
+    int truth = truthy(v);
+    return c->error_type[0] ? -1 : truth;
+}
+static SPYValue *truth_retried(SPYContext *c, Machine *m, SPYValue *state, SPYValue *result) {
+    SPYValue **items = state->as.seq.items, *known = items[4], *v = known->as.seq.items[known->as.seq.len - 2], *value = NULL;
+    int truth = result ? truth_result(c, v, items[5] == c->booleans[1], result) : 0;
+    if (!c->error_type[0]) {
+        spy_release(known->as.seq.items[known->as.seq.len - 1]);
+        known->as.seq.items[known->as.seq.len - 1] = spy_bool(c, truth);
+        SPYValue *truths = c->truths, *args = items[2];
+        c->truths = known;
+        value = step_native(c, m, items[0], (int)items[1]->as.integer_data.small, items[6] == c->none ? NULL : items[6], args->as.seq.len,
+                            args->as.seq.items, items[3] == c->none ? NULL : items[3]);
+        c->truths = truths;
+    }
+    spy_release(state);
+    return value;
+}
+static NO_INLINE SPYValue *truth_deferred(SPYContext *c, Machine *m, SPYValue *fn, int method, SPYValue *name, size_t argc, SPYValue *const *argv,
+                                          SPYValue *keywords) {
+    SPYValue *v = c->truth_pending, *known = NULL, *state = NULL;
+    c->truth_pending = NULL;
+    int length = 0;
+    SPYValue *function = truth_function(c, v, &length);
+    size_t had = c->truths ? c->truths->as.seq.len : 0;
+    int status = !(known = value_make(c, SPY_TUPLE, had + 2));
+    for (size_t i = 0; i < had && !status; i++) status = sequence_append(c, known, c->truths->as.seq.items[i]);
+    if (!status && !sequence_append(c, known, v) && !sequence_append(c, known, c->none))
+        state = parts_tuple(c, 7, (SPYValue *[]){spy_retain(fn), int_value(c, method), tuple_of(c, argc, argv),
+                                                 spy_retain(keywords ? keywords : c->none), spy_retain(known), spy_bool(c, !length),
+                                                 spy_retain(name ? name : c->none)});
+    spy_release(known);
+    if (!state) { spy_release(v); return NULL; }
+    return truth_callk(c, m, function, v, length, truth_retried, state);
+}
 static NO_INLINE SPYValue *sequence_next(SPYContext *c, SPYValue *v, SPYValue **found) {
     int reversed = v->as.iterator.kind == I_REVERSED;
     SPYValue *function = sequence_iterator(v) && (reversed ? v->as.iterator.index : v->as.iterator.index <= INT64_MAX) ?
@@ -29664,11 +29712,13 @@ static NO_INLINE unsigned exception_indices(SPYContext *c, SPYValue *cls, size_t
     return oserror_mapped(c, cls, argc, argv) == name_local(c->classes, "BlockingIOError") ? written_index(c, argc, argv) :
            unicode_initialized(c, cls) ? unicode_index(c, cls, argc, argv) : 0;
 }
+static SPYValue *bytes_splitlines(SPYContext *, size_t, SPYValue *const *, SPYValue *, void *);
 static unsigned native_indices(SPYContext *c, SPYValue *fn, SPYValue *self, size_t argc, SPYValue *const *argv) {
     SPYValue *(*call)(SPYContext *, size_t, SPYValue *const *, SPYValue *, void *) = fn->as.native.kwcall;
     intptr_t which = (intptr_t)fn->as.native.data;
     if (call == text_pad) return argc == 1 || (argc == 2 && (which & 0xff) != 3);
     if (call == text_expandtabs) return argc == 1;
+    if (call == bytes_splitlines) return argc == 1 ? INDEX_STEP : 0;
     if (call == int_to_bytes) return argc == 1 || argc == 2;
     if (call == bytearray_method)
         return which == BA_INSERT ? argc == 2 ? 3 : 0 : (which == BA_POP || which == BA_APPEND || which == BA_REMOVE) && argc == 1;
@@ -29764,7 +29814,8 @@ static NO_INLINE unsigned index_arguments_rest(SPYContext *c, SPYValue *callee, 
 
     unsigned buffers = buffer_arguments(c, callee, method, argc, argv);
     int indices = method == M_INDICES && callee->type == SPY_SLICE && argc == 1;
-    unsigned mask = method >= 0 ? callee->type == SPY_LIST && ((method == M_POP && argc == 1) || (method == M_INSERT && argc == 2)) ?
+    unsigned mask = method == M_SPLITLINES ? argc == 1 ? INDEX_STEP : 0 :
+                    method >= 0 ? callee->type == SPY_LIST && ((method == M_POP && argc == 1) || (method == M_INSERT && argc == 2)) ?
                                   1 : indices ? 1 | INDEX_PARTS : search_bounds(c, callee, method, argc, argv) :
                     callee == c->types[SPY_RANGE] ? argc && argc <= 3 ? (1u << argc) - 1 : 0 :
                     callee->type == SPY_NATIVE ? argc ? index_shifted(native_indices(c, callee, argv[0], argc - 1, argv + 1)) : 0 :
@@ -29868,7 +29919,7 @@ static SPYValue *index_from(SPYContext *c, Machine *m, SPYValue *callee, int met
         size_t n = args->as.seq.len, bound = callee->type == SPY_METHOD;
         SPYValue *items[INDEX_MOST + 1] = {bound ? callee->as.method.self : NULL};
         memcpy(items + bound, args->as.seq.items, n * sizeof(*items));
-        return step_native(c, m, bound ? callee->as.method.function : callee, method, NULL, n + bound, items, NULL);
+        return step_native(c, m, bound ? callee->as.method.function : callee, method, name, n + bound, items, NULL);
     }
     for (; i < args->as.seq.len; i++) {
         SPYValue *item = args->as.seq.items[i], *function = index_marked(mask, i) ? index_special(c, item) : NULL;
@@ -31024,7 +31075,7 @@ static NO_INLINE SPYValue *stack_method_call(SPYContext *c, Machine *m, Instruct
     if (callee && id < 0 && !(result = method < 0 ? native_entered(c, m, callee, argc + !skip, argv + skip, env) : NULL) &&
         !c->error_type[0] && !c->k_fn)
         result = method < 0 && class_maker(c, callee, argc + !skip, argv + skip) ? class_make(c, m, callee, argc + !skip, argv + skip, NULL, 0) :
-                 UNLIKELY(anext_steps(callee, method, argc + !skip, argv + skip)) ? step_native(c, m, callee, method, at, argc + !skip, argv + skip, NULL) :
+                 UNLIKELY(anext_steps(callee, method, argc + !skip, argv + skip)) ? step_native(c, m, callee, method, method_name(method, at), argc + !skip, argv + skip, NULL) :
                  step_call(c, m, callee, method, at, argc + !skip, argv + skip);
     machine_cut(m, m->len - (size_t)argc - 1);
     if (id >= 0) consume_traced(c, m, id, callee, method, method >= 0 ? at->name->global_key : NULL, generator, start, traceback);
@@ -41610,13 +41661,15 @@ static SPYValue *str_format_map(SPYContext *c, size_t argc, SPYValue *const *arg
     return string_format(c, self, 0, NULL, args[0], 0);
 }
 
-static int byteorder_argument(SPYContext *c, const char *function, SPYValue *value, int *little) {
+static int byteorder_type(SPYContext *c, const char *function, SPYValue *value) {
+    if (!value || builtin_value(c, value, SPY_STRING)) return 0;
+    errorf(c, "TypeError", "%s() argument 'byteorder' must be str, not %s", function, argument_tname(value));
+    return -1;
+}
+static int byteorder_argument(SPYContext *c, SPYValue *value, int *little) {
     *little = 0;
     if (!value) return 0;
     SPYValue *text = builtin_value(c, value, SPY_STRING);
-    if (!text) {
-        errorf(c, "TypeError", "%s() argument 'byteorder' must be str, not %s", function, argument_tname(value)); return -1;
-    }
     const char *order = strlen(text->as.string.data) == text->as.string.len ? text->as.string.data : "";
     if (!strcmp(order, "little")) { *little = 1; return 0; }
     if (!strcmp(order, "big")) return 0;
@@ -41630,9 +41683,11 @@ static SPYValue *int_to_bytes(SPYContext *c, size_t argc, SPYValue *const *argv,
     if (!self || parse_arguments(c, "to_bytes", argc - 1, argv + 1, keywords, names, 3, 0, 0, args)) return NULL;
     if (argc - 1 > 2) return errorf(c, "TypeError", "to_bytes() takes at most 2 positional arguments (%zu given)", argc - 1);
     int64_t length = 1;
-    int little, is_signed = args[2] && truthy(args[2]);
-    if ((args[0] && index_value(c, args[0], &length)) || byteorder_argument(c, "to_bytes", args[1], &little)) return NULL;
+    if (args[0] && index_value(c, args[0], &length)) return NULL;
     if (length < 0) return spy_error(c, "ValueError", "length cannot be negative");
+    if (byteorder_type(c, "to_bytes", args[1])) return NULL;
+    int little, is_signed = args[2] ? argument_truth(c, args[2]) : 0;
+    if (is_signed < 0 || byteorder_argument(c, args[1], &little)) return NULL;
     if ((uint64_t)length > SIZE_MAX / 2) return spy_error(c, "OverflowError", "length too large");
     IntView view; integer_view(self, &view);
     if (view.sign < 0 && !is_signed) return spy_error(c, "OverflowError", "can't convert negative int to unsigned");
@@ -41803,8 +41858,9 @@ static SPYValue *int_from_bytes(SPYContext *c, size_t argc, SPYValue *const *arg
     SPYValue *args[3];
     if (parse_arguments(c, "from_bytes", argc - 1, argv + 1, keywords, names, 3, 1, 0, args)) return NULL;
     if (argc - 1 > 2) return errorf(c, "TypeError", "from_bytes() takes at most 2 positional arguments (%zu given)", argc - 1);
-    int little, is_signed = args[2] && truthy(args[2]);
-    if (c->error_type[0] || byteorder_argument(c, "from_bytes", args[1], &little)) return NULL;
+    if (byteorder_type(c, "from_bytes", args[1])) return NULL;
+    int little, is_signed = args[2] ? argument_truth(c, args[2]) : 0;
+    if (is_signed < 0 || byteorder_argument(c, args[1], &little)) return NULL;
     Machine *m = step_machine(c);
     SPYValue *exporter = m && own_buffer(args[0]) ? class_lookup(args[0]->as.map.parent, "__buffer__") : NULL;
     if (exporter && (machine_function(c, exporter) || held_function(c, exporter, args[0]))) {
@@ -43723,7 +43779,7 @@ static SPYValue *memory_method(SPYContext *c, size_t argc, SPYValue *const *argv
         if (m->as.memory.ndim > 1) return spy_error(c, "NotImplementedError", op == MV_COUNT ? "multi-dimensional sub-views are not implemented" : "multi-dimensional lookup is not implemented");
         ptrdiff_t start = 0, stop = memory_shape(m)[0];
         for (int k = 1; op == MV_INDEX && k < 3; k++) {
-            if (!args[k] || args[k]->type == SPY_NONE) continue;
+            if (!args[k]) continue;
             int64_t bound;
             if (search_bound(c, args[k], &bound)) return NULL;
             if (bound < 0) { bound += memory_shape(m)[0]; if (bound < 0) bound = 0; }
@@ -46547,8 +46603,8 @@ static SPYValue *builtin_keywords(SPYContext *c, size_t argc, SPYValue *const *a
                     unexpected_keyword(c, id == B_MAP ? "map" : "zip", key, suggestion(key, &(const char *){"strict"}, 1));
                     return NULL;
                 }
-                strict = truthy(map_items(keywords)[i].value);
-                if (c->error_type[0]) return NULL;
+                strict = argument_truth(c, map_items(keywords)[i].value);
+                if (strict < 0) return NULL;
             }
             SPYValue *result = builtin(c, argc, argv, (void *)(intptr_t)id);
             if (result && strict) result->as.iterator.size = 1;
@@ -47706,7 +47762,8 @@ static SPYValue *bytes_splitlines(SPYContext *c, size_t argc, SPYValue *const *a
     int type = (int)(intptr_t)data;
     SPYValue *self = method_self(c, argc, argv, type, "splitlines"), *args[1];
     if (!self || parse_arguments(c, "splitlines", argc - 1, argv + 1, keywords, names, 1, 0, 0, args)) return NULL;
-    int keepends = args[0] ? truthy(args[0]) : 0;
+    int keepends = args[0] ? argument_truth(c, args[0]) : 0;
+    if (keepends < 0) return NULL;
     if (c->error_type[0]) return NULL;
     const char *text = self->as.string.data;
     size_t len = self->as.string.len, start = 0;
