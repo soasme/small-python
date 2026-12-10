@@ -38,6 +38,8 @@ Unreleased (0.11.2):
   float.__pow__ refuses a modulus
 - BlockingIOError and the Unicode errors keep an __index__ argument itself in
   args, and its __index__ pauses
+- exception group methods refuse keywords and check their instance and
+  arguments as other built-in methods do
 
 2026-12-09 0.11.1:
 

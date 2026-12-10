@@ -25110,12 +25110,11 @@ static SPYValue *group_newk(SPYContext *c, Machine *m, SPYValue *state, int init
     if (!args) { spy_release(state); return NULL; }
     return comparek(c, m, spy_retain(c->field_calls[0]), args, COMPARE_CALL + 1, init ? group_repred : group_made, state);
 }
+static const char *const group_methods[] = {"__new__", "__str__", "derive", "split", "subgroup", "__repr__"};
 static SPYValue *group_method(SPYContext *c, size_t argc, SPYValue *const *argv, SPYValue *keywords, void *data) {
     int which = (int)(intptr_t)data;
     SPYValue *base = group_class(c);
     if (which == 0) {
-        if (keywords && keywords->as.map.len)
-            return errorf(c, "TypeError", "%s() takes no keyword arguments", argc && argv[0]->type == SPY_CLASS ? name_text(argv[0], "__name__")->as.string.data : "BaseExceptionGroup");
         if (argc != 3) return errorf(c, "TypeError", "BaseExceptionGroup.__new__() takes exactly 2 arguments (%zu given)", argc ? argc - 1 : 0);
         SPYValue *cls = argv[0], *message = argv[1], *given = argv[2];
         if (cls->type != SPY_CLASS || !subclass(cls, base)) return spy_error(c, "TypeError", "BaseExceptionGroup.__new__(X): X is not a subtype of BaseExceptionGroup");
@@ -25140,22 +25139,21 @@ static SPYValue *group_method(SPYContext *c, size_t argc, SPYValue *const *argv,
         spy_release(sequence); spy_release(saved);
         return group;
     }
-    if (!argc || !is_group(c, argv[0])) return spy_error(c, "TypeError", "descriptor requires a 'BaseExceptionGroup' object");
+    const char *name = group_methods[which];
+    if (!argc || !is_group(c, argv[0])) return misapplied(c, "BaseExceptionGroup", name, argc, argv);
+    size_t arity = which != 1 && which != 5;
+    SPYValue *operand;
+    if (positional_arguments(c, arity ? "BaseExceptionGroup" : NULL, name, argc - 1, argv + 1, keywords, arity, arity, &operand)) return NULL;
     SPYValue *self = argv[0], *message = hidden_field(self, "message"), *items = group_exceptions(self);
     if (!message || !items) return spy_error(c, "TypeError", "exception group is not initialized");
-    if (which == 5) {
-        if (argc != 1) return spy_error(c, "TypeError", "__repr__() takes no arguments");
-        return group_repr(c, self, message, items);
-    }
+    if (which == 5) return group_repr(c, self, message, items);
     if (which == 1) {
-        if (argc != 1) return spy_error(c, "TypeError", "__str__() takes no arguments");
         Buffer out = {.ctx = c};
         char count[64];
         snprintf(count, sizeof(count), " (%zu sub-exception%s)", items->as.seq.len, items->as.seq.len == 1 ? "" : "s");
         SPYValue *result = format_value(&out, message, 0) || puts_buffer(&out, count) ? NULL : spy_string(c, out.data, out.len);
         mem_free(out.data); return result;
     }
-    if (argc != 2) return errorf(c, "TypeError", "%s() takes exactly one argument", which == 2 ? "derive" : which == 3 ? "split" : "subgroup");
     if (which == 2) {
         SPYValue *args[] = {message, argv[1]};
         return call(c, base, 2, args);
@@ -48210,7 +48208,6 @@ SPYContext *spy_context_new(void) {
             name_set(c, c->builtins, "ExceptionGroup", cls) || name_set(c, c->classes, "ExceptionGroup", cls) ||
             name_set(c, cls, "__module__", module) || generic_getset(c, cls, "__weakref__");
         c->exceptions[X_EXCEPTION_GROUP] = cls;
-        static const char *const methods[] = {"__new__", "__str__", "derive", "split", "subgroup", "__repr__"};
         for (size_t i = 0; i < 6 && !status; i++) {
             SPYValue *method = value_new(c, SPY_NATIVE);
             if (!method) { status = -1; break; }
@@ -48218,7 +48215,7 @@ SPYContext *spy_context_new(void) {
             method->as.native.data = (void *)(intptr_t)i;
             method->as.native.method = i != 0;
             method->as.native.host = i == 0 || i == 5 ? 2 : 0;
-            status = name_set(c, group, methods[i], method);
+            status = name_set(c, group, group_methods[i], method);
             spy_release(method);
         }
         spy_release(cls); spy_release(bases);

@@ -159,6 +159,7 @@ SOURCES = {
     "method_descr_no_arg": 'object.__format__()',
     "method_keywords_first": '"a".capitalize(1, x=1)',
     "wrapper_keywords": '(1).__setattr__("a", 1, x=1)',
+    "group_keywords": "ExceptionGroup('a', [ValueError()]).split(ValueError, x=1)",
     "argument_none_name": "Exception().add_note(None)",
     "bytes_eq_declines": "result = (b'a'.__eq__(bytearray(b'a')), b'a' == bytearray(b'a'))",
     "unequal_truth": "class T:\n    def __bool__(s): return False\nclass A:\n    def __eq__(s, o): return T()\nresult = A().__ne__(1)",
