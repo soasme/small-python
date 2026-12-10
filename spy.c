@@ -29713,11 +29713,20 @@ static NO_INLINE unsigned exception_indices(SPYContext *c, SPYValue *cls, size_t
            unicode_initialized(c, cls) ? unicode_index(c, cls, argc, argv) : 0;
 }
 static SPYValue *bytes_splitlines(SPYContext *, size_t, SPYValue *const *, SPYValue *, void *);
+static SPYValue *text_replace(SPYContext *, size_t, SPYValue *const *, SPYValue *, void *);
+static int replace_operands(SPYContext *c, SPYValue *self, SPYValue *const *argv) {
+    int text = builtin_value(c, self, SPY_STRING) != NULL;
+    for (int i = 0; i < 2; i++)
+        if (text ? !builtin_value(c, argv[i], SPY_STRING) : own_buffer(argv[i]) || !(builtin_value(c, argv[i], SPY_BYTES) ||
+            builtin_value(c, argv[i], SPY_BYTEARRAY) || argv[i]->type == SPY_MEMORYVIEW)) return 0;
+    return 1;
+}
 static unsigned native_indices(SPYContext *c, SPYValue *fn, SPYValue *self, size_t argc, SPYValue *const *argv) {
     SPYValue *(*call)(SPYContext *, size_t, SPYValue *const *, SPYValue *, void *) = fn->as.native.kwcall;
     intptr_t which = (intptr_t)fn->as.native.data;
     if (call == text_pad) return argc == 1 || (argc == 2 && (which & 0xff) != 3);
     if (call == text_expandtabs) return argc == 1;
+    if (call == text_replace) return argc == 3 && replace_operands(c, self, argv) ? 4 : 0;
     if (call == bytes_splitlines) return argc == 1 ? INDEX_STEP : 0;
     if (call == int_to_bytes) return argc == 1 || argc == 2;
     if (call == bytearray_method)
@@ -30017,7 +30026,7 @@ static SPYValue *index_argued(SPYContext *c, Machine *m, SPYValue *state, SPYVal
     return value;
 }
 static SPYValue *bytes_translate(SPYContext *, size_t, SPYValue *const *, SPYValue *, void *);
-static ptrdiff_t keyword_index(SPYContext *c, SPYValue *callee, size_t argc, const Entry *kw) {
+static ptrdiff_t keyword_index(SPYContext *c, SPYValue *callee, size_t argc, SPYValue *const *argv, const Entry *kw) {
     if (kw->value->type != SPY_INSTANCE || kw->key->type != SPY_STRING) return -1;
     const char *name = kw->key->as.string.data;
     if (callee == c->types[SPY_INT]) return argc == 1 && !strcmp(name, "base") ? 1 : -1;
@@ -30031,6 +30040,8 @@ static ptrdiff_t keyword_index(SPYContext *c, SPYValue *callee, size_t argc, con
     if (hex && argc + bound == 2 && !strcmp(name, "bytes_per_sep")) return (ptrdiff_t)argc;
     if (hex && argc + bound == 1 && !strcmp(name, "sep")) return (ptrdiff_t)argc;
     if (call == bytes_translate && argc + bound == 2 && !strcmp(name, "delete")) return (ptrdiff_t)argc;
+    if (call == text_replace && argc + bound == 3 && !strcmp(name, "count") && replace_operands(c, bound ? callee->as.method.self : argv[0], argv + !bound))
+        return (ptrdiff_t)argc;
     return argc + bound == 1 && ((call == text_expandtabs && !strcmp(name, "tabsize")) || (call == int_to_bytes && !strcmp(name, "length"))) ?
            (ptrdiff_t)argc : -1;
 }
@@ -31334,7 +31345,7 @@ static NO_INLINE SPYValue *keyword_call(SPYContext *c, Machine *m, SPYValue **en
                 c->error_type[0])) ;
     else if ((callee->type == SPY_NATIVE || callee->type == SPY_BOUND_METHOD) && string_keys(c, keywords) &&
                key_consumer(c, m, callee, args->as.seq.len, args->as.seq.items, map_items(keywords), keywords->as.map.len)) ;
-    else if (keywords->as.map.len == 1 && (at = keyword_index(c, callee, args->as.seq.len, map_items(keywords))) >= 0)
+    else if (keywords->as.map.len == 1 && (at = keyword_index(c, callee, args->as.seq.len, args->as.seq.items, map_items(keywords))) >= 0)
         result = keyword_indexed(c, m, callee, args->as.seq.len, args->as.seq.items, map_items(keywords), at);
     else if (keywords->as.map.len == 2 && keyword_pair(callee, args->as.seq.len, map_items(keywords), pair))
         result = keyword_pair_indexed(c, m, callee, args->as.seq.len, args->as.seq.items, pair);
@@ -40912,13 +40923,13 @@ static SPYValue *text_replace(SPYContext *c, size_t argc, SPYValue *const *argv,
     SPYValue *self = method_self(c, argc, argv, type, "replace"), *args[3];
     if (!self || parse_arguments(c, "replace", argc - 1, argv + 1, keywords, names, 3, 2, 2, args)) return NULL;
     int64_t limit;
-    if (optional_size(c, args[2], -1, &limit)) return NULL;
     if ((self->type == SPY_STRING || self->type == SPY_BYTES) && args[0]->type == self->type && args[1]->type == self->type &&
-        args[0]->as.string.len) return bytes_replace(c, self, args[0], args[1], limit);
+        args[0]->as.string.len) return optional_size(c, args[2], -1, &limit) ? NULL : bytes_replace(c, self, args[0], args[1], limit);
     Units text = {0}, old = {0}, replacement = {0}, out = {.ctx = c};
     SPYValue *result = NULL;
     if (text_argument(c, self, args[0], "replace() argument 1 must be str", &old) ||
-        text_argument(c, self, args[1], "replace() argument 2 must be str", &replacement) || units_from(c, self, &text)) goto done;
+        text_argument(c, self, args[1], "replace() argument 2 must be str", &replacement) || optional_size(c, args[2], -1, &limit) ||
+        units_from(c, self, &text)) goto done;
     size_t start = 0, count = 0;
     if (!old.len) {
         for (size_t i = 0; i <= text.len; i++) {
