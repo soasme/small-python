@@ -2582,8 +2582,10 @@ static ptrdiff_t map_find(SPYValue *map, SPYValue *key) {
 static NO_INLINE int pair_reaches(SPYValue *, int);
 static NO_INLINE int frozen_reaches(SPYValue *, int);
 static ALWAYS_INLINE int lookup_key(SPYValue *key) {
-    return key->type == SPY_INSTANCE || metaclassed(key) || (key->type == SPY_TUPLE && key->listed && !key->as.seq.plain && pair_reaches(key, 0)) ||
-           (UNLIKELY(key->type == SPY_FROZENDICT) && frozen_reaches(key, 0));
+    return key->type == SPY_INSTANCE ||
+           (UINT64_C(1) << key->type & (UINT64_C(1) << SPY_CLASS | UINT64_C(1) << SPY_TUPLE | UINT64_C(1) << SPY_FROZENDICT | UINT64_C(1) << SPY_FROZENSET) &&
+            (metaclassed(key) || (key->type == SPY_TUPLE ? key->listed && !key->as.seq.plain && pair_reaches(key, 0) :
+                                  key->type != SPY_CLASS && frozen_reaches(key, 0))));
 }
 static int eq_keyed(SPYValue *map) { return namespace_map(map)->as.map.odd_keys & 2; }
 static int map_append(SPYContext *c, SPYValue *map, SPYValue *key, SPYValue *value, int64_t hash) {
@@ -29309,7 +29311,7 @@ static NO_INLINE SPYValue *hash_call_step(SPYContext *c, Machine *m, SPYValue *c
     else if (!c->error_type[0] && (map = hashed_map(callee, method, argc, argv, &at)) &&
              (function = compare_call(c, m, map, argc + 3, operands, key, env))) { c->entering_init = function; c->entering_kind = CALL_OPERATOR; }
     spy_release(operands[argc + 1]); spy_release(operands[argc + 2]);
-    spy_release(function);
+    if (function != c->unbound) spy_release(function);
     return function;
 }
 static SPYValue *getattr_call(SPYContext *, Machine *, int, SPYValue **);
@@ -30862,7 +30864,7 @@ again:
         function = hash_call_step(c, m, callee, -1, argc, held, key, env);
         result = function || c->error_type[0] ? NULL : step_native(c, m, callee, -1, NULL, argc, held, NULL);
         release_all(argc, held); release(callee);
-        return function ? retain(c->types[SPY_STRING]) : result;
+        return function && function != c->unbound ? retain(c->types[SPY_STRING]) : result;
     }
     int id;
     SPYValue *seq = searched(callee, -1, argc, argv, &id);
@@ -31104,7 +31106,7 @@ static NO_INLINE SPYValue *stack_method_call(SPYContext *c, Machine *m, Instruct
         function = hash_call_step(c, m, callee, method, argc + !skip, held + skip, key, env);
         result = function || c->error_type[0] ? NULL : call_plain(c, callee, method, at, argc + !skip, held + skip);
         release_all(argc + 1, held); release(callee);
-        return function ? retain(c->types[SPY_STRING]) : result;
+        return function && function != c->unbound ? retain(c->types[SPY_STRING]) : result;
     }
     if (callee && id < 0 && !(result = method < 0 ? native_entered(c, m, callee, argc + !skip, argv + skip, env) : NULL) &&
         !c->error_type[0] && !c->k_fn)
@@ -31728,6 +31730,11 @@ static int sequence_equal_from(SPYContext *c, SPYValue *a, SPYValue *b, size_t a
     }
     return a->as.seq.len == b->as.seq.len;
 }
+static SPYValue *equal_deferred(SPYContext *c, SPYValue *a, SPYValue *b, SPYValue **env) {
+    c->k_fn = spy_retain(a); c->k_env = spy_retain(b); c->k_unit = 2 + R_EQ; c->k = NULL; c->k_ctx = NULL; c->k_kind = CALL_OPERATOR;
+    *env = NULL;
+    return c->unbound;
+}
 static NO_INLINE SPYValue *equal_call(SPYContext *c, Machine *m, SPYValue *x, SPYValue *y, size_t at, SPYValue **env) {
     SPYValue *a, *b, *function;
     size_t len = m->len, end;
@@ -31741,9 +31748,7 @@ static NO_INLINE SPYValue *equal_call(SPYContext *c, Machine *m, SPYValue *x, SP
     if (pair_mapping(a) || set_pair(a, b)) {
         if (machine_push_all(c, m, 6, (SPYValue *[]){spy_retain(x), spy_retain(y), int_value(c, (int64_t)at + 1), spy_retain(a), spy_retain(b),
                                                      spy_retain(c->pairing)})) goto fail;
-        c->k_fn = spy_retain(a); c->k_env = spy_retain(b); c->k_unit = 2 + R_EQ; c->k = NULL; c->k_ctx = NULL; c->k_kind = CALL_OPERATOR;
-        *env = NULL;
-        return c->unbound;
+        return equal_deferred(c, a, b, env);
     }
     SPYValue *proxied = pair_proxied(c, a, b);
     if (!proxied && c->error_type[0]) goto fail;
@@ -32010,7 +32015,7 @@ static NO_INLINE int pair_reaches(SPYValue *key, int depth) {
         } else if (item->type == SPY_TUPLE && item->listed && !item->as.seq.plain) {
             if (depth == 64 || pair_reaches(item, depth + 1)) return 1;
             instances |= !item->as.seq.plain;
-        } else if (item->type == SPY_FROZENDICT && item->as.map.len) {
+        } else if ((item->type == SPY_FROZENDICT || item->type == SPY_FROZENSET) && item->as.map.len) {
             if (depth == 64 || frozen_reaches(item, depth + 1)) return 1;
             instances = 1;
         }
@@ -32020,8 +32025,8 @@ static NO_INLINE int pair_reaches(SPYValue *key, int depth) {
 }
 static NO_INLINE int frozen_reaches(SPYValue *key, int depth) {
     for (size_t i = 0; i < key->as.map.len; i++) {
-        SPYValue *item = map_items(key)[i].value;
-        if (python_eq(item) || ((item->type == SPY_TUPLE ? item->listed && !item->as.seq.plain : item->type == SPY_FROZENDICT) &&
+        SPYValue *item = key->type == SPY_FROZENSET ? map_items(key)[i].key : map_items(key)[i].value;
+        if (python_eq(item) || ((item->type == SPY_TUPLE ? item->listed && !item->as.seq.plain : item->type == SPY_FROZENDICT || item->type == SPY_FROZENSET) &&
                                 (depth == 64 || (item->type == SPY_TUPLE ? pair_reaches : frozen_reaches)(item, depth + 1))))
             return 1;
     }
@@ -32032,7 +32037,8 @@ static NO_INLINE int items_reach(SPYContext *c, SPYValue *key, int pairs) {
 }
 static NO_INLINE int hash_reaches(SPYContext *c, SPYValue *key, int pairs) {
     for (size_t i = 0; !key->as.seq.hashed && i < key->as.seq.len; i++)
-        if (instance_like(key->as.seq.items[i]) || key->as.seq.items[i]->type == SPY_TUPLE) return items_reach(c, key, pairs);
+        if (instance_like(key->as.seq.items[i]) || UINT64_C(1) << key->as.seq.items[i]->type & (UINT64_C(1) << SPY_TUPLE | UINT64_C(1) << SPY_FROZENSET | UINT64_C(1) << SPY_FROZENDICT))
+            return items_reach(c, key, pairs);
     if (key->as.seq.hashed) return items_reach(c, key, pairs);
     key->as.seq.plain = 1;
     return 0;
@@ -32086,7 +32092,7 @@ static int hashes_first(SPYContext *c, SPYValue *object, const char *name) {
 }
 static int eq_reaches(SPYValue *key) {
     return python_eq(key) || (key->type == SPY_TUPLE && key->listed && !key->as.seq.plain && pair_reaches(key, 0)) ||
-           (key->type == SPY_FROZENDICT && frozen_reaches(key, 0));
+           ((key->type == SPY_FROZENDICT || key->type == SPY_FROZENSET) && frozen_reaches(key, 0));
 }
 static int machine_lookup(SPYValue *map, SPYValue *key, int contains) {
     return hashes_key(map, contains) && (lookup_key(key) || eq_keyed(map));
@@ -32125,13 +32131,14 @@ static SPYValue *looked(SPYContext *c) {
 static SPYValue *lookup_push(SPYContext *c, Machine *m, SPYValue *map, SPYValue *key, int64_t hash, MapCursor cursor, ptrdiff_t i,
                              SPYValue *candidate, int reflected, SPYValue *function, SPYValue *left, SPYValue *right, SPYValue **env) {
     size_t len = m->len, at = 0, end;
-    if (!function) at = python_pair(c, left, right, 0, &end);
+    if (!function && !set_pair(left, right)) at = python_pair(c, left, right, 0, &end);
     if (machine_push(c, m, spy_retain(map)) || machine_push(c, m, spy_retain(key)) || machine_push(c, m, int_value(c, hash)) ||
         machine_push(c, m, int_value(c, (int64_t)(cursor.at * 2 + (size_t)cursor.indexed))) ||
         machine_push(c, m, int_value(c, (int64_t)cursor.changes)) || machine_push(c, m, int_value(c, i * 2 + reflected)) ||
         machine_push(c, m, spy_retain(candidate)) || machine_push(c, m, spy_retain(left)) ||
         machine_push(c, m, spy_retain(right)) || machine_push(c, m, spy_retain(c->probing))) goto fail;
     if (!function) {
+        if (set_pair(left, right)) return equal_deferred(c, left, right, env);
         if ((function = equal_call(c, m, left, right, at, env))) return function;
         goto fail;
     }
@@ -32149,7 +32156,8 @@ static NO_INLINE SPYValue *lookup_call(SPYContext *c, Machine *m, SPYValue *map,
         if (candidate == key) { *found = i; return NULL; }
         size_t end;
         if (!(function = rich_function(c, candidate, key, R_EQ)) && (function = rich_reflection(c, key, candidate, R_EQ))) left = key;
-        if (function || (sequence_pair(candidate, key) && python_pair(c, candidate, key, 0, &end) != SIZE_MAX))
+        if (function || (sequence_pair(candidate, key) && python_pair(c, candidate, key, 0, &end) != SIZE_MAX) ||
+            (set_pair(candidate, key) && set_walks(T_EQ, candidate, key)))
             return lookup_push(c, m, storage, key, hash, cursor, i, candidate, 0, function, left, left == key ? candidate : key, env);
         spy_retain(candidate);
         int matches = equal(candidate, key), unchanged = entry_unchanged(storage, i, candidate, cursor);
@@ -34429,7 +34437,7 @@ static NO_INLINE SPYValue *native_store(SPYContext *c, Machine *m, SPYValue *map
     ptrdiff_t found;
     if (map_hash(c, map, key, &hash) || (value && machine_push(c, m, spy_retain(value)))) return NULL;
     c->entering_kind = CALL_OPERATOR;
-    if ((function = lookup_call(c, m, map, key, hash, map_cursor(map, hash), &found, env))) return function;
+    if ((function = lookup_call(c, m, map, key, hash, map_cursor(map, hash), &found, env))) return function == c->unbound ? spy_retain(function) : function;
     if (value) spy_release(machine_pop(m));
     if (!c->error_type[0]) hash_kept(c, spy_retain(key), 1, hash);
     return NULL;

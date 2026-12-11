@@ -159,6 +159,7 @@ SOURCES = {
     "method_descr_no_arg": 'object.__format__()',
     "method_keywords_first": '"a".capitalize(1, x=1)',
     "wrapper_keywords": '(1).__setattr__("a", 1, x=1)',
+    "frozenset_key": "class K:\n    def __init__(self, n): self.n = n\n    def __eq__(self, o): return isinstance(o, K) and o.n == self.n\n    def __hash__(self): return 1\nd = {frozenset({K(1), K(2)}): 'a', (frozenset({K(3)}),): 'b'}\nresult = [d.get(frozenset({K(2), K(1)})), d.get(frozenset({K(1), K(4)})), (frozenset({K(3)}),) in d]",
     "length_keyword": "class W:\n    def __index__(self): return 2\nresult = (5).to_bytes(W(), byteorder='big')",
     "round_digits": "class I:\n    def __init__(self, n): self.n = n\n    def __index__(self): return self.n\nresult = [(1.25).__round__(I(1)), int.__round__(1257, I(-2))]",
     "view_value_order": "log = []\nclass I:\n    def __init__(self, n): self.n = n\n    def __index__(self):\n        log.append(('index', self.n))\n        if self.n is None: raise OverflowError\n        return self.n\nm = memoryview(bytearray(2))\nm.__setitem__(I(1), I(66))\ntry: m[0] = I(None)\nexcept ValueError as e: log.append(str(e)[12:25])\nresult = log[:2] + [chr(m[1]), log[-1]]",

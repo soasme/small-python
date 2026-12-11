@@ -55,6 +55,8 @@ Unreleased (0.11.2):
   __bool__ pauses
 - int.to_bytes called with keywords converts an __index__ length in the running
   program
+- a frozenset of elements with a Python __eq__, alone or in a tuple, finds the
+  right dict key or set element and pauses on lookups
 - replace's count with __index__ pauses, after old and new are checked
 
 2026-12-09 0.11.1:
