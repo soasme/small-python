@@ -11802,7 +11802,7 @@ static NO_INLINE int values_python(SPYContext *c, SPYValue *x, SPYValue *y) {
     for (size_t i = 0; i < map->as.map.len; i++) {
         SPYValue *v = e[i].value;
         if (v == x) return 0;
-        if ((v->type == SPY_INSTANCE || x->type == SPY_INSTANCE) && (rich_function(c, v, x, R_EQ) || rich_reflection(c, x, v, R_EQ))) return 1;
+        if (python_at(c, x, v)) return 1;
     }
     return 0;
 }
@@ -28448,6 +28448,11 @@ static NO_INLINE SPYValue *key_call(SPYContext *c, Machine *m, Frame *f, SPYValu
     }
     if (s->keyed == KEY_EQ) {
         SPYValue *function = s->callee, *entered;
+        if (!function) {
+            equal_deferk(c, s->item, s->best, NULL, NULL);
+            c->k_kind = CALL_KEY;
+            return c->unbound;
+        }
         s->callee = NULL;
         entered = s->phase >= 2 ? special_env(c, m, function, s->item, NULL, truth_absence(c, function, s->item, s->phase == 3), env) :
                   special_env(c, m, function, s->swapped ? s->best : s->item, s->swapped ? s->item : s->best, NULL, env);
@@ -29302,7 +29307,7 @@ static ALWAYS_INLINE int may_hash(SPYValue *callee, int given, size_t argc, SPYV
     uint64_t hashing = UINT64_C(1) << SPY_TUPLE | UINT64_C(1) << SPY_FROZENDICT | UINT64_C(1) << SPY_FROZENSET | UINT64_C(1) << SPY_MEMORYVIEW;
     if (!argc) return callee->type == SPY_METHOD && callee->as.method.self->type == SPY_MEMORYVIEW;
     return native && (instance_like(argv[0]) || (UINT64_C(1) << argv[0]->type & hashing) ||
-                      (argc == 2 && (instance_like(argv[1]) || (UINT64_C(1) << argv[1]->type & hashing))) ||
+                      (argc >= 2 && (instance_like(argv[1]) || (UINT64_C(1) << argv[1]->type & hashing))) ||
                       keyed_lookup(callee, given, argc, argv));
 }
 static SPYValue *hashed_map(SPYValue *, int, size_t, SPYValue *const *, size_t *);
@@ -30866,7 +30871,7 @@ again:
     }
     SPYValue *key;
     if (may_hash(callee, -1, argc, argv) && hashing_call(c, callee, -1, argc, argv, &key)) {
-        SPYValue *held[2], *function;
+        SPYValue *held[3], *function;
         memcpy(held, argv, argc * sizeof(*argv));
         m->len -= argc + 1;
         function = hash_call_step(c, m, callee, -1, argc, held, key, env);
@@ -42644,15 +42649,23 @@ static int dict_getitem(SPYValue *function) {
            (function->as.native.owner == function->ctx->types[SPY_DICT] || function->as.native.owner == function->ctx->types[SPY_FROZENDICT]) &&
            !strcmp(function->as.native.name->as.string.data, "__getitem__");
 }
+static size_t dict_slot_arity(SPYValue *function) {
+    if (dict_getitem(function)) return 1;
+    if (function->as.native.kwcall != slot_call || function->as.native.owner != function->ctx->types[SPY_DICT]) return 0;
+    const char *name = function->as.native.name->as.string.data;
+    return !strcmp(name, "__setitem__") ? 2 : !strcmp(name, "__delitem__");
+}
 static SPYValue *hashed_map(SPYValue *callee, int method, size_t argc, SPYValue *const *argv, size_t *at) {
     *at = 0;
     if (method < 0 && callee->type == SPY_BOUND_METHOD && !callee->as.bound.module) { method = callee->as.bound.method; callee = callee->as.bound.self; }
     if (method == M_GET || method == M_SETDEFAULT || method == M_DICT_POP) return argc && argc <= 2 ? storage(callee) : NULL;
     SPYValue *function = callee, *self = NULL;
     if (method < 0 && callee->type == SPY_METHOD) { function = callee->as.method.function; self = callee->as.method.self; }
-    else if (method < 0 && argc == 2) { self = argv[0]; *at = 1; }
-    if (!self || function->type != SPY_NATIVE || argc != 1 + *at) return NULL;
-    if (dict_getitem(function)) return storage(self) && is_dict(storage(self)) ? storage(self) : NULL;
+    else if (method < 0 && argc >= 2) { self = argv[0]; *at = 1; }
+    if (!self || function->type != SPY_NATIVE) return NULL;
+    size_t arity = dict_slot_arity(function);
+    if (argc != (arity ? arity : 1) + *at) return NULL;
+    if (arity) return storage(self) && is_dict(storage(self)) ? storage(self) : NULL;
     SPYValue *set = set_storage(self);
     return function->as.native.kwcall == set_item_method && ((intptr_t)function->as.native.data & 255) <= SET_REMOVE && is_set(set) ? set : NULL;
 }
@@ -44332,7 +44345,10 @@ static int consumer_add(SPYContext *c, Consumer *s, SPYValue *item) {
     if (s->id == CONTAINS_ITEMS) {
         SPYValue *x = s->best, *function = item == x ? NULL : rich_function(c, item, x, R_EQ);
         int swapped = !function && item != x && (function = rich_reflection(c, x, item, R_EQ));
-        if (function) { s->callee = spy_retain(function); s->item = item; s->swapped = swapped; s->keyed = KEY_EQ; return 0; }
+        if (function || (item != x && python_at(c, x, item))) {
+            s->callee = spy_retain(function); s->item = item; s->swapped = swapped; s->keyed = KEY_EQ;
+            return 0;
+        }
         int found = item == x || equal(item, x);
         spy_release(item);
         if (c->error_type[0]) return -1;

@@ -1,5 +1,5 @@
 # spec: PLS-315 25.5, 26.1, 26.3, 26.4
-# description: Sequence search and membership, dictionary equality, set and dict construction, and dictionary views compare frozensets of elements with a Python __eq__ by calling those methods in the running program.
+# description: Sequence search and membership (also through reversed() and dict values), dictionary equality, set and dict construction, explicit subscript methods, and dictionary views compare frozensets of elements with a Python __eq__ by calling those methods in the running program.
 from harness import *
 
 calls = []
@@ -33,4 +33,13 @@ table.update({keys(1): 2})
 assert_eq([table, table.__getitem__(keys(1)), table.__contains__(keys(1))], [{keys(1): 2}, 2, True])
 
 assert_eq([len(table.keys() & [keys(1)]), keys(1) in table.keys(), len(table.keys() - [keys(1)]), len(table.items() & [(keys(1), 2)])], [1, True, 0, 1])
+assert_eq([keys(1) in reversed([0, keys(1)]), keys(1) in {0: keys(1)}.values(), keys(9) in {0: keys(1)}.values()], [True, True, False])
+assert_eq([(Key(1),) in reversed([(Key(1),)]), (Key(1),) in {0: (Key(1),)}.values()], [True, True])
+table = {keys(1): 0, (Key(2),): 0}
+table.__setitem__(keys(1), 1)
+dict.__setitem__(table, (Key(2),), 2)
+assert_eq(list(table.values()), [1, 2])
+table.__delitem__(keys(1))
+dict.__delitem__(table, (Key(2),))
+assert_eq(table, {})
 assert calls, calls

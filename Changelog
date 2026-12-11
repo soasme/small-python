@@ -59,6 +59,8 @@ Unreleased (0.11.2):
   right dict key or set element and pauses on lookups
 - list and tuple index, count, remove and in, dict equality, set and dict
   construction and dict views pause on frozensets of elements with a Python __eq__
+- `in` over reversed() and dict values, and explicit dict __setitem__ and
+  __delitem__, pause on tuple and frozenset keys whose elements have a Python __eq__
 - replace's count with __index__ pauses, after old and new are checked
 
 2026-12-09 0.11.1:
