@@ -32867,8 +32867,7 @@ static NO_INLINE void index_returned(SPYContext *c, Machine *m, Instruction *ins
     relocate(c, ins->line);
     if (index && index->type == SPY_INT && index->as.integer_data.big) errorf(c, "IndexError", "cannot fit '%s' into an index-sized integer", type_name(key));
     else if (index && deletion) delete_evaluated(c, object, index);
-    else if (index && !value_stored(c, m, object, index, value, ins->line) && !set_index(c, object, index, value) && (ins->op == BC_STORE && ins->arg))
-        spy_release(machine_pop(m));
+    else if (index && !value_stored(c, m, object, index, value, ins->line)) set_index(c, object, index, value);
     release_all(5, (SPYValue *[]){index, object, item, value, key});
 }
 static int native_key(SPYContext *c, SPYValue *key) {
