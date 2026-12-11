@@ -51,6 +51,8 @@ Unreleased (0.11.2):
 - memoryview item writes convert values in the running program, map ValueError
   to the format's error, and refuse del and read-only views before the index
 - int.__round__ and float.__round__ with an __index__ ndigits pause
+- print tests flush's truth first, before sep, end and any write, and its
+  __bool__ pauses
 - replace's count with __index__ pauses, after old and new are checked
 
 2026-12-09 0.11.1:

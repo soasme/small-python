@@ -31286,6 +31286,7 @@ static int keyword_buffers(SPYContext *c, SPYValue *callee, SPYValue *args, SPYV
     for (size_t i = 0; i < n; i++) values[i] = map_items(keywords)[i].value;
     return buffer_arguments(c, callee, -1, n, values) || (args->as.seq.len <= INDEX_MOST && buffer_arguments(c, callee, -1, args->as.seq.len, args->as.seq.items));
 }
+static SPYValue *print_flushk(SPYContext *, Machine *, SPYValue *, SPYValue *, SPYValue *);
 static NO_INLINE SPYValue *keyword_call(SPYContext *c, Machine *m, SPYValue **env) {
     SPYValue *keywords = machine_pop(m), *args = machine_pop(m), *callee = machine_pop(m), *result = NULL, *function = NULL, *self = NULL;
     if (!keywords->as.map.len && args->as.seq.len <= CALL_COUNT && keyed_callee(callee) != KEY_SORT) {
@@ -31359,6 +31360,7 @@ static NO_INLINE SPYValue *keyword_call(SPYContext *c, Machine *m, SPYValue **en
     else if (args->as.seq.len == 1 && (callee->type == SPY_CLASS || callee->type == SPY_BOUND_METHOD) &&
                string_keys(c, keywords) && consumer_of(c, callee, -1, 1, args->as.seq.items) >= 0 &&
                dict_consumer(c, m, callee, args->as.seq.items[0], spy_retain(keywords))) ;
+    else if (string_keys(c, keywords) && ((result = print_flushk(c, m, callee, args, keywords)) || c->k_fn || c->error_type[0])) ;
     else if (print_instances(c, callee, args->as.seq.len, args->as.seq.items, entries_file(map_items(keywords), keywords->as.map.len)) &&
              string_keys(c, keywords)) {
         size_t argc = args->as.seq.len;
@@ -45278,15 +45280,41 @@ static SPYValue *builtin(SPYContext *c, size_t argc, SPYValue *const *argv, void
 arity:
     return arity_error(c, id, argc);
 }
+static const char *const print_names[] = {"sep", "end", "file", "flush"};
+static SPYValue *print_flushed(SPYContext *c, Machine *m, SPYValue *state, SPYValue *result) {
+    SPYValue **items = state->as.seq.items, *args = items[1], *keywords = NULL, *value = NULL;
+    size_t n = args->as.seq.len;
+    int truth = result ? truth_result(c, items[3], items[4] == c->booleans[1], result) : 0;
+    SPYValue **given = c->error_type[0] ? NULL : allocate_array(c, n + 1, sizeof(*given));
+    if (given && (keywords = value_new(c, SPY_DICT)) && !extend_container(c, keywords, items[2], NULL, 0) && !map_set(c, keywords, items[5], c->booleans[truth])) {
+        for (size_t i = 0; i < n; i++) given[i] = spy_retain(args->as.seq.items[i]);
+        value = callk_keywords(c, m, items[0], n, given, keywords, unchanged, NULL);
+    }
+    mem_free(given); spy_release(keywords); spy_release(state);
+    return value;
+}
+static NO_INLINE SPYValue *print_flushk(SPYContext *c, Machine *m, SPYValue *callee, SPYValue *args, SPYValue *keywords) {
+    Entry *flush = NULL;
+    int length = 0;
+    if (!is_builtin(callee, B_PRINT)) return NULL;
+    for (size_t i = 0; i < keywords->as.map.len; i++) {
+        size_t at = 0;
+        while (at < 4 && strcmp(builtin_value(c, map_items(keywords)[i].key, SPY_STRING)->as.string.data, print_names[at])) at++;
+        if (at == 4) return NULL;
+        if (at == 3) flush = &map_items(keywords)[i];
+    }
+    SPYValue *function = flush && flush->value->type == SPY_INSTANCE ? truth_function(c, flush->value, &length) : NULL;
+    SPYValue *state = function ? tuple_of(c, 6, (SPYValue *[]){callee, args, keywords, flush->value, c->booleans[!length], flush->key}) : NULL;
+    return state ? truth_callk(c, m, function, spy_retain(flush->value), length, print_flushed, state) : NULL;
+}
 static int print_state(SPYContext *c, size_t argc, size_t positional, SPYValue *keywords, SPYValue **state) {
-    static const char *const names[] = {"sep", "end", "file", "flush"};
     SPYValue *options[4] = {NULL, NULL, NULL, NULL};
     if (keywords) for (size_t i = 0; i < keywords->as.map.len; i++) {
         Entry *entry = &map_items(keywords)[i];
         const char *name = builtin_value(c, entry->key, SPY_STRING)->as.string.data;
         size_t at = 0;
-        while (at < 4 && strcmp(name, names[at])) at++;
-        if (at == 4) { unknown_keywords(c, "print", keywords, names, 4); return -1; }
+        while (at < 4 && strcmp(name, print_names[at])) at++;
+        if (at == 4) { unknown_keywords(c, "print", keywords, print_names, 4); return -1; }
         options[at] = entry->value;
     }
     SPYValue *sep = options[0], *end = options[1], *file = options[2], *flush = options[3];

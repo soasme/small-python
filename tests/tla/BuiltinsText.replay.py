@@ -65,6 +65,7 @@ SOURCES = {
     "print_sep_end": "w = W()\nprint(1, 'a', None, sep='|', end='!\\n', file=w)\nresult = w.parts",
     "print_none_sep": 'w = W()\nprint(1, 2, sep=None, end=None, file=w)\nresult = w.parts',
     "print_no_args": 'w = W()\nprint(file=w)\nresult = w.parts',
+    "print_flush_first": "log = []\nclass T:\n    def __bool__(self):\n        log.append('bool')\n        return True\ntry: print('x', sep=1, flush=T())\nexcept TypeError as e: log.append(type(e).__name__)\nresult = log",
     "print_flush": "w = W()\nprint('x', file=w, flush=True)\nresult = w.flushed",
     "print_bad_sep": 'print(1, sep=1)',
     "print_bad_end": "print(1, end=b'')",
