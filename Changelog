@@ -50,6 +50,7 @@ Unreleased (0.11.2):
   (it stored None); its get, __getitem__ and | with such keys pause
 - memoryview item writes convert values in the running program, map ValueError
   to the format's error, and refuse del and read-only views before the index
+- int.__round__ and float.__round__ with an __index__ ndigits pause
 - replace's count with __index__ pauses, after old and new are checked
 
 2026-12-09 0.11.1:

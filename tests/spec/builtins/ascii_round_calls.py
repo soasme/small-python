@@ -1,11 +1,12 @@
-# spec: PLS-315 19.3.5, 19.3.33, 7.5.3, 7.5.6
+# spec: PLS-315 19.3.5, 19.3.33, 7.5.3, 7.5.6, 22.1.6, 22.3.6
 # description: ascii() of an instance calls its class's Python __repr__,
 # which may loop, and escapes the str it returns; a non-str result is a
 # TypeError. round(x, ndigits) of an int or float x and an instance
 # ndigits calls the ndigits' Python __index__ and rounds by the int it
 # returns, a bool as its int; a non-int result is a TypeError naming the
 # class, and an exception from it propagates. Inside functions as at
-# module level.
+# module level. int.__round__ and float.__round__ called directly, bound or
+# through the class, convert ndigits the same way after checking self.
 from harness import *
 
 log = []
@@ -62,3 +63,15 @@ def shapes():
     r = round
     return [round(*a), round(2.25, *[One()]), r(2.25, One()), list(map(round, [2.25], [One()])), round(2.25, ndigits=One())]
 assert_eq(shapes(), [2.2, 2.2, 2.2, [2.2], 2.2])
+
+digits = []
+class Tens:
+    def __init__(self, n): self.n = n
+    def __index__(self):
+        digits.append(self.n)
+        return self.n
+assert_eq([(1.25).__round__(Tens(1)), (1257).__round__(Tens(-1)), float.__round__(1.25, Tens(1)), int.__round__(1257, Tens(-2)), True.__round__(Tens(0))],
+          [1.2, 1260, 1.2, 1300, 1])
+assert_raises(TypeError, lambda: float.__round__("x", Tens(5)))
+assert_raises(TypeError, lambda: int.__round__(1.5, Tens(6)))
+assert_eq(digits, [1, -1, 1, -2, 0])

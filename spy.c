@@ -29723,6 +29723,7 @@ static int replace_operands(SPYContext *c, SPYValue *self, SPYValue *const *argv
             builtin_value(c, argv[i], SPY_BYTEARRAY) || argv[i]->type == SPY_MEMORYVIEW)) return 0;
     return 1;
 }
+static SPYValue *type_round(SPYContext *, size_t, SPYValue *const *, void *);
 static unsigned native_indices(SPYContext *c, SPYValue *fn, SPYValue *self, size_t argc, SPYValue *const *argv) {
     SPYValue *(*call)(SPYContext *, size_t, SPYValue *const *, SPYValue *, void *) = fn->as.native.kwcall;
     intptr_t which = (intptr_t)fn->as.native.data;
@@ -29731,6 +29732,7 @@ static unsigned native_indices(SPYContext *c, SPYValue *fn, SPYValue *self, size
     if (call == text_expandtabs) return argc == 1;
     if (index_viewing(fn)) return argc == 2 ? 2 : argc == 3 ? 6 : 0;
     if (keyed) return keyed;
+    if (fn->as.native.call == type_round) return argc == 1 && builtin_value(c, self, (int)(intptr_t)fn->as.native.data);
     if (call == text_replace) return argc == 3 && replace_operands(c, self, argv) ? 4 : 0;
     if (call == bytes_splitlines) return argc == 1 ? INDEX_STEP : 0;
     if (call == int_to_bytes) return argc == 1 || argc == 2;
