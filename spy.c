@@ -28636,7 +28636,7 @@ static int consumer_store(SPYContext *c, Machine *m, Consumer *s, SPYValue *item
         if (!status && s->result->as.map.len >= s->searched->as.map.len) s->keyed = KEY_DONE;
         return status;
     }
-    int pairs = s->id != B_FROMKEYS && s->result->type == SPY_DICT, status = 0;
+    int pairs = s->id != B_FROMKEYS && is_dict(s->result), status = 0;
     SPYValue *value = s->id == B_FROMKEYS || pairs ? s->best : c->none;
     if (found < 0) status = map_append(c, s->result, item, value, hash);
     else if (s->id == B_FROMKEYS || pairs) {
@@ -29265,7 +29265,7 @@ static ALWAYS_INLINE int set_keyed(SPYValue *callee, size_t argc, SPYValue *cons
 }
 static ALWAYS_INLINE int keyed_lookup(SPYValue *callee, int method, size_t argc, SPYValue *const *argv) {
     if (method < 0 && callee->type == SPY_BOUND_METHOD && !callee->as.bound.module) { method = callee->as.bound.method; callee = callee->as.bound.self; }
-    if (callee->type == SPY_DICT) return eq_keyed(callee) && (method == M_GET || method == M_SETDEFAULT || method == M_DICT_POP);
+    if (is_dict(callee)) return eq_keyed(callee) && (method == M_GET || method == M_SETDEFAULT || method == M_DICT_POP);
     SPYValue *function = callee->type == SPY_METHOD ? callee->as.method.function : callee;
     return method < 0 && function->type == SPY_NATIVE && function->as.native.kwcall == set_item_method && set_keyed(callee, argc, argv);
 }
@@ -32145,6 +32145,9 @@ static int lookup_stores(Instruction *ins) {
 static ALWAYS_INLINE int store_lookup(SPYValue *map, SPYValue *key, int display) {
     return (map->type == SPY_DICT || (display && map->type == SPY_SET)) && (lookup_key(key) || eq_keyed(map));
 }
+static int call_lookup(SPYValue *map, SPYValue *key) {
+    return store_lookup(map, key, 1) || (map->type == SPY_FROZENDICT && (lookup_key(key) || eq_keyed(map)));
+}
 static SPYValue *store_storage(SPYContext *c, SPYValue *object, const char *name) {
     SPYValue *base = object->type == SPY_INSTANCE && object->as.map.base ? builtin_base(c, object, name, NULL) : NULL;
     return base && base->type == SPY_DICT ? base : object;
@@ -32154,7 +32157,7 @@ static NO_INLINE SPYValue *compare_call(SPYContext *c, Machine *m, SPYValue *map
     int64_t hash;
     ptrdiff_t found;
     size_t len = m->len;
-    if (!store_lookup(map, key, 1) || map_hash(c, map, key, &hash) || !map_collides(map, key, hash)) return NULL;
+    if (!call_lookup(map, key) || map_hash(c, map, key, &hash) || !map_collides(map, key, hash)) return NULL;
     for (size_t i = 0; i < count; i++) if (machine_push(c, m, spy_retain(operands[i]))) goto fail;
     SPYValue *function = lookup_call(c, m, map, key, hash, map_cursor(namespace_map(map), hash), &found, env);
     if (function) return function;
@@ -32464,7 +32467,7 @@ static NO_INLINE SPYValue *set_walk(SPYContext *c, Machine *m, int op, SPYValue 
     return walk_next(c, m, env);
 }
 static NO_INLINE int merges(SPYValue *x, SPYValue *y) {
-    if (x->type != SPY_DICT || y->type != SPY_DICT || x == y || !x->as.map.len) return 0;
+    if (!is_dict(x) || !is_dict(y) || x == y || !x->as.map.len || !(eq_keyed(x) || eq_keyed(y))) return 0;
     for (size_t i = 0; i < x->as.map.len + y->as.map.len; i++)
         if (eq_reaches(i < x->as.map.len ? map_items(x)[i].key : map_items(y)[i - x->as.map.len].key)) return 1;
     return 0;
@@ -32628,7 +32631,7 @@ static NO_INLINE Machine *hash_returned(SPYContext *c, Machine *m, Instruction *
             if (!c->error_type[0]) machine_push(c, m, spy_none(c));
             return m;
         } else if (!hashed) hash_failed(c, map, key);
-        else if (store_lookup(map, key, 1) && map_collides(map, key, hash)) {
+        else if (call_lookup(map, key) && map_collides(map, key, hash)) {
             m = lookup_step(c, m, ins, map, key, hash, map_cursor(map, hash), pc);
             spy_release(key);
             return m;
@@ -33294,8 +33297,9 @@ static NO_INLINE SPYValue *operator_call(SPYContext *c, Machine *m, Instruction 
         return c->unbound;
     }
     if ((kind == OPERATE_BINARY ? op == '|' : kind == OPERATE_INPLACE && op == T_OREQ) && merges(x, y)) {
-        SPYValue *target = kind == OPERATE_INPLACE ? spy_retain(x) : value_new(c, SPY_DICT);
-        if (target && kind == OPERATE_BINARY && extend_container(c, target, x, NULL, 0)) { spy_release(target); return NULL; }
+        int fresh = kind == OPERATE_BINARY || x->type == SPY_FROZENDICT;
+        SPYValue *target = fresh ? value_new(c, x->type) : spy_retain(x);
+        if (target && fresh && extend_container(c, target, x, NULL, 0)) { spy_release(target); return NULL; }
         return target ? merge_walk(c, m, target, y, 0, env) : NULL;
     }
     SPYValue *map = kind == OPERATE_INDEX || contains ? lookup_storage(c, contains ? y : x, contains) : NULL;
@@ -42584,7 +42588,8 @@ static int frozen_drop(SPYContext *c, SPYValue *callee, SPYValue *set, SPYValue 
 }
 static const char *const set_item_names[] = {"add", "discard", "remove", "pop", "clear", "copy", "__reduce__"};
 static int dict_getitem(SPYValue *function) {
-    return function->type == SPY_NATIVE && function->as.native.kwcall == slot_call && function->as.native.owner == function->ctx->types[SPY_DICT] &&
+    return function->type == SPY_NATIVE && function->as.native.kwcall == slot_call && function->as.native.owner &&
+           (function->as.native.owner == function->ctx->types[SPY_DICT] || function->as.native.owner == function->ctx->types[SPY_FROZENDICT]) &&
            !strcmp(function->as.native.name->as.string.data, "__getitem__");
 }
 static SPYValue *hashed_map(SPYValue *callee, int method, size_t argc, SPYValue *const *argv, size_t *at) {
@@ -42595,7 +42600,7 @@ static SPYValue *hashed_map(SPYValue *callee, int method, size_t argc, SPYValue 
     if (method < 0 && callee->type == SPY_METHOD) { function = callee->as.method.function; self = callee->as.method.self; }
     else if (method < 0 && argc == 2) { self = argv[0]; *at = 1; }
     if (!self || function->type != SPY_NATIVE || argc != 1 + *at) return NULL;
-    if (dict_getitem(function)) return storage(self) && storage(self)->type == SPY_DICT ? storage(self) : NULL;
+    if (dict_getitem(function)) return storage(self) && is_dict(storage(self)) ? storage(self) : NULL;
     SPYValue *set = set_storage(self);
     return function->as.native.kwcall == set_item_method && ((intptr_t)function->as.native.data & 255) <= SET_REMOVE && is_set(set) ? set : NULL;
 }
