@@ -48,6 +48,8 @@ Unreleased (0.11.2):
   __index__ key pause
 - frozendict built from pairs whose key hashes in Python keeps the value
   (it stored None); its get, __getitem__ and | with such keys pause
+- memoryview item writes convert values in the running program, map ValueError
+  to the format's error, and refuse del and read-only views before the index
 - replace's count with __index__ pauses, after old and new are checked
 
 2026-12-09 0.11.1:

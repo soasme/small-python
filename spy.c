@@ -29326,7 +29326,7 @@ enum { INDEX_PARTS = 1u << 8, INDEX_BUFFERS = 1u << 9, INDEX_LENGTH = 1u << 10, 
 static int hex_separator(SPYContext *, SPYValue *, size_t, SPYValue *const *);
 static int hex_viewing(SPYValue *);
 static int index_viewing(SPYValue *);
-static int memory_keyed(SPYValue *, SPYValue *, size_t, SPYValue *const *);
+static unsigned memory_keyed(SPYContext *, SPYValue *, SPYValue *, size_t, SPYValue *const *);
 static int index_marked(unsigned mask, size_t i) { return i < 8 && mask >> i & 1; }
 static unsigned index_arguments_rest(SPYContext *, SPYValue *, int, size_t, SPYValue *const *);
 static ALWAYS_INLINE unsigned index_arguments(SPYContext *c, SPYValue *callee, int method, size_t argc, SPYValue *const *argv) {
@@ -29726,10 +29726,11 @@ static int replace_operands(SPYContext *c, SPYValue *self, SPYValue *const *argv
 static unsigned native_indices(SPYContext *c, SPYValue *fn, SPYValue *self, size_t argc, SPYValue *const *argv) {
     SPYValue *(*call)(SPYContext *, size_t, SPYValue *const *, SPYValue *, void *) = fn->as.native.kwcall;
     intptr_t which = (intptr_t)fn->as.native.data;
+    unsigned keyed = memory_keyed(c, fn, self, argc, argv);
     if (call == text_pad) return argc == 1 || (argc == 2 && (which & 0xff) != 3);
     if (call == text_expandtabs) return argc == 1;
     if (index_viewing(fn)) return argc == 2 ? 2 : argc == 3 ? 6 : 0;
-    if (memory_keyed(fn, self, argc, argv)) return 1;
+    if (keyed) return keyed;
     if (call == text_replace) return argc == 3 && replace_operands(c, self, argv) ? 4 : 0;
     if (call == bytes_splitlines) return argc == 1 ? INDEX_STEP : 0;
     if (call == int_to_bytes) return argc == 1 || argc == 2;
@@ -29928,18 +29929,18 @@ static SPYValue *slice_copied(SPYContext *c, Machine *m, SPYValue *state, SPYVal
     return value;
 }
 static SPYValue *index_from(SPYContext *c, Machine *m, SPYValue *callee, int method, SPYValue *name, SPYValue *args, size_t i, unsigned mask) {
-    if (mask & INDEX_STEP) {
-        size_t n = args->as.seq.len, bound = callee->type == SPY_METHOD;
-        SPYValue *items[INDEX_MOST + 1] = {bound ? callee->as.method.self : NULL};
-        memcpy(items + bound, args->as.seq.items, n * sizeof(*items));
-        return step_native(c, m, bound ? callee->as.method.function : callee, method, name, n + bound, items, NULL);
-    }
     for (; i < args->as.seq.len; i++) {
         SPYValue *item = args->as.seq.items[i], *function = index_marked(mask, i) ? index_special(c, item) : NULL;
         if (function) {
             return index_argk(c, m, callee, method, name, args, (int64_t)i, mask, function, item);
         }
         if (index_marked(mask, i) && !builtin_value(c, item, SPY_INT) && (item->type != SPY_NONE || !searches(callee))) break;
+    }
+    if (mask & INDEX_STEP && i == args->as.seq.len) {
+        size_t n = args->as.seq.len, bound = callee->type == SPY_METHOD;
+        SPYValue *items[INDEX_MOST + 1] = {bound ? callee->as.method.self : NULL};
+        memcpy(items + bound, args->as.seq.items, n * sizeof(*items));
+        return step_native(c, m, bound ? callee->as.method.function : callee, method, name, n + bound, items, NULL);
     }
     if (i == args->as.seq.len && mask & INDEX_NEEDLE) {
         size_t at = 0;
@@ -32782,6 +32783,7 @@ static void array_copy(SPYContext *c, Machine *m, SPYValue *object, SPYValue *ke
     if (!args) { spy_release(state); return; }
     comparek(c, m, spy_retain(c->types[SPY_BYTEARRAY]), args, COMPARE_CALL + 1, array_copied, state);
 }
+static int value_stored(SPYContext *, Machine *, SPYValue *, SPYValue *, SPYValue *, int);
 static NO_INLINE void index_returned(SPYContext *c, Machine *m, Instruction *ins, SPYValue *result) {
     int deletion = ins->op == BC_SET_TARGET && ins->arg;
     SPYValue *key = machine_pop(m), *value = deletion ? NULL : machine_pop(m), *item = machine_pop(m), *object = machine_pop(m), *index;
@@ -32845,7 +32847,8 @@ static NO_INLINE void index_returned(SPYContext *c, Machine *m, Instruction *ins
     relocate(c, ins->line);
     if (index && index->type == SPY_INT && index->as.integer_data.big) errorf(c, "IndexError", "cannot fit '%s' into an index-sized integer", type_name(key));
     else if (index && deletion) delete_evaluated(c, object, index);
-    else if (index && !set_index(c, object, index, value) && (ins->op == BC_STORE && ins->arg)) spy_release(machine_pop(m));
+    else if (index && !value_stored(c, m, object, index, value, ins->line) && !set_index(c, object, index, value) && (ins->op == BC_STORE && ins->arg))
+        spy_release(machine_pop(m));
     release_all(5, (SPYValue *[]){index, object, item, value, key});
 }
 static int native_key(SPYContext *c, SPYValue *key) {
@@ -34439,6 +34442,16 @@ static SPYValue *store_ended(SPYContext *c, Machine *m, Instruction *ins) {
     if ((ins->op == BC_STORE || ins->op == BC_IMPORT) && ins->arg) spy_release(machine_pop(m));
     return c->stepped;
 }
+static SPYValue *bytearray_stored(SPYContext *, Machine *, SPYValue *, SPYValue *);
+static int value_stored(SPYContext *c, Machine *m, SPYValue *object, SPYValue *key, SPYValue *value, int line) {
+    const char *kind;
+    SPYValue *function = memory_converter(c, object, key, value, &kind), *state;
+    if (function || (function = byte_function(c, object, key, value))) relocate(c, line);
+    if (function && object->type == SPY_MEMORYVIEW) memory_store_call(c, m, function, kind, object, key, value);
+    else if (function && (state = tuple_of(c, 3, (SPYValue *[]){object, key, value})))
+        special_callk(c, m, function, value, 0, NULL, NULL, bytearray_stored, state);
+    return function != NULL;
+}
 static SPYValue *bytearray_stored(SPYContext *c, Machine *m, SPYValue *state, SPYValue *result) {
     SPYValue *byte = result ? index_result(c, state->as.seq.items[2], result) : NULL;
     int status = byte ? bytearray_set(c, builtin_value(c, state->as.seq.items[0], SPY_BYTEARRAY), state->as.seq.items[1], byte) : -1;
@@ -34570,15 +34583,9 @@ static NO_INLINE SPYValue *store_call(SPYContext *c, Machine *m, Frame *f, Instr
         if (result != c->stepped) spy_release(result);
         return NULL;
     }
-    if (args[0]->type == SPY_MEMORYVIEW) {
-        const char *kind;
-        SPYValue *function = memory_converter(c, args[0], args[1], args[2], &kind);
-        if (function) {
-            relocate(c, ins->line);
-            memory_store_call(c, m, function, kind, args[0], args[1], args[2]);
-            release_all(3, args);
-            return NULL;
-        }
+    if (args[0]->type == SPY_MEMORYVIEW && value_stored(c, m, args[0], args[1], args[2], ins->line)) {
+        release_all(3, args);
+        return NULL;
     }
     SPYValue *map, *function = setitem_function(c, args[0]);
     if (!function && (function = store_described(c, args[0], "__setitem__"))) {
@@ -34595,11 +34602,9 @@ static NO_INLINE SPYValue *store_call(SPYContext *c, Machine *m, Frame *f, Instr
             release_all(3, args); return function;
         }
         relocate(c, ins->line);
-        if ((function = byte_function(c, args[0], args[1], args[2]))) {
-            SPYValue *state = tuple_of(c, 3, args);
-            SPYValue *result = state ? special_callk(c, m, function, args[2], 0, NULL, NULL, bytearray_stored, state) : NULL;
+        if (value_stored(c, m, args[0], args[1], args[2], ins->line)) {
             release_all(3, args);
-            return result == c->stepped ? NULL : result;
+            return NULL;
         }
         if (array_copies(c, args[0], args[1], args[2])) {
             array_copy(c, m, args[0], args[1], args[2]);
@@ -42823,6 +42828,26 @@ static int memory_value_error(SPYContext *c, const char *code, int type_error) {
     errorf(c, type_error ? "TypeError" : "ValueError", "memoryview: invalid %s for format '%s'", type_error ? "type" : "value", code);
     return -1;
 }
+static int memory_pack_error(SPYContext *c, const char *code) {
+    return !c->error_type[0] || error_is(c, "TypeError") ? memory_value_error(c, code, 1) :
+           error_is(c, "ValueError") || error_is(c, "OverflowError") ? memory_value_error(c, code, 0) : -1;
+}
+static SPYValue *pack_converter(SPYContext *c, SPYValue *view, SPYValue *value, const char **kind) {
+    if (value->type != SPY_INSTANCE) return NULL;
+    char code = memory_code(view)[0];
+    int length = 0, pair = code == 'Z';
+    if (code == 'c') return NULL;
+    if (code == '?') {
+        SPYValue *function = truth_function(c, value, &length);
+        *kind = length ? "__len__" : "__bool__";
+        return function;
+    }
+    if (code != 'f' && code != 'd' && code != 'e' && !pair) { *kind = "__index__"; return index_special(c, value); }
+    SPYValue *base = builtin_base(c, value, pair ? "__complex__" : "__float__", "__float__");
+    if (base && (base->type == SPY_COMPLEX || is_number(base))) return NULL;
+    for (int i = !pair; i < 3; i++) if (class_lookup(value->as.map.parent, *kind = complex_kinds[i])) return item_special(c, value, *kind);
+    return NULL;
+}
 static int item_pack(SPYContext *c, const char *code, unsigned char *p, SPYValue *value) {
     if (code[0] == 'c') {
         SPYValue *bytes = builtin_value(c, value, SPY_BYTES);
@@ -42839,9 +42864,7 @@ static int item_pack(SPYContext *c, const char *code, unsigned char *p, SPYValue
     }
     if (code[0] == 'f' || code[0] == 'd' || code[0] == 'e' || code[0] == 'Z') {
         double complex number; int was_complex;
-        if (as_complex(c, value, &number, &was_complex, code[0] == 'Z', NULL) || (was_complex && code[0] != 'Z'))
-            return !c->error_type[0] || error_is(c, "TypeError") ? memory_value_error(c, code, 1) :
-                error_is(c, "OverflowError") ? memory_value_error(c, code, 0) : -1;
+        if (as_complex(c, value, &number, &was_complex, code[0] == 'Z', NULL) || (was_complex && code[0] != 'Z')) return memory_pack_error(c, code);
         double real = creal(number), imag = cimag(number);
         if (code[0] == 'f') { float x = (float)real; memcpy(p, &x, sizeof(x)); }
         else if (code[0] == 'd') memcpy(p, &real, sizeof(real));
@@ -42851,7 +42874,7 @@ static int item_pack(SPYContext *c, const char *code, unsigned char *p, SPYValue
         return 0;
     }
     SPYValue *index = index_object(c, value);
-    if (!index) return error_is(c, "TypeError") ? memory_value_error(c, code, 1) : -1;
+    if (!index) return memory_pack_error(c, code);
     int64_t s = 0; uint64_t u = 0;
     int is_signed = code[0] == 'b' || code[0] == 'h' || code[0] == 'i' || code[0] == 'l' || code[0] == 'q' || code[0] == 'n';
     if (code[0] == 'P' && !index->as.integer_data.big && index->as.integer_data.small < 0) u = (uint64_t)index->as.integer_data.small;
@@ -42882,8 +42905,13 @@ static int item_pack(SPYContext *c, const char *code, unsigned char *p, SPYValue
 static ptrdiff_t *memory_shape(SPYValue *m) { return m->as.memory.layout; }
 static ptrdiff_t *memory_strides(SPYValue *m) { return m->as.memory.layout + m->as.memory.ndim; }
 static unsigned char *memory_data(SPYValue *m) { return (unsigned char *)m->as.memory.source->as.string.data; }
+static SPYValue *memory_convert(SPYContext *, Machine *, SPYValue *, const char *, SPYValue *, ptrdiff_t, SPYValue *, int);
 static int memory_pack(SPYContext *c, SPYValue *m, ptrdiff_t at, SPYValue *value) {
     unsigned char item[2 * sizeof(double)];
+    const char *kind;
+    Machine *machine = step_machine(c);
+    SPYValue *function = machine ? pack_converter(c, m, value, &kind) : NULL;
+    if (function) { memory_convert(c, machine, function, kind, m, at, value, 0); return -1; }
     if (item_pack(c, memory_code(m), item, value) || memory_check(c, m)) return -1;
     memcpy(memory_data(m) + at, item, m->as.memory.itemsize);
     return 0;
@@ -43443,40 +43471,37 @@ static SPYValue *memory_subscript(SPYContext *c, SPYValue *m, SPYValue *key) {
     return spy_error(c, "TypeError", "memoryview: invalid slice key");
 }
 static SPYValue *memory_converter(SPYContext *c, SPYValue *m, SPYValue *key, SPYValue *value, const char **kind) {
-    if (m->type != SPY_MEMORYVIEW || value->type != SPY_INSTANCE ||
-        !(m->as.memory.ndim == 1 ? is_int(key) : !m->as.memory.ndim && (key->type == SPY_ELLIPSIS || (key->type == SPY_TUPLE && !key->as.seq.len))))
-        return NULL;
-    char code = memory_code(m)[0];
-    if (code == 'c' || code == 'Z') return NULL;
-    if (code == '?') return item_special(c, value, *kind = "__bool__");
-    if ((code == 'f' || code == 'd' || code == 'e') && class_lookup(value->as.map.parent, "__float__")) return item_special(c, value, *kind = "__float__");
-    *kind = "__index__";
-    return index_special(c, value);
+    return m->type == SPY_MEMORYVIEW &&
+           (m->as.memory.ndim == 1 ? is_int(key) : !m->as.memory.ndim && (key->type == SPY_ELLIPSIS || (key->type == SPY_TUPLE && !key->as.seq.len))) ?
+           pack_converter(c, m, value, kind) : NULL;
 }
 static SPYValue *memory_stored(SPYContext *, Machine *, SPYValue *, SPYValue *);
 static void memory_store_call(SPYContext *c, Machine *m, SPYValue *function, const char *kind, SPYValue *view, SPYValue *key, SPYValue *value) {
     ptrdiff_t at = view->as.memory.offset;
     if (memory_check(c, view)) return;
     if (view->as.memory.readonly) { spy_error(c, "TypeError", "cannot modify read-only memory"); return; }
-    if (view->as.memory.ndim && memory_full_index(c, view, key, &at)) return;
-    SPYValue *parts[] = {view, int_value(c, (int64_t)at), value, spy_string(c, kind, strlen(kind))};
-    SPYValue *state = parts[1] && parts[3] ? spy_tuple(c, 4, parts) : NULL;
+    if (!view->as.memory.ndim || !memory_full_index(c, view, key, &at)) memory_convert(c, m, function, kind, view, at, value, 1);
+}
+static SPYValue *memory_convert(SPYContext *c, Machine *m, SPYValue *function, const char *kind, SPYValue *view, ptrdiff_t at, SPYValue *value, int stored) {
+    SPYValue *parts[] = {view, int_value(c, (int64_t)at), value, spy_string(c, kind, strlen(kind)), c->booleans[stored]};
+    SPYValue *state = parts[1] && parts[3] ? spy_tuple(c, 5, parts) : NULL;
     spy_release(parts[1]); spy_release(parts[3]);
-    if (state) special_callk(c, m, function, value, 0, NULL, !strcmp(kind, "__bool__") ? truth_absence(c, function, value, 0) : NULL, memory_stored, state);
+    int truth = *memory_code(view) == '?';
+    return state ? special_callk(c, m, function, value, 0, NULL, truth ? truth_absence(c, function, value, !strcmp(kind, "__len__")) : NULL, memory_stored, state) : NULL;
 }
 static SPYValue *memory_stored(SPYContext *c, Machine *m, SPYValue *state, SPYValue *result) {
     SPYValue **items = state->as.seq.items, *view = items[0], *value = items[2], *packed = NULL;
-    const char *code = memory_code(view);
-    int real = *code == 'f' || *code == 'd' || *code == 'e';
+    const char *code = memory_code(view), *kind = items[3]->as.string.data;
     if (result && *code == '?') {
-        int truth = truth_result(c, value, 1, result);
+        int truth = truth_result(c, value, strcmp(kind, "__len__") != 0, result);
         if (!c->error_type[0]) packed = spy_bool(c, truth);
-    } else if (result) packed = real ? complex_result(c, value, items[3]->as.string.data, result) : index_result(c, value, result);
-    if (!packed && *code != '?' && error_is(c, "TypeError")) memory_value_error(c, code, 1);
-    else if (!packed && real && error_is(c, "OverflowError")) memory_value_error(c, code, 0);
+    } else if (result) packed = strchr("fdeZ", *code) ? complex_result(c, value, kind, result) : index_result(c, value, result);
+    if (!packed && *code != '?') memory_pack_error(c, code);
     int status = packed ? memory_pack(c, view, (ptrdiff_t)items[1]->as.integer_data.small, packed) : -1;
-    spy_release(packed); spy_release(state);
-    return status ? NULL : store_ended(c, m, NULL);
+    spy_release(packed);
+    SPYValue *done = status ? NULL : items[4] == c->booleans[1] ? store_ended(c, m, NULL) : spy_none(c);
+    spy_release(state);
+    return done;
 }
 static int memory_assign(SPYContext *c, SPYValue *m, SPYValue *key, SPYValue *value) {
     if (memory_check(c, m)) return -1;
@@ -43620,10 +43645,13 @@ static int memory_slot(SPYValue *fn, SPYValue *self, size_t argc, SPYValue *cons
 }
 static int hex_viewing(SPYValue *fn) { return fn->as.native.kwcall == memory_method && (intptr_t)fn->as.native.data == MV_HEX; }
 static int index_viewing(SPYValue *fn) { return fn->as.native.kwcall == memory_method && (intptr_t)fn->as.native.data == MV_INDEX; }
-static int memory_keyed(SPYValue *fn, SPYValue *self, size_t argc, SPYValue *const *argv) {
+static unsigned memory_keyed(SPYContext *c, SPYValue *fn, SPYValue *self, size_t argc, SPYValue *const *argv) {
     intptr_t op = (intptr_t)fn->as.native.data;
-    if (fn->as.native.kwcall != memory_method || self->type != SPY_MEMORYVIEW || self->as.memory.released || self->as.memory.ndim != 1 || !argc || argv[0]->type != SPY_INSTANCE) return 0;
-    return ((op == MV_GETITEM || op == MV_DELITEM) && argc == 1) || (op == MV_SETITEM && argc == 2 && argv[1]->type != SPY_INSTANCE);
+    const char *kind;
+    if (fn->as.native.kwcall != memory_method || self->type != SPY_MEMORYVIEW || self->as.memory.released || self->as.memory.ndim != 1 || !argc) return 0;
+    unsigned keyed = argv[0]->type == SPY_INSTANCE;
+    if (op == MV_GETITEM) return argc == 1 && keyed;
+    return op == MV_SETITEM && argc == 2 && !self->as.memory.readonly ? keyed | (pack_converter(c, self, argv[1], &kind) ? INDEX_STEP : 0) : 0;
 }
 static int hex_separator(SPYContext *c, SPYValue *callee, size_t argc, SPYValue *const *argv) {
     int bound = callee->type == SPY_METHOD;
