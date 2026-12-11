@@ -57,6 +57,8 @@ Unreleased (0.11.2):
   program
 - a frozenset of elements with a Python __eq__, alone or in a tuple, finds the
   right dict key or set element and pauses on lookups
+- list and tuple index, count, remove and in, dict equality, set and dict
+  construction and dict views pause on frozensets of elements with a Python __eq__
 - replace's count with __index__ pauses, after old and new are checked
 
 2026-12-09 0.11.1:
