@@ -418,6 +418,7 @@ struct SPYContext {
     SPYValue *printer, *displayer, *unraisables;
     size_t weak_popped;
     SPYValue *caller, *truth_pending, *truths;
+    int pending_index;
 #ifdef SPY_NESTING_CHECK
     size_t hosts, machine_hosts;
 #endif
@@ -29033,10 +29034,22 @@ static SPYValue *truth_callk(SPYContext *c, Machine *m, SPYValue *function, SPYV
     spy_release(v);
     return result;
 }
+static int index_object_like(SPYContext *, SPYValue *);
+static SPYValue *argument_known(SPYContext *c, SPYValue *v, SPYType type) {
+    for (size_t i = 0; c->truths && i < c->truths->as.seq.len; i += 2)
+        if (c->truths->as.seq.items[i] == v && c->truths->as.seq.items[i + 1]->type == type) return c->truths->as.seq.items[i + 1];
+    return NULL;
+}
+static int argument_index(SPYContext *c, SPYValue *v, int64_t *out) {
+    SPYValue *known = index_object_like(c, v) ? argument_known(c, v, SPY_INT) : NULL;
+    if (known) return index_value(c, known, out);
+    if (index_object_like(c, v) && step_machine(c) && index_special(c, v)) { c->truth_pending = spy_retain(v); c->pending_index = 1; return -1; }
+    return index_value(c, v, out);
+}
 static int argument_truth(SPYContext *c, SPYValue *v) {
     if (v->type != SPY_INSTANCE && !metaclassed(v)) return truthy(v);
-    for (size_t i = 0; c->truths && i < c->truths->as.seq.len; i += 2)
-        if (c->truths->as.seq.items[i] == v) return c->truths->as.seq.items[i + 1] == c->booleans[1];
+    SPYValue *known = argument_known(c, v, SPY_BOOL);
+    if (known) return known == c->booleans[1];
     int length = 0;
     if (step_machine(c) && truth_function(c, v, &length)) { c->truth_pending = spy_retain(v); return -1; }
     int truth = truthy(v);
@@ -29044,10 +29057,10 @@ static int argument_truth(SPYContext *c, SPYValue *v) {
 }
 static SPYValue *truth_retried(SPYContext *c, Machine *m, SPYValue *state, SPYValue *result) {
     SPYValue **items = state->as.seq.items, *known = items[4], *v = known->as.seq.items[known->as.seq.len - 2], *value = NULL;
-    int truth = result ? truth_result(c, v, items[5] == c->booleans[1], result) : 0;
+    SPYValue *found = items[5] == c->none ? index_result(c, v, result) : result ? spy_bool(c, truth_result(c, v, items[5] == c->booleans[1], result)) : NULL;
     if (!c->error_type[0]) {
         spy_release(known->as.seq.items[known->as.seq.len - 1]);
-        known->as.seq.items[known->as.seq.len - 1] = spy_bool(c, truth);
+        known->as.seq.items[known->as.seq.len - 1] = found;
         SPYValue *truths = c->truths, *args = items[2];
         c->truths = known;
         value = step_native(c, m, items[0], (int)items[1]->as.integer_data.small, items[6] == c->none ? NULL : items[6], args->as.seq.len,
@@ -29060,19 +29073,22 @@ static SPYValue *truth_retried(SPYContext *c, Machine *m, SPYValue *state, SPYVa
 static NO_INLINE SPYValue *truth_deferred(SPYContext *c, Machine *m, SPYValue *fn, int method, SPYValue *name, size_t argc, SPYValue *const *argv,
                                           SPYValue *keywords) {
     SPYValue *v = c->truth_pending, *known = NULL, *state = NULL;
-    c->truth_pending = NULL;
-    int length = 0;
-    SPYValue *function = truth_function(c, v, &length);
+    int length = 0, index = c->pending_index;
+    c->truth_pending = NULL; c->pending_index = 0;
+    SPYValue *function = index ? index_special(c, v) : truth_function(c, v, &length);
     size_t had = c->truths ? c->truths->as.seq.len : 0;
     int status = !(known = value_make(c, SPY_TUPLE, had + 2));
     for (size_t i = 0; i < had && !status; i++) status = sequence_append(c, known, c->truths->as.seq.items[i]);
     if (!status && !sequence_append(c, known, v) && !sequence_append(c, known, c->none))
         state = parts_tuple(c, 7, (SPYValue *[]){spy_retain(fn), int_value(c, method), tuple_of(c, argc, argv),
-                                                 spy_retain(keywords ? keywords : c->none), spy_retain(known), spy_bool(c, !length),
-                                                 spy_retain(name ? name : c->none)});
+                                                 spy_retain(keywords ? keywords : c->none), spy_retain(known),
+                                                 index ? spy_none(c) : spy_bool(c, !length), spy_retain(name ? name : c->none)});
     spy_release(known);
     if (!state) { spy_release(v); return NULL; }
-    return truth_callk(c, m, function, v, length, truth_retried, state);
+    if (!index) return truth_callk(c, m, function, v, length, truth_retried, state);
+    SPYValue *result = special_callk(c, m, function, v, 0, NULL, NULL, truth_retried, state);
+    spy_release(v);
+    return result;
 }
 static NO_INLINE SPYValue *sequence_next(SPYContext *c, SPYValue *v, SPYValue **found) {
     int reversed = v->as.iterator.kind == I_REVERSED;
@@ -41711,7 +41727,7 @@ static SPYValue *int_to_bytes(SPYContext *c, size_t argc, SPYValue *const *argv,
     if (!self || parse_arguments(c, "to_bytes", argc - 1, argv + 1, keywords, names, 3, 0, 0, args)) return NULL;
     if (argc - 1 > 2) return errorf(c, "TypeError", "to_bytes() takes at most 2 positional arguments (%zu given)", argc - 1);
     int64_t length = 1;
-    if (args[0] && index_value(c, args[0], &length)) return NULL;
+    if (args[0] && argument_index(c, args[0], &length)) return NULL;
     if (length < 0) return spy_error(c, "ValueError", "length cannot be negative");
     if (byteorder_type(c, "to_bytes", args[1])) return NULL;
     int little, is_signed = args[2] ? argument_truth(c, args[2]) : 0;

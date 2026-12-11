@@ -1,5 +1,5 @@
 # spec: PLS-315 7.5.1, 22.1.5, 23.1.5, 27.1.6, 27.1.8
-# description: A built-in function's flag argument (keepends, signed, strict) is converted by ToBoolean in parameter order, calling a Python __bool__ or __len__ in the running program.
+# description: A built-in function's flag argument (keepends, signed, strict) is converted by ToBoolean in parameter order, calling a Python __bool__ or __len__ in the running program; to_bytes converts its length by __index__ first, there too.
 from harness import *
 
 calls = []
@@ -48,3 +48,20 @@ class Plain:
 class Listed(list):
     pass
 assert_eq(["a\nb".splitlines(Plain()), "a\nb".splitlines(keepends=Listed())], [["a\n", "b"], ["a", "b"]])
+
+steps = []
+class Width:
+    def __index__(self):
+        steps.append("index")
+        return 2
+    def __bool__(self):
+        steps.append("bool")
+        return True
+width = Width()
+assert_eq([(-5).to_bytes(width, "big", signed=width), (5).to_bytes(width, byteorder="little", signed=width), (5).to_bytes(length=Width())],
+          [b"\xff\xfb", b"\x05\x00", b"\x00\x05"])
+assert_eq(steps, ["index", "bool", "index", "bool", "index"])
+steps.clear()
+assert_raises(TypeError, lambda: (5).to_bytes(Width(), 5, signed=Width()))
+assert_raises(ValueError, lambda: (5).to_bytes(Width(), "bad", signed=Width()))
+assert_eq(steps, ["index", "index", "bool"])
