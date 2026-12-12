@@ -27246,21 +27246,30 @@ static ALWAYS_INLINE int hashed_pair(SPYContext *c, SPYValue *pair) {
     return (pair->type == SPY_LIST || pair->type == SPY_TUPLE) && pair->as.seq.len == 2 &&
            ((key = pair->as.seq.items[0])->type == SPY_INSTANCE || key->type == SPY_FROZENSET || hash_walked(key)) && hashed_item(c, key);
 }
-static int indexed_items(SPYContext *c, SPYValue *v) {
-    size_t i = 0;
-    if (v->type == SPY_ITERATOR && v->as.iterator.kind == I_SEQUENCE && !v->as.iterator.done) { i = v->as.iterator.index; v = v->as.iterator.source; }
-    if (v->type != SPY_LIST && v->type != SPY_TUPLE) return 0;
-    for (; i < v->as.seq.len; i++)
-        if (index_special(c, v->as.seq.items[i])) return 1;
-    return 0;
-}
-static int byte_source(SPYContext *c, SPYValue *v) { return machine_source(c, v) || indexed_items(c, v); }
 static SPYValue *iterated_source(SPYValue *v, size_t *from) {
     *from = 0;
     if (v->type != SPY_ITERATOR || (v->as.iterator.kind != I_SEQUENCE && v->as.iterator.kind != I_REVERSED) || v->as.iterator.done) return v;
     if (v->as.iterator.kind == I_SEQUENCE) *from = v->as.iterator.index;
     return v->as.iterator.source;
 }
+static int indexed_items(SPYContext *c, SPYValue *v) {
+    size_t i;
+    v = iterated_source(v, &i);
+    if ((is_dict(v) || is_set(v) || is_view(v)) && v->type != SPY_DICT_ITEMS) {
+        SPYValue *map = is_view(v) ? view_map(v) : v;
+        int values = v->type == SPY_DICT_VALUES;
+        for (Entry *e = map_items(map), *end = e + map->as.map.len; e < end; e++) {
+            SPYValue *item = values ? e->value : e->key;
+            if (instance_like(item) && index_special(c, item)) return 1;
+        }
+        return 0;
+    }
+    if (v->type != SPY_LIST && v->type != SPY_TUPLE) return 0;
+    for (; i < v->as.seq.len; i++)
+        if (instance_like(v->as.seq.items[i]) && index_special(c, v->as.seq.items[i])) return 1;
+    return 0;
+}
+static int byte_source(SPYContext *c, SPYValue *v) { return machine_source(c, v) || indexed_items(c, v); }
 static int hashed_entries(SPYContext *c, SPYValue *v, int keys, int values) {
     SPYValue *map = is_view(v) ? view_map(v) : v;
     for (size_t i = 0; i < map->as.map.len; i++) {
@@ -27575,7 +27584,7 @@ static ALWAYS_INLINE int consumer_of(SPYContext *c, SPYValue *callee, int method
                      metaclassed(argv[0]) || (argv[0]->type == SPY_FUNCTION && argv[0]->as.function.attributes) || proxies_instance(argv[0]) ||
                      argv[0]->type == SPY_ASYNC_GENERATOR_ASEND || argv[0]->type == SPY_ASYNC_GENERATOR_ATHROW || argv[0]->type == SPY_ANEXT_AWAITABLE ||
                      ((argv[0]->type == SPY_LIST || argv[0]->type == SPY_TUPLE || argv[0]->type == SPY_DICT || argv[0]->type == SPY_FROZENDICT ||
-                       is_view(argv[0])) &&
+                       is_set(argv[0]) || is_view(argv[0])) &&
                       (callee == c->types[SPY_SET] || callee == c->types[SPY_FROZENSET] || callee == c->types[SPY_DICT] ||
                        callee->type == SPY_METHOD || callee->type == SPY_CLASS || (callee->type == SPY_NATIVE && argc == 2))) ||
                      ((argv[0]->type == SPY_BYTES || argv[0]->type == SPY_BYTEARRAY || argv[0]->type == SPY_SET) && callee->type == SPY_NATIVE && argc == 2))) ||
@@ -27585,7 +27594,7 @@ static ALWAYS_INLINE int consumer_of(SPYContext *c, SPYValue *callee, int method
 }
 static int consumer_source(SPYContext *c, SPYValue **v) {
     proxy_mapping(v);
-    if ((*v)->type != SPY_INSTANCE && (*v)->type != SPY_LIST && (*v)->type != SPY_TUPLE && !is_view(*v) && !is_dict(*v) &&
+    if ((*v)->type != SPY_INSTANCE && (*v)->type != SPY_LIST && (*v)->type != SPY_TUPLE && !is_view(*v) && !is_dict(*v) && !is_set(*v) &&
         !metaclassed(*v)) return 0;
     SPYValue *iter = iterator_base(c, *v);
     if (iter) {
@@ -28172,38 +28181,30 @@ static SPYValue *compared(SPYContext *c, int op, SPYValue *x, SPYValue *y, SPYVa
     result = rich_method(c, rich_reflected[rich_kind(op)], y, x);
     return result || c->error_type[0] ? result : comparison_declined(c, op, x, y);
 }
-static int sort_calls(SPYContext *, SPYValue *, SPYValue *);
-static NO_INLINE int keys_sort(SPYContext *c, SPYValue *source) {
-    size_t at = 0;
-    if (source->type == SPY_ITERATOR) {
-        if (source->as.iterator.kind != I_SEQUENCE || source->as.iterator.done) return 0;
-        at = source->as.iterator.index; source = source->as.iterator.source;
-    }
-    if (source->type == SPY_DICT_KEYS) source = source->as.bound.self;
-    SPYValue *a, *b;
-    if (source->type == SPY_LIST || source->type == SPY_TUPLE) {
-        if (source->as.seq.len <= at + 1) return 0;
-        a = source->as.seq.items[at + 1]; b = source->as.seq.items[at];
-    } else if (source->type == SPY_SET || source->type == SPY_FROZENSET || source->type == SPY_DICT || source->type == SPY_FROZENDICT) {
-        if (source->as.map.len <= at + 1) return 0;
-        Entry *keys = map_items(source);
-        a = keys[at + 1].key; b = keys[at].key;
-    } else return 0;
-    return (instance_like(a) || a->type == SPY_TUPLE || a->type == SPY_LIST) && sort_calls(c, a, b);
-}
-static int sort_reaches(SPYValue *key, int depth) {
+static ALWAYS_INLINE int ordered_item(SPYValue *v) { return !instance_like(v) && v->type != SPY_TUPLE && v->type != SPY_LIST; }
+static NO_INLINE int sort_reaches(SPYValue *key, int depth) {
     if (instance_like(key)) return 1;
     if ((key->type != SPY_TUPLE && key->type != SPY_LIST) || !depth || !key->listed) return 0;
     for (size_t i = 0; i < key->as.seq.len; i++) if (sort_reaches(key->as.seq.items[i], depth - 1)) return 1;
     return 0;
 }
 static int keys_reach(SPYValue *const *keys, size_t n) {
-    for (size_t i = 0; i < n; i++) if (sort_reaches(keys[i], 64)) return 1;
+    for (size_t i = 0; i < n; i++) if (!ordered_item(keys[i]) && sort_reaches(keys[i], 64)) return 1;
     return 0;
 }
-static int instance_sort(SPYContext *c, SPYValue *source) {
-    if (source->type != SPY_LIST && source->type != SPY_TUPLE) return keys_sort(c, source);
-    return source->as.seq.len > 1 && keys_reach(source->as.seq.items, source->as.seq.len);
+static NO_INLINE int instance_sort(SPYValue *source) {
+    size_t at;
+    source = iterated_source(source, &at);
+    if (source->type == SPY_LIST || source->type == SPY_TUPLE) return source->as.seq.len > at + 1 && keys_reach(source->as.seq.items + at, source->as.seq.len - at);
+    if (!is_dict(source) && !is_set(source) && !is_view(source)) return 0;
+    SPYValue *map = is_view(source) ? view_map(source) : source;
+    if (map->as.map.len < 2) return 0;
+    Entry *e = map_items(map), *end = e + map->as.map.len;
+    if (source->type != SPY_DICT_VALUES)
+        for (Entry *k = e; k < end; k++) if (!ordered_item(k->key) && sort_reaches(k->key, 64)) return 1;
+    if (source->type == SPY_DICT_VALUES || source->type == SPY_DICT_ITEMS)
+        for (; e < end; e++) if (!ordered_item(e->value) && sort_reaches(e->value, 64)) return 1;
+    return 0;
 }
 static int sort_detach_into(SPYContext *, SPYValue *, SPYValue **);
 static int key_took(SPYContext *, Machine *, SPYValue *);
@@ -28352,7 +28353,7 @@ static NO_INLINE int key_consumer(SPYContext *c, Machine *m, SPYValue *callee, s
     int length = 0, truth = keyed == KEY_SORT && reverse && (reverse->type == SPY_INSTANCE || metaclassed(reverse)) &&
                             truth_function(c, reverse, &length);
     if (!truth && (key ? !key_function(c, key) && !key_steps(c, key, method ? 1 : positional, method ? &callee : argv) :
-                         keyed != KEY_SORT || !instance_sort(c, method ? callee : argv[0]))) return 0;
+                         keyed != KEY_SORT || !instance_sort(method ? callee : argv[0]))) return 0;
     SPYValue *items = NULL, *keys = NULL;
     Consumer *consumer = allocate(c, sizeof(*consumer));
     int ready = 0, descending = 0, reversing = 0;
@@ -30648,7 +30649,6 @@ static NO_INLINE SPYValue *call_searched(SPYContext *c, Machine *m, SPYValue *ca
     spy_release(x); spy_release(seq); spy_release(callee);
     return function == c->unbound ? NULL : function ? spy_retain(c->types[SPY_STRING]) : result;
 }
-static int ordered_item(SPYValue *v) { return !instance_like(v) && v->type != SPY_TUPLE && v->type != SPY_LIST; }
 static NO_INLINE int ordered_natively(SPYValue *v) {
     size_t i = 0;
     if (v->type == SPY_ITERATOR && v->as.iterator.kind == I_SEQUENCE && !v->as.iterator.done) { i = v->as.iterator.index; v = v->as.iterator.source; }
@@ -31257,16 +31257,6 @@ static NO_INLINE SPYValue *stack_keyword_call(SPYContext *c, Machine *m, Instruc
         result = format_job(c, m, callee, -1, positional, argv, keywords, env);
         spy_release(keywords); spy_release(callee);
         return result;
-    }
-    if ((callee->type == SPY_NATIVE || callee->type == SPY_BOUND_METHOD)) {
-        int began = key_consumer(c, m, callee, positional, argv, kw, kwc);
-        if (began < 0) goto done;
-        if (began) {
-            Block block = m->blocks[--m->block_len];
-            machine_cut(m, m->len - (size_t)argc - 1);
-            block.depth = m->len; m->blocks[m->block_len++] = block;
-            return NULL;
-        }
     }
     int strict;
     if (positional <= 8 && (strict = zip_named(callee, kw, kwc)) >= 0 && adapter_iterates(c, callee, positional, argv)) {
@@ -39089,14 +39079,6 @@ static SPYValue *sorter_call(SPYContext *c, struct Sorter *s) {
     if (items_compare(x, y)) { s->cx = x; s->cy = y; s->rich = R_LT; return c->unbound; }
     s->less = sort_less(c, x, y);
     return NULL;
-}
-static int sort_calls(SPYContext *c, SPYValue *a, SPYValue *b) {
-    if (!ordered_pair(a, b)) return rich_function(c, a, b, R_LT) != NULL;
-    for (size_t i = 0; i < a->as.seq.len && i < b->as.seq.len; i++) {
-        SPYValue *x = a->as.seq.items[i], *y = b->as.seq.items[i];
-        if (rich_function(c, x, y, R_EQ) || rich_function(c, x, y, R_LT)) return 1;
-    }
-    return 0;
 }
 static struct Sorter *sorter_begin(SPYContext *c, SPYValue *items, SPYValue *keys, int descending) {
     size_t len = items->as.seq.len;

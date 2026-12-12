@@ -66,6 +66,8 @@ Unreleased (0.11.2):
   __hash__ or __eq__, and treats a longer set subclass argument as a set
 - set, frozenset and dict construction, update and set operations pause on a
   Python __hash__ reached through an iterator over a dict, set or view, or zip of one
+- bytes and bytearray from a set, and sorted() of dict views, pause on a Python
+  __index__ or comparison
 
 2026-12-09 0.11.1:
 
