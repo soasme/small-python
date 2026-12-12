@@ -20758,6 +20758,13 @@ static NO_INLINE SPYValue *step_native(SPYContext *c, Machine *m, SPYValue *fn, 
     int level = c->step_level;
     size_t depth = c->step_depth;
     c->step_m = m; c->step_level = c->machines; c->step_depth = c->depth;
+    SPYValue *args[9];
+    if (!keywords && method < 0 && fn->type == SPY_METHOD && fn->as.method.function->type == SPY_NATIVE &&
+        fn->as.method.function->as.native.host != 1 && argc < 9) {
+        args[0] = fn->as.method.self;
+        if (argc) memcpy(args + 1, argv, argc * sizeof(*argv));
+        fn = fn->as.method.function; argv = args; argc++;
+    }
     SPYValue *result = keywords ? call_keywords(c, fn, argc, argv, keywords) :
                        method >= 0 ? call_native_method(c, fn, method, name, argc, argv) : call_plain(c, fn, -1, NULL, argc, argv);
     c->step_m = machine; c->step_level = level; c->step_depth = depth;
@@ -27318,8 +27325,9 @@ static int compared_items(SPYContext *c, SPYValue *set, SPYValue *v, int which) 
         if (!(which == 1 || which == 5 || which == 6 || which == 8 || which == 9 || which == 10 || (which == 2 && set->as.map.len >> 2 > v->as.map.len)))
             return 0;
         for (size_t i = 0; i < v->as.map.len; i++) if (hashed_item(c, map_items(v)[i].key) || eq_reaches(map_items(v)[i].key)) return 1;
-    } else if (v->type != SPY_LIST && v->type != SPY_TUPLE) return 0;
-    else for (size_t i = 0; i < v->as.seq.len; i++) if (eq_reaches(v->as.seq.items[i])) return 1;
+    } else if (set_like(v)) return 0;
+    else if (v->type == SPY_LIST || v->type == SPY_TUPLE)
+        for (size_t i = 0; i < v->as.seq.len; i++) if (eq_reaches(v->as.seq.items[i])) return 1;
     for (size_t i = 0; i < set->as.map.len; i++) if (eq_reaches(map_items(set)[i].key)) return 1;
     return 0;
 }
@@ -27579,6 +27587,9 @@ static int dict_consumer(SPYContext *c, Machine *m, SPYValue *callee, SPYValue *
     s->rehash = callee == c->types[SPY_DICT] || callee == c->types[SPY_FROZENDICT];
     return 1;
 }
+static ALWAYS_INLINE int plain_sequence(SPYValue *v) {
+    return UINT64_C(1) << v->type & (UINT64_C(1) << SPY_RANGE | UINT64_C(1) << SPY_STRING | UINT64_C(1) << SPY_BYTES | UINT64_C(1) << SPY_BYTEARRAY) ? 1 : 0;
+}
 static ALWAYS_INLINE int consumer_of(SPYContext *c, SPYValue *callee, int method, size_t argc, SPYValue *const *argv) {
     return (argc && (resumable(argv[0]) || argv[0]->type == SPY_ITERATOR || argv[0]->type == SPY_INSTANCE || argv[0]->type == SPY_COROUTINE_ITERATOR ||
                      metaclassed(argv[0]) || (argv[0]->type == SPY_FUNCTION && argv[0]->as.function.attributes) || proxies_instance(argv[0]) ||
@@ -27587,13 +27598,21 @@ static ALWAYS_INLINE int consumer_of(SPYContext *c, SPYValue *callee, int method
                        is_set(argv[0]) || is_view(argv[0])) &&
                       (callee == c->types[SPY_SET] || callee == c->types[SPY_FROZENSET] || callee == c->types[SPY_DICT] ||
                        callee->type == SPY_METHOD || callee->type == SPY_CLASS || (callee->type == SPY_NATIVE && argc == 2))) ||
-                     ((argv[0]->type == SPY_BYTES || argv[0]->type == SPY_BYTEARRAY || argv[0]->type == SPY_SET) && callee->type == SPY_NATIVE && argc == 2))) ||
+                     ((argv[0]->type == SPY_BYTES || argv[0]->type == SPY_BYTEARRAY || argv[0]->type == SPY_SET) && callee->type == SPY_NATIVE && argc == 2) ||
+                     (plain_sequence(argv[0]) && callee->type == SPY_METHOD && callee->as.method.function->type == SPY_NATIVE &&
+                      callee->as.method.function->as.native.kwcall == set_method))) ||
            callee->type == SPY_GENERATOR || callee->type == SPY_COROUTINE || callee->type == SPY_COROUTINE_ITERATOR || callee->type == SPY_BOUND_METHOD ||
            callee->type == SPY_ASYNC_GENERATOR_ASEND || callee->type == SPY_ASYNC_GENERATOR_ATHROW || (callee->type == SPY_ASYNC_GENERATOR && method == M_DEL) ||
            (!argc && callee->type == SPY_METHOD && callee->as.method.function->type == SPY_NATIVE) ? consumer_id(c, callee, method, argc, argv) : -1;
 }
 static int consumer_source(SPYContext *c, SPYValue **v) {
     proxy_mapping(v);
+    if (plain_sequence(*v)) {
+        SPYValue *iterator = get_iterator(c, *v);
+        spy_release(*v);
+        *v = iterator;
+        return 0;
+    }
     if ((*v)->type != SPY_INSTANCE && (*v)->type != SPY_LIST && (*v)->type != SPY_TUPLE && !is_view(*v) && !is_dict(*v) && !is_set(*v) &&
         !metaclassed(*v)) return 0;
     SPYValue *iter = iterator_base(c, *v);
@@ -28044,6 +28063,11 @@ static NO_INLINE int set_source(SPYContext *c, Block *top) {
         if (!(s->result = value_new(c, s->searched->type))) { spy_release(source); return 0; }
     }
     s->keyed = consumer_source(c, &source);
+    if (source && !s->keyed && source->type != SPY_INSTANCE) {
+        SPYValue *iterator = get_iterator(c, source);
+        spy_release(source);
+        source = iterator;
+    }
     spy_release(top->value);
     top->value = source;
     return source != NULL;
@@ -29385,7 +29409,13 @@ static SPYValue *exception_texter(SPYContext *c, SPYValue *callee, SPYValue *v) 
     if (repr) exception_shown(v, fn->as.native.owner, field, &python);
     return python || (!repr && (exception_str_target(c, v, fn->as.native.owner, &converter) || unicode_error_python(c, v, fn->as.native.owner) >= 0)) ? fn : NULL;
 }
+static int set_chained(SPYValue *fn) {
+    int which = fn->type == SPY_NATIVE && fn->as.native.kwcall == set_method ? (int)((intptr_t)fn->as.native.data & 255) : 8;
+    return which < 8 && (which & 3) != SET_SYMMETRIC;
+}
 static int native_steps(SPYValue *callee, int method, size_t argc, SPYValue *const *argv) {
+    if (argc >= 2 && callee->type == SPY_METHOD && set_chained(callee->as.method.function)) return 1;
+    if (argc >= 3 && set_chained(callee)) return 1;
     int bound = callee->type == SPY_BOUND_METHOD && !callee->as.bound.module;
     int descriptor = method < 0 && argc && callee->type == SPY_NATIVE && callee->as.native.method;
     SPYValue *self = bound ? callee->as.bound.self : descriptor ? argv[0] : method >= 0 ? callee : NULL;
@@ -42546,6 +42576,50 @@ static int set_subset(SPYContext *c, SPYValue *a, SPYValue *b) {
 static const char *const set_names[] = {"union", "intersection", "difference", "symmetric_difference",
     "update", "intersection_update", "difference_update", "symmetric_difference_update",
     "issubset", "issuperset", "isdisjoint"};
+static int set_arguments_call(SPYContext *c, SPYValue *self, int which, size_t n, SPYValue *const *argv) {
+    for (size_t i = 0; i < n; i++)
+        if (walk_operand(argv[i]) ? eq_keyed(set_storage(argv[i])) || eq_keyed(self) :
+            machine_source(c, argv[i]) || hashed_items(c, argv[i]) || compared_items(c, self, argv[i], which) || zip_hashed(c, argv[i]))
+            return 1;
+    return 0;
+}
+static SPYValue *set_stepped(SPYContext *, Machine *, SPYValue *, SPYValue *);
+static SPYValue *set_step(SPYContext *c, Machine *m, SPYValue *state) {
+    SPYValue **s = state->as.seq.items, *self = s[0], *args = s[1], *target = s[2];
+    size_t i = (size_t)s[3]->as.integer_data.small;
+    int which = (int)s[4]->as.integer_data.small;
+    if (i < args->as.seq.len) {
+        const char *name = which == SET_UNION || which == 4 ? "update" : (which & 3) == SET_INTERSECTION ? "intersection" :
+                           which == SET_DIFFERENCE && !i ? "difference" : "difference_update";
+        SPYValue *method = bind_method(c, target, class_lookup(c->types[target->type], name));
+        if (!method) return k_resume(c, m, state, NULL);
+        SPYValue *result = callk(c, m, method, 1, (SPYValue *[]){spy_retain(args->as.seq.items[i])}, set_stepped, state);
+        spy_release(method);
+        return result;
+    }
+    SPYValue *result = which >= 4 ? spy_none(c) : target->type == self->type ? spy_retain(target) : set_copy_type(c, target, self->type);
+    if (which == 5) swap_contents(self, target);
+    return k_resume(c, m, state, result);
+}
+static SPYValue *set_stepped(SPYContext *c, Machine *m, SPYValue *state, SPYValue *result) {
+    if (!result) return k_resume(c, m, state, NULL);
+    SPYValue **s = state->as.seq.items, *index = int_value(c, s[3]->as.integer_data.small + 1);
+    int which = (int)s[4]->as.integer_data.small;
+    if (result->type != SPY_NONE) {
+        SPYValue *target = which == SET_DIFFERENCE && result->type != SPY_SET ? set_copy_type(c, result, SPY_SET) : spy_retain(result);
+        spy_release(s[2]); s[2] = target;
+    }
+    spy_release(result);
+    if (!index || !s[2]) { spy_release(index); return k_resume(c, m, state, NULL); }
+    spy_release(s[3]); s[3] = index;
+    return set_step(c, m, state);
+}
+static NO_INLINE SPYValue *set_multik(SPYContext *c, Machine *m, SPYValue *self, int which, size_t n, SPYValue *const *argv) {
+    SPYValue *target = which == SET_UNION ? set_copy_type(c, self, SPY_SET) : spy_retain(self), *args = target ? spy_tuple(c, n, argv) : NULL;
+    SPYValue *state = args ? k_state(c, 5, (SPYValue *[7]){spy_retain(self), args, target, int_value(c, 0), int_value(c, which)}, unchanged, NULL) : NULL;
+    if (!args) spy_release(target);
+    return state ? set_step(c, m, state) : NULL;
+}
 static SPYValue *set_method(SPYContext *c, size_t argc, SPYValue *const *argv, SPYValue *keywords, void *data) {
     int type = (int)((intptr_t)data >> 8), which = (int)((intptr_t)data & 255);
     SPYValue *self = method_self(c, argc, argv, type, set_names[which]);
@@ -42580,6 +42654,8 @@ static SPYValue *set_method(SPYContext *c, size_t argc, SPYValue *const *argv, S
         spy_release(other);
         return result < 0 || c->error_type[0] ? NULL : spy_bool(c, result);
     }
+    Machine *m = argc > 2 && (which & 3) != SET_SYMMETRIC ? step_machine(c) : NULL;
+    if (m && set_arguments_call(c, self, which, argc - 1, argv + 1)) return set_multik(c, m, self, which, argc - 1, argv + 1);
     SPYValue *first = argc < 2 || (which != SET_DIFFERENCE && which != SET_SYMMETRIC) ? NULL :
                       which == SET_DIFFERENCE && is_dict(argv[1]) ? self->as.map.len >> 2 > argv[1]->as.map.len ? NULL : spy_retain(argv[1]) :
                       set_operand(c, argv[1], which == SET_SYMMETRIC);
@@ -44362,7 +44438,7 @@ static int consumer_add(SPYContext *c, Consumer *s, SPYValue *item) {
     }
     if (set_items(s->id)) { s->item = item; s->keyed = KEY_HASH; return 0; }
     if (s->id == B_SET || s->id == B_FROZENSET || s->id == EXTEND_ITEMS || s->id == B_FROMKEYS || (s->id == B_EXTEND && is_set(s->result))) {
-        if ((is_set(s->result) || s->id == B_FROMKEYS) && hashed_item(c, item)) { s->item = item; s->keyed = KEY_HASH; return 0; }
+        if ((is_set(s->result) || s->id == B_FROMKEYS) && (hashed_item(c, item) || eq_keyed(s->result))) { s->item = item; s->keyed = KEY_HASH; return 0; }
         int status = s->id == B_FROMKEYS ? map_set(c, s->result, item, s->best) : s->id != EXTEND_ITEMS ? set_add(c, s->result, item) :
                      display_add(c, s->result, item);
         spy_release(item);

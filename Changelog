@@ -68,6 +68,10 @@ Unreleased (0.11.2):
   Python __hash__ reached through an iterator over a dict, set or view, or zip of one
 - bytes and bytearray from a set, and sorted() of dict views, pause on a Python
   __index__ or comparison
+- set methods given several arguments mixing sets or dicts with other iterables,
+  and set updates from a range, str or iterator, pause on a Python __hash__ or __eq__
+- set methods given several arguments no longer skip a later str, range or bytes
+  argument, and raise for a later one that is not iterable
 
 2026-12-09 0.11.1:
 
