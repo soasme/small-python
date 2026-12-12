@@ -33,7 +33,7 @@ if [ "${actual%% *}" != "$sum" ]; then
     exit 1
 fi
 case $archive in
-    zip) unzip -q "$DIR/$name.$archive" -d "$DIR" ;;
+    zip) if command -v unzip >/dev/null; then unzip -q "$DIR/$name.$archive" -d "$DIR"; else 7z x -bd -o"$DIR" "$DIR/$name.$archive" >/dev/null; fi ;;
     *) tar -xf "$DIR/$name.$archive" -C "$DIR" ;;
 esac
 for file in "$DIR/$name"/spyc*; do cp "$file" "$DIR/"; done
