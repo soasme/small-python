@@ -4640,12 +4640,12 @@ static Token *peek(Parser *p) {
     return &p->tokens[p->pos];
 }
 static int at(Parser *p, int kind) { return peek(p)->kind == kind; }
-static int keyword(Parser *p, const char *s) {
+static ALWAYS_INLINE int keyword(Parser *p, const char *s) {
     Token *t = peek(p);
     return t->kind == T_NAME && *t->start == *s && strlen(s) == t->len && !memcmp(s, t->start, t->len);
 }
 static int take(Parser *p, int kind) { if (!at(p, kind)) return 0; p->pos++; return 1; }
-static int take_word(Parser *p, const char *s) { if (!keyword(p, s)) return 0; p->pos++; return 1; }
+static ALWAYS_INLINE int take_word(Parser *p, const char *s) { if (!keyword(p, s)) return 0; p->pos++; return 1; }
 static void error_token(Parser *p, Token *t) {
     p->ctx->line = t->line; p->error_end_zero = 0;
     p->error_start = t->start; p->error_end = t->start + t->len;
