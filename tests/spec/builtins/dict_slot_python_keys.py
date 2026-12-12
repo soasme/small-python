@@ -3,6 +3,7 @@
 # dict or through dict.__setitem__ on a subclass, run a key's Python
 # __hash__ and __eq__; deleting a missing key raises KeyError with the
 # key, and a __hash__ that raises or returns a non-int stops the call.
+# An int key whose hash matches a stored key runs that key's __eq__.
 # delattr with a str subclass name whose __hash__ and __eq__ are
 # Python code removes the binding from a namespace holding such a key.
 from harness import *
@@ -60,3 +61,8 @@ expected = [(None, ['hash']),
  (None, ['eq', 'hash']),
  (['a'], [])]
 assert_eq(out, expected)
+
+e = {K("e"): 1}
+log.clear()
+assert_eq([run(lambda: e.__setitem__(1, 2)), run(lambda: e.__delitem__(1)), run(lambda: len(e))],
+          [(None, ['eq']), (None, ['eq']), (1, [])])
