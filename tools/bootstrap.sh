@@ -8,6 +8,7 @@
 set -eu
 VERSION=0.11.1
 DIR=${1:-.obj/bootstrap}
+DIR=${DIR%/}
 case "$(uname -s)-$(uname -m)" in
     Linux-x86_64) platform=linux-x86_64 archive=tar.gz
         sum=1b5b8cb215a0a8b90c61efb5b222f76797b829376e5ade34b52599001489d646 ;;
@@ -33,7 +34,8 @@ if [ "${actual%% *}" != "$sum" ]; then
     exit 1
 fi
 case $archive in
-    zip) if command -v unzip >/dev/null; then unzip -q "$DIR/$name.$archive" -d "$DIR"; else 7z x -bd -o"$DIR" "$DIR/$name.$archive" >/dev/null; fi ;;
+    zip) if command -v unzip >/dev/null; then unzip -q "$DIR/$name.$archive" -d "$DIR"
+         else powershell -NoProfile -Command "Expand-Archive -Force -Path '$DIR/$name.$archive' -DestinationPath '$DIR'"; fi ;;
     *) tar -xf "$DIR/$name.$archive" -C "$DIR" ;;
 esac
 for file in "$DIR/$name"/spyc*; do cp "$file" "$DIR/"; done
