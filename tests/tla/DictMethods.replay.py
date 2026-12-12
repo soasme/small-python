@@ -182,6 +182,7 @@ SOURCES = {
     "view_hash": 'result = hash({}.keys())',
     "view_comparisons": 'd = {1: 1, 2: 2}\nresult = ({1}.issubset(d.keys()), d.keys() >= {1}, d.keys() < {1, 2, 3}, d.keys() > d.keys())',
     "view_isdisjoint": 'result = ({1: 1}.keys().isdisjoint([2]), {1: 1}.items().isdisjoint([(1, 1)]))',
+    "view_isdisjoint_walk": "log = []\nclass K:\n    def __init__(s, n): s.n = n\n    def __eq__(s, o): log.append(s.n); return s.n == o.n\n    def __hash__(s): return 1\nclass S(set):\n    def __iter__(s): log.append('iter'); return set.__iter__(s)\ndef g(*v):\n    try: yield from v\n    finally: log.append('g')\nd = {K(1): 1}\nresult = (d.keys().isdisjoint(g(2, K(1), 5)), d.keys().isdisjoint(S({2, 3})), d.keys().isdisjoint(S({2})), log)",
     "repr_recursive": "d = {}\nd['self'] = d\nresult = repr(d)",
     "iter_type_names": 'd = {1: 1}\nresult = [type(iter(x)).__name__ for x in (d, d.keys(), d.values(), d.items())]',
     "dict_subclass_or": 'result = type(Missing() | {}).__name__',

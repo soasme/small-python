@@ -2950,6 +2950,7 @@ static int lazy_reifies(SPYValue *e) {
 }
 static SPYValue *lazy_reifyk(SPYContext *, Machine *, SPYValue *, const char *, SPYValue *, Continuation, SPYValue *);
 static SPYValue *unchanged(SPYContext *, Machine *, SPYValue *, SPYValue *);
+static NO_INLINE SPYValue *view_disjointk(SPYContext *, Machine *, SPYValue *, SPYValue *, Continuation, SPYValue *);
 static SPYValue *name_bound(SPYContext *c, SPYValue *env, SPYValue *e, SPYValue *v, const char *text) {
     if (v->type == V_UNBOUND) {
         spy_release(v);
@@ -15897,14 +15898,7 @@ static SPYValue *method_call(SPYContext *c, SPYValue *self, int method, SPYValue
     }
     case M_ISDISJOINT: {
         if (argc != 1) break;
-        SPYValue *probe = argv[0], *other = self;
-        if ((is_set(probe) || set_view(probe)) && sized_length(probe) > sized_length(self)) { probe = self; other = argv[0]; }
-        SPYValue *iterator = get_iterator(c, probe), *item;
-        if (!iterator) return NULL;
-        int result = 1;
-        while (result > 0 && (item = native_next(c, iterator))) { result = contains(c, other, item) ? (c->error_type[0] ? -1 : 0) : 1; release(item); }
-        release(iterator);
-        return result < 0 || c->error_type[0] ? NULL : spy_bool(c, result);
+        return view_disjointk(c, step_machine(c), self, argv[0], unchanged, NULL);
     }
     }
     return method_arity_error(c, self, method, name, argc);
@@ -29387,13 +29381,14 @@ static SPYValue *exception_texter(SPYContext *c, SPYValue *callee, SPYValue *v) 
     if (repr) exception_shown(v, fn->as.native.owner, field, &python);
     return python || (!repr && (exception_str_target(c, v, fn->as.native.owner, &converter) || unicode_error_python(c, v, fn->as.native.owner) >= 0)) ? fn : NULL;
 }
-static int anext_steps(SPYValue *callee, int method, size_t argc, SPYValue *const *argv) {
+static int native_steps(SPYValue *callee, int method, size_t argc, SPYValue *const *argv) {
     int bound = callee->type == SPY_BOUND_METHOD && !callee->as.bound.module;
     int descriptor = method < 0 && argc && callee->type == SPY_NATIVE && callee->as.native.method;
     SPYValue *self = bound ? callee->as.bound.self : descriptor ? argv[0] : method >= 0 ? callee : NULL;
     if (bound) method = callee->as.bound.method;
     return self && ((self->type == SPY_ANEXT_AWAITABLE && self->as.iterator.source->type == SPY_INSTANCE) ||
-                    (self->type == SPY_ASYNC_GENERATOR && (!self->as.generator.hooked || (method == M_DEL && self->as.generator.origin))));
+                    (self->type == SPY_ASYNC_GENERATOR && (!self->as.generator.hooked || (method == M_DEL && self->as.generator.origin))) ||
+                    (method == M_ISDISJOINT && set_view(self)));
 }
 static ALWAYS_INLINE SPYValue *init_enter(SPYContext *c, Machine *m, SPYValue *callee, SPYValue *init, int plain, size_t argc, SPYValue **argv, SPYValue **env) {
     SPYValue *self = init_instance(c, callee, plain, argc, argv, NULL);
@@ -30917,7 +30912,7 @@ again:
         getter = class_described(c, m, callee, 0, argc, argv, NULL, unchanged, NULL);
     result = id >= 0 || getter || c->error_type[0] || c->k_fn ? getter : class_maker(c, callee, argc, argv) ? class_make(c, m, callee, argc, argv, NULL, 0) :
              init ? plain_construct(c, callee, init, argc, argv, NULL) :
-             (argc == 1 && UNLIKELY(anext_steps(argv[0], M_NEXT, 0, NULL)) && is_builtin(callee, B_NEXT)) || UNLIKELY(anext_steps(callee, -1, argc, argv)) ?
+             (argc == 1 && UNLIKELY(native_steps(argv[0], M_NEXT, 0, NULL)) && is_builtin(callee, B_NEXT)) || UNLIKELY(native_steps(callee, -1, argc, argv)) ?
              step_native(c, m, callee, -1, NULL, argc, argv, NULL) : step_call(c, m, callee, -1, NULL, argc, argv);
     machine_cut(m, m->len - (size_t)argc - 1);
     if (id >= 0) { consume_traced(c, m, id, consumer, -1, NULL, generator, start, traceback); release(consumer); if (traceback != c->unbound) release(traceback); }
@@ -31124,7 +31119,7 @@ static NO_INLINE SPYValue *stack_method_call(SPYContext *c, Machine *m, Instruct
     if (callee && id < 0 && !(result = method < 0 ? native_entered(c, m, callee, argc + !skip, argv + skip, env) : NULL) &&
         !c->error_type[0] && !c->k_fn)
         result = method < 0 && class_maker(c, callee, argc + !skip, argv + skip) ? class_make(c, m, callee, argc + !skip, argv + skip, NULL, 0) :
-                 UNLIKELY(anext_steps(callee, method, argc + !skip, argv + skip)) ? step_native(c, m, callee, method, method_name(method, at), argc + !skip, argv + skip, NULL) :
+                 UNLIKELY(native_steps(callee, method, argc + !skip, argv + skip)) ? step_native(c, m, callee, method, method_name(method, at), argc + !skip, argv + skip, NULL) :
                  step_call(c, m, callee, method, at, argc + !skip, argv + skip);
     machine_cut(m, m->len - (size_t)argc - 1);
     if (id >= 0) consume_traced(c, m, id, callee, method, method >= 0 ? at->name->global_key : NULL, generator, start, traceback);
@@ -42467,6 +42462,7 @@ static SPYValue *view_add(SPYContext *c, Machine *m, SPYValue *state) {
 static SPYValue *view_anded(SPYContext *c, Machine *m, SPYValue *state, SPYValue *result) {
     int found = result == c->booleans[1], failed = !result;
     spy_release(result);
+    if (found && state->as.seq.items[2] == c->booleans[1]) return k_resume(c, m, state, spy_bool(c, 0));
     return failed ? k_resume(c, m, state, NULL) : found ? view_add(c, m, state) : view_and(c, m, state, NULL);
 }
 static SPYValue *view_nexted(SPYContext *c, Machine *m, SPYValue *state, SPYValue *result) {
@@ -42480,8 +42476,11 @@ static SPYValue *view_and(SPYContext *c, Machine *m, SPYValue *state, SPYValue *
     for (size_t i = 1; item || (native && (item = iterator_next(c, s[0]))); i++, item = NULL) {
         spy_release(s[3]); s[3] = item;
         int hashed = hash_entered(c, item) != NULL;
-        if (hashed || (item->type == SPY_TUPLE && pair_reaches(item, 0)) || view_python(c, item, s[1])) return comparek(c, m, spy_retain(item), spy_retain(s[1]), COMPARE_IN, view_anded, state);
+        if (hashed || (item->type == SPY_TUPLE && pair_reaches(item, 0)) ||
+            (set_view(s[1]) ? view_python(c, item, s[1]) : lookup_key(item) || eq_keyed(s[1])))
+            return comparek(c, m, spy_retain(item), spy_retain(s[1]), COMPARE_IN, view_anded, state);
         int found = contains(c, s[1], item);
+        if (found > 0 && s[2] == c->booleans[1]) return k_resume(c, m, state, spy_bool(c, 0));
         if (found < 0 || (found && set_add(c, s[2], item)) || (!(i & 15) && spend(c, 1))) break;
     }
     SPYValue *args = native || c->error_type[0] ? NULL : tuple_of(c, 2, (SPYValue *[]){s[0], c->unbound});
@@ -42499,6 +42498,7 @@ static SPYValue *view_iterated(SPYContext *c, Machine *m, SPYValue *state, SPYVa
     spy_release(other);
     return view_and(c, m, state, NULL);
 }
+static NO_INLINE SPYValue *view_searchk(SPYContext *, Machine *, SPYValue *, SPYValue *, SPYValue *, Continuation, SPYValue *);
 static NO_INLINE SPYValue *view_andk(SPYContext *c, Machine *m, SPYValue *a, SPYValue *b, Continuation k, SPYValue *ctx) {
     SPYValue *self = set_view(a) ? a : b, *other = self == a ? b : a;
     if (other->type == SPY_SET && sized_length(self) <= other->as.map.len) {
@@ -42507,11 +42507,20 @@ static NO_INLINE SPYValue *view_andk(SPYContext *c, Machine *m, SPYValue *a, SPY
         return comparek(c, m, spy_retain(class_lookup(c->types[SPY_SET], "intersection")), args, COMPARE_CALL + 2, k, ctx);
     }
     if (set_view(other) && sized_length(other) > sized_length(self)) { SPYValue *swap = self; self = other; other = swap; }
+    return view_searchk(c, m, self, other, value_new(c, SPY_SET), k, ctx);
+}
+static NO_INLINE SPYValue *view_disjointk(SPYContext *c, Machine *m, SPYValue *self, SPYValue *other, Continuation k, SPYValue *ctx) {
+    SPYValue *searched = set_storage(other);
+    if ((set_view(searched) || is_set(searched)) && sized_length(searched) > sized_length(self)) { other = self; self = searched; }
+    return view_searchk(c, m, self, other, spy_bool(c, 1), k, ctx);
+}
+static NO_INLINE SPYValue *view_searchk(SPYContext *c, Machine *m, SPYValue *self, SPYValue *other, SPYValue *set, Continuation k, SPYValue *ctx) {
     SPYValue *function = iter_function(c, other), *described = function ? NULL : iter_described(c, other);
     if (function && !machine_function(c, function)) function = NULL;
-    SPYValue *iterator = function || described ? spy_retain(other) : get_iterator(c, other), *set = iterator ? value_new(c, SPY_SET) : NULL;
-    SPYValue *state = set ? k_state(c, 4, (SPYValue *[6]){iterator, spy_retain(self), set, spy_none(c)}, k, ctx) : NULL;
-    if (!state) { if (!set) { spy_release(iterator); spy_release(ctx); } return NULL; }
+    SPYValue *iterator = set ? function || described ? spy_retain(other) : get_iterator(c, other) : NULL;
+    if (!iterator) { spy_release(set); spy_release(ctx); return NULL; }
+    SPYValue *state = k_state(c, 4, (SPYValue *[6]){iterator, spy_retain(self), set, spy_none(c)}, k, ctx);
+    if (!state) return NULL;
     if (function) return callk(c, m, function, 1, (SPYValue *[]){spy_retain(other)}, view_iterated, state);
     if (described) return special_callk(c, m, described, other, 0, NULL, spy_retain(c->missing), view_iterated, state);
     return view_and(c, m, state, NULL);
@@ -47624,10 +47633,10 @@ static SPYValue *builtin_descriptor(SPYContext *c, SPYValue *cls, const char *na
         descriptor->as.native.method = 1;
         descriptor->as.native.owner = spy_retain(cls);
         descriptor->as.native.slot = (index + 1) * 2 + slot_wrapper(name_text(cls, "__name__")->as.string.data, name);
-        int view = (type == SPY_DICT_KEYS || type == SPY_DICT_ITEMS) && index >= 0 &&
-                   (slots[index].kind == SLOT_BINARY || slots[index].kind == SLOT_RBINARY);
-        descriptor->as.native.host = index >= 0 && ((slots[index].kind == SLOT_OTHER && (slots[index].op == SLOT_CONTAINS || slots[index].op == SLOT_STR)) ||
-                                                    slots[index].kind == SLOT_COMPARE || slots[index].kind == SLOT_CALL || view) ? 2 : 0;
+        int view = (type == SPY_DICT_KEYS || type == SPY_DICT_ITEMS) &&
+                   (index >= 0 ? slots[index].kind == SLOT_BINARY || slots[index].kind == SLOT_RBINARY : !strcmp(name, "isdisjoint"));
+        descriptor->as.native.host = (index >= 0 && ((slots[index].kind == SLOT_OTHER && (slots[index].op == SLOT_CONTAINS || slots[index].op == SLOT_STR)) ||
+                                                     slots[index].kind == SLOT_COMPARE || slots[index].kind == SLOT_CALL)) || view ? 2 : 0;
         if (!(descriptor->as.native.name = spy_string(c, name, strlen(name)))) { spy_release(descriptor); return NULL; }
     }
     int status = name_set(c, c->slots, key, descriptor);

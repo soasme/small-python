@@ -38,7 +38,9 @@
 (* over keys 1, 2, 3 and values 10, 20 and applies one of OPS: d1 | d2,    *)
 (* d1.update(d2), d1 |= d2 (and whether d1 is the same object), d1 == d2,  *)
 (* the sorted results of the view operators &, |, -, ^ on keys and &, - on *)
-(* items, d1.keys() <= d2.keys(), isdisjoint, or the values and reversed   *)
+(* items, d1.keys() <= d2.keys(), isdisjoint (it walks its argument, or    *)
+(* the view when that is a longer set, until an element is found), or the  *)
+(* values and reversed                                                     *)
 (* items of views taken before d1.update(d2); or runs one of the sources   *)
 (* of CASES in a fresh namespace. The outcome is the repr of that result   *)
 (* or of the case's result, or the exception and its message.              *)
@@ -88,7 +90,7 @@ Cases == {"ctor_forms", "ctor_keys_attribute", "ctor_function_keys", "ctor_own_k
           "view_live", "view_mapping", "view_contains", "view_set_ops_iterable", "view_set_ops_return_set", "view_set_ops_calls", "view_iterable_calls", "view_method_calls",
           "values_no_set_ops", "values_equality", "items_unhashable_value", "items_set_op_unhashable",
           "view_changed_size", "view_reversed_type", "view_repr", "view_hash", "view_comparisons",
-          "view_isdisjoint", "repr_recursive", "iter_type_names", "dict_subclass_or",
+          "view_isdisjoint", "view_isdisjoint_walk", "repr_recursive", "iter_type_names", "dict_subclass_or",
           "keys_order_after_pop", "float_int_key", "nan_key"}
 Programs == [op : Ops, a : Maps, b : Maps]
             \cup [case : Cases]
@@ -230,6 +232,7 @@ Case(c) ==
       [] c = "view_hash" -> "TypeError: unhashable type: 'dict_keys'"
       [] c = "view_comparisons" -> "(True, True, True, False)"
       [] c = "view_isdisjoint" -> "(True, False)"
+      [] c = "view_isdisjoint_walk" -> "(False, True, True, [1, 'g', 'iter'])"
       [] c = "repr_recursive" -> "\"{'self': {...}}\""
       [] c = "iter_type_names" -> "['dict_keyiterator', 'dict_keyiterator', 'dict_valueiterator', 'dict_itemiterator']"
       [] c = "dict_subclass_or" -> "'dict'"
