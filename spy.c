@@ -27239,7 +27239,7 @@ static SPYValue *hash_entry(SPYContext *, SPYValue *);
 static int eq_reaches(SPYValue *);
 static ALWAYS_INLINE int hashed_item(SPYContext *c, SPYValue *item) {
     return item->type == SPY_TUPLE ? key_reaches(c, item) : item->type == SPY_FROZENDICT ? hash_calls(c, item) :
-           item->type == SPY_FROZENSET ? eq_reaches(item) : hash_entry(c, item) != NULL;
+           item->type == SPY_FROZENSET ? eq_reaches(item) : (item->type == SPY_INSTANCE || item->type == SPY_CLASS) && hash_entry(c, item) != NULL;
 }
 static ALWAYS_INLINE int hashed_pair(SPYContext *c, SPYValue *pair) {
     SPYValue *key;
@@ -27255,20 +27255,26 @@ static int indexed_items(SPYContext *c, SPYValue *v) {
     return 0;
 }
 static int byte_source(SPYContext *c, SPYValue *v) { return machine_source(c, v) || indexed_items(c, v); }
-static int hashed_items(SPYContext *c, SPYValue *v) {
-    size_t i = 0;
-    SPYValue *source = v->type == SPY_ITERATOR && v->as.iterator.kind == I_SEQUENCE ? v->as.iterator.source : NULL;
-    SPYValue *keyed = v->type == SPY_INSTANCE && v->as.map.base && is_dict(v->as.map.base) ? v->as.map.base : source && is_dict(source) ? source : NULL;
-    if (is_view(v) || keyed) {
-        SPYValue *map = keyed ? keyed : view_map(v);
-        for (i = 0; i < map->as.map.len; i++) {
-            Entry *e = &map_items(map)[i];
-            if (!e->key) continue;
-            if ((v->type != SPY_DICT_VALUES && hashed_item(c, e->key)) || (v->type != SPY_DICT_KEYS && hashed_item(c, e->value))) return 1;
-        }
-        return 0;
+static SPYValue *iterated_source(SPYValue *v, size_t *from) {
+    *from = 0;
+    if (v->type != SPY_ITERATOR || (v->as.iterator.kind != I_SEQUENCE && v->as.iterator.kind != I_REVERSED) || v->as.iterator.done) return v;
+    if (v->as.iterator.kind == I_SEQUENCE) *from = v->as.iterator.index;
+    return v->as.iterator.source;
+}
+static int hashed_entries(SPYContext *c, SPYValue *v, int keys, int values) {
+    SPYValue *map = is_view(v) ? view_map(v) : v;
+    for (size_t i = 0; i < map->as.map.len; i++) {
+        Entry *e = &map_items(map)[i];
+        if (e->key && ((keys && hashed_item(c, e->key)) || (values && hashed_item(c, e->value)))) return 1;
     }
-    if (v->type == SPY_ITERATOR && v->as.iterator.kind == I_SEQUENCE && !v->as.iterator.done) { i = v->as.iterator.index; v = v->as.iterator.source; }
+    return 0;
+}
+static int hashed_items(SPYContext *c, SPYValue *v) {
+    size_t i;
+    SPYValue *source = v->type == SPY_INSTANCE && v->as.map.base && is_dict(v->as.map.base) ? v->as.map.base : iterated_source(v, &i);
+    if (is_view(source) || (source != v && (is_dict(source) || is_set(source))))
+        return hashed_entries(c, source, source->type != SPY_DICT_VALUES, source->type == SPY_DICT_VALUES || source->type == SPY_DICT_ITEMS);
+    v = iterated_source(v, &i);
     if (v->type != SPY_LIST && v->type != SPY_TUPLE) return 0;
     for (; i < v->as.seq.len; i++)
         if (hashed_item(c, v->as.seq.items[i])) return 1;
@@ -27278,23 +27284,20 @@ static int listed_pair(SPYContext *c, SPYValue *v) {
     return v->type != SPY_LIST && v->type != SPY_TUPLE && machine_source(c, v);
 }
 static NO_INLINE int hashed_pairs(SPYContext *c, SPYValue *v) {
+    size_t from;
+    v = iterated_source(v, &from);
+    if (v->type == SPY_DICT_ITEMS) return hashed_entries(c, v, 1, 0);
     if (v->type != SPY_LIST && v->type != SPY_TUPLE) return 0;
     SPYValue *const *items = v->as.seq.items;
-    for (size_t i = 0, len = v->as.seq.len; i < len; i++)
+    for (size_t i = from, len = v->as.seq.len; i < len; i++)
         if (hashed_pair(c, items[i]) || listed_pair(c, items[i])) return 1;
     return 0;
 }
 static NO_INLINE int zip_hashed(SPYContext *c, SPYValue *v) {
     if (v->type != SPY_ITERATOR || v->as.iterator.kind != I_ZIP || v->as.iterator.done) return 0;
     SPYValue *sources = v->as.iterator.source;
-    for (size_t i = 0; i < sources->as.seq.len; i++) {
-        SPYValue *it = sources->as.seq.items[i], *seq = it->type == SPY_ITERATOR && it->as.iterator.kind == I_SEQUENCE ? it->as.iterator.source : NULL;
-        if (seq && (seq->type == SPY_LIST || seq->type == SPY_TUPLE))
-            for (size_t k = it->as.iterator.index, len = seq->as.seq.len; k < len; k++) {
-                SPYValue *item = seq->as.seq.items[k];
-                if ((item->type == SPY_INSTANCE || item->type == SPY_TUPLE || item->type == SPY_FROZENSET) && hashed_item(c, item)) return 1;
-            }
-    }
+    for (size_t i = 0; i < sources->as.seq.len; i++)
+        if (sources->as.seq.items[i]->type == SPY_ITERATOR && hashed_items(c, sources->as.seq.items[i])) return 1;
     return 0;
 }
 static int compared_items(SPYContext *c, SPYValue *set, SPYValue *v, int which) {

@@ -45,7 +45,7 @@ Cases == {"method_ctor", "method_not_callable", "module_ctor", "module_bad_name"
           "classmethod_descr_repr", "classmethod_descr_call", "classmethod_descr_get",
           "classmethod_descr_instance", "classmethod_descr_objclass", "classmethod_descr_no_arg", "classmethod_descr_named",
           "classmethod_descr_not_type", "classmethod_descr_not_subtype", "getset_get", "getset_readonly",
-          "member_unset", "member_set", "method_descr_wrong_type", "method_descr_objclass", "method_descr_no_arg", "method_keywords_first", "function_new", "frame_locals_keywords", "keywords_after_instance", "singleton_new_keywords", "argument_none_name", "bytes_eq_declines", "unequal_truth", "group_keywords", "flag_truth", "flag_order", "replace_count", "view_index_bound", "view_item_key", "frozen_pairs", "view_value_order", "round_digits", "length_keyword", "frozenset_key", "frozenset_search", "pair_slots", "wrapper_keywords",
+          "member_unset", "member_set", "method_descr_wrong_type", "method_descr_objclass", "method_descr_no_arg", "method_keywords_first", "function_new", "frame_locals_keywords", "keywords_after_instance", "singleton_new_keywords", "argument_none_name", "bytes_eq_declines", "unequal_truth", "group_keywords", "flag_truth", "flag_order", "replace_count", "view_index_bound", "view_item_key", "frozen_pairs", "view_value_order", "round_digits", "length_keyword", "frozenset_key", "frozenset_search", "pair_slots", "iterated_hashes", "wrapper_keywords",
           "wrapper_descr_no_arg", "nonslot_dunder_kinds",
           "wrapper_descr_call", "method_wrapper_self", "generator_wrappers", "view_descriptors", "class_slot_bound", "descriptor_kinds", "builtin_self", "generator_no_ctor",
           "function_no_subclass", "traceback_fields", "frame_back"}
@@ -142,6 +142,7 @@ Case(c) ==
       [] c = "frozenset_key" -> "['a', None, True]"
       [] c = "frozenset_search" -> "[1, False, True, 1, 1]"
       [] c = "pair_slots" -> "[True, False, False, [2]]"
+      [] c = "iterated_hashes" -> "[2, 2, 2, 2, ['h', 'h', 'h', 'h', 'h', 'h']]"
       [] c = "wrapper_descr_no_arg" -> "TypeError: descriptor '__index__' of 'int' object needs an argument"
       [] c = "nonslot_dunder_kinds" -> "('method_descriptor', 'method_descriptor', 'method_descriptor', 'wrapper_descriptor')"
       [] c = "wrapper_descr_call" -> "('ab', True)"
