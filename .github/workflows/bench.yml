@@ -12,9 +12,13 @@ on:
         required: false
 
 jobs:
-  # Instruction counts against the baseline (bench/instructions.py); fails
-  # when one grows by more than 1%.
+  # Instruction counts against the baseline (bench/instructions.py), with
+  # each compiler; fails when one grows by more than 1%.
   instructions:
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [gcc, clang]
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -29,7 +33,7 @@ jobs:
           tag=${TAG:-$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' --exclude '*-*' HEAD^)}
           echo "Baseline $tag" >> "$GITHUB_STEP_SUMMARY"
           mkdir "$RUNNER_TEMP/baseline" && git archive "$tag" | tar -x -C "$RUNNER_TEMP/baseline"
-      - run: python3 bench/instructions.py "$RUNNER_TEMP/baseline"
+      - run: CC=${{ matrix.compiler }} python3 bench/instructions.py "$RUNNER_TEMP/baseline"
 
   # The full report (make bench) against the baseline, as docs/benchmark.md
   # in the run's artifacts; commit it by hand if wanted.
