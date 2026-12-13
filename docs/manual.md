@@ -468,6 +468,17 @@ package needs Node.js with WebAssembly JSPI and wasi-sdk at `WASI_SDK`,
 the NuGet packages the .NET SDK; without them the report says what was
 not measured.
 
+```sh
+python3 bench/instructions.py ../spy-previous
+```
+
+`bench/instructions.py` builds both trees plainly and counts instructions
+under valgrind's callgrind for each program and, per 100 operations, for
+compiling and executing; it fails when a count grows by more than 1%
+(`--limit`). Counts do not vary with load, so it suits shared machines. A
+release tag runs both against the previous release
+(`.github/workflows/bench.yml`) without holding up publishing.
+
 ## 3 Specifications
 
 ### 3.1 Python language support

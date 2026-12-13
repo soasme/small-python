@@ -1,0 +1,79 @@
+name: Benchmark
+# Measures a release against the previous one. It runs beside publish.yml and
+# never blocks it: a failure here reports a regression after the release.
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+  workflow_dispatch:
+    inputs:
+      baseline:
+        description: Release tag to compare against (default the previous release)
+        required: false
+
+jobs:
+  # Instruction counts against the baseline (bench/instructions.py); fails
+  # when one grows by more than 1%.
+  instructions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: sudo apt-get update && sudo apt-get install -y valgrind
+      - name: Baseline
+        env:
+          TAG: ${{ inputs.baseline }}
+        run: |
+          tag=${TAG:-$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' --exclude '*-*' HEAD^)}
+          echo "Baseline $tag" >> "$GITHUB_STEP_SUMMARY"
+          mkdir "$RUNNER_TEMP/baseline" && git archive "$tag" | tar -x -C "$RUNNER_TEMP/baseline"
+      - run: python3 bench/instructions.py "$RUNNER_TEMP/baseline"
+
+  # The full report (make bench) against the baseline, as docs/benchmark.md
+  # in the run's artifacts; commit it by hand if wanted.
+  report:
+    runs-on: macos-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: |
+            3.14
+            3.15
+      - uses: actions/cache@v4
+        id: oracle
+        with:
+          path: |
+            tests/upstream/cpython
+            tests/upstream/cpython-build
+          key: oracle-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tests/upstream.json') }}
+      - run: make oracle
+        if: steps.oracle.outputs.cache-hit != 'true'
+      - run: brew install micropython
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '26'
+      - run: |
+          curl -sSfL https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-34/wasi-sdk-34.0-arm64-macos.tar.gz | tar xz
+          echo "WASI_SDK=$PWD/wasi-sdk-34.0-arm64-macos" >> "$GITHUB_ENV"
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Baseline
+        env:
+          TAG: ${{ inputs.baseline }}
+        run: |
+          tag=${TAG:-$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' --exclude '*-*' HEAD^)}
+          mkdir "$RUNNER_TEMP/baseline" && git archive "$tag" | tar -x -C "$RUNNER_TEMP/baseline"
+          make -C "$RUNNER_TEMP/baseline" bin/spy
+      - run: make bench BASELINE="$RUNNER_TEMP/baseline"
+      - run: cat docs/benchmark.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: benchmark
+          path: docs/benchmark.md

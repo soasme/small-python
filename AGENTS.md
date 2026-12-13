@@ -345,10 +345,10 @@ by the task and do not require repeated confirmation.
   item, not a Changelog version.
 * After a release is published, move `tools/bootstrap.sh` to it (`VERSION`
   and each platform's sha256), so the next spyc is built by this one.
-* Before tagging and pushing a release, run `make bench BASELINE=DIR` at
-  the release commit, with DIR a checkout of the previous release built
-  with `make bin/spy`, and with `WASI_SDK` and the .NET SDK so every
-  package is measured; it rewrites `docs/benchmark.md`, which is never
-  edited by hand. Commit the report. Stop at any bench issue (a regression
-  against the baseline, a wrong or failing program, an engine that cannot
-  be measured) and report it instead of tagging.
+* A release tag runs `.github/workflows/bench.yml` against the previous
+  release, beside publishing and never blocking it: `bench/instructions.py`
+  fails when an instruction count grows by more than 1%, and `make bench`
+  leaves `docs/benchmark.md` as the run's `benchmark` artifact. After the
+  release, read that run, commit its report (never edited by hand), and
+  report any issue it shows (a regression against the baseline, a wrong or
+  failing program, an engine that cannot be measured).
