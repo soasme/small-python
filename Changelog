@@ -1,4 +1,4 @@
-Unreleased (0.11.2):
+2026-12-13 0.11.2:
 
 - a special method held as an instance whose __call__ is a descriptor,
   property, static or class method, or a property of a plain class, pauses
