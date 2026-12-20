@@ -345,10 +345,11 @@ by the task and do not require repeated confirmation.
   item, not a Changelog version.
 * After a release is published, move `tools/bootstrap.sh` to it (`VERSION`
   and each platform's sha256), so the next spyc is built by this one.
-* A release tag runs `.github/workflows/bench.yml` against the previous
-  release, beside publishing and never blocking it: `bench/instructions.py`
-  fails when an instruction count grows by more than 1%, and `make bench`
-  leaves `docs/benchmark.md` as the run's `benchmark` artifact. After the
-  release, read that run, commit its report (never edited by hand), and
-  report any issue it shows (a regression against the baseline, a wrong or
-  failing program, an engine that cannot be measured).
+* Before tagging and pushing a release, measure the release commit on CI
+  against the previous release (`gh workflow run bench.yml --ref <release
+  branch>`): `bench/instructions.py` fails the run when an instruction count
+  grows by more than 1%, and `make bench` leaves `docs/benchmark.md` as the
+  run's `benchmark` artifact. Commit that report (never edited by hand) as
+  `docs/benchmark.md: X.Y.Z on CI (bench.yml run <run id>)`. Stop at any bench
+  issue (a regression against the baseline, a wrong or failing program, an
+  engine that cannot be measured) and report it instead of tagging.
