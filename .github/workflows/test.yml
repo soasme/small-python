@@ -1,4 +1,6 @@
 name: C11 runtime
+# CPython 3.15 is the one pinned in tests/upstream.json (AGENTS.md), not the
+# latest 3.15.x: tests/std.py compares spy with it. Move both together.
 on: [push, pull_request]
 
 jobs:
@@ -15,7 +17,7 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.15'
+          python-version: '3.15.2'
       - run: make CC=${{ matrix.compiler }} CFLAGS='-O2 -std=c11 -Wall -Wextra -Wpedantic -Werror' test
       - run: make docs
 
@@ -32,7 +34,7 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.15'
+          python-version: '3.15.2'
       - run: make CC=${{ matrix.compiler }} sanitize
 
   # No Python call re-enters the evaluator from C (make test-nesting).
@@ -42,7 +44,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.15'
+          python-version: '3.15.2'
       - run: make CC=clang test-nesting
 
   # Every line of the engine must run under the tests (tools/coverage.py).
@@ -54,7 +56,7 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.15'
+          python-version: '3.15.2'
       - run: make coverage LLVM_PROFDATA='xcrun llvm-profdata' LLVM_COV='xcrun llvm-cov'
 
   packages:
@@ -163,7 +165,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.15'
+          python-version: '3.15.2'
       - run: python3 tests/fetch_upstream.py cython
       - run: make run-cython
       - name: Check selected upstream boolean-expression tests
@@ -182,7 +184,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.15'
+          python-version: '3.15.2'
       - run: python3 tests/fetch_upstream.py cpython
       - run: make docs
 
@@ -192,7 +194,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.15'
+          python-version: '3.15.2'
       - run: make oracle run-cython
       - name: Validate the specification tests against the pinned oracle
         run: make test-spec-oracle
