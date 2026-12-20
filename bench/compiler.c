@@ -12,14 +12,16 @@ static int discard(SPYContext *c, void *data, const char *s, size_t n) {
 }
 
 int main(int argc, char **argv) {
-    if (argc != 4 || (strcmp(argv[1], "compile") && strcmp(argv[1], "execute"))) {
-        fprintf(stderr, "usage: %s compile|execute SOURCE ITERATIONS\n", argv[0]);
+    if (argc != 4 || (strcmp(argv[1], "compile") && strcmp(argv[1], "execute") && strcmp(argv[1], "memory"))) {
+        fprintf(stderr, "usage: %s compile|execute|memory SOURCE ITERATIONS\n", argv[0]);
         return 2;
     }
     char *end;
     errno = 0;
     unsigned long iterations = strtoul(argv[3], &end, 10);
     if (errno || !iterations || *end || argv[3][0] == '-') return 2;
+    int memory = !strcmp(argv[1], "memory");
+    if (memory && iterations != 1) return 2;
     FILE *file = fopen(argv[2], "rb");
     if (!file) { perror(argv[2]); return 1; }
     if (fseek(file, 0, SEEK_END)) { fclose(file); return 1; }
@@ -47,9 +49,23 @@ int main(int argc, char **argv) {
     SPYValue *value = globals ? spy_call(c, executor, 2, run_args) : NULL;
     int status = !value;
     spy_release(value);
+    size_t retained = 0;
+    if (memory && !status) {
+        spy_collect(c);
+        size_t before = spy_memory_used(c);
+        value = spy_call(c, compiler, 3, args);
+        status = !value;
+        spy_collect(c);
+        size_t after = spy_memory_used(c);
+        if (after < before) {
+            fputs("retained memory fell below the warmed baseline\n", stderr);
+            status = 1;
+        } else retained = after - before;
+        spy_release(value);
+    }
     clock_t begin = clock(), finish = begin;
     if (begin == (clock_t)-1) status = 1;
-    for (unsigned long i = 0; !status && i < iterations; i++) {
+    for (unsigned long i = 0; !memory && !status && i < iterations; i++) {
         value = !strcmp(argv[1], "compile") ? spy_call(c, compiler, 3, args) : spy_call(c, executor, 2, run_args);
         status = !value;
         spy_release(value);
@@ -57,6 +73,7 @@ int main(int argc, char **argv) {
     finish = clock();
     if (finish == (clock_t)-1) status = 1;
     if (status) fprintf(stderr, "%s: %s\n", spy_error_type(c), spy_error_message(c));
+    else if (memory) printf("%zu\n", retained);
     else printf("%.9f\n", (double)(finish - begin) / CLOCKS_PER_SEC / iterations);
     spy_release(globals); spy_release(code);
     for (size_t i = 0; i < 3; i++) spy_release(args[i]);

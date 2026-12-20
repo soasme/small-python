@@ -246,6 +246,31 @@ def mutating_name_key():
     return namespace["read"]()
 
 
+def replaced_name_parameters():
+    names = tuple("p" + str(i) for i in range(33))
+    namespace = {}
+    exec("def read(" + ", ".join(names) + "): return p0, p32", namespace)
+    read = namespace.pop("read")
+    code = read.__code__.replace(co_varnames=tuple("q" + str(i) for i in range(33)))
+    renamed = type(read)(code, {}, "renamed")
+    del read, code, namespace
+    host.collect()
+    return renamed(**{"q" + str(i): i for i in range(33)})
+
+
+def mangled_keyword_names():
+    class Private:
+        __value = 41
+        def read(self, __argument):
+            return self.__value, __argument
+        def forward(self, callback):
+            return callback(__argument=self.__value)
+    instance = Private()
+    del Private
+    host.collect()
+    return instance.read(_Private__argument=43), instance.forward(lambda **kw: kw)
+
+
 def outcome(p):
     try:
         return repr(globals()[p["case"]]())

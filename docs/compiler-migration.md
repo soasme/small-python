@@ -50,19 +50,31 @@ the machine, including Python namespace lookups and key comparisons,
 instead of falling back to `eval`. The instruction still borrows its
 source-location node for tracing and diagnostics.
 
-The name record currently lives inside its source node, with the same
-ownership and tracing of its cached dictionary key. This extraction adds
-no allocation and leaves `Instruction` at 32 bytes and `Node` at 312 bytes
-on arm64. Other instructions and the parser still depend on trees. The
-next ownership change must move these records into code-owned storage
-before those nodes can be removed.
+That extraction initially kept the name record inside its source node,
+adding no allocation and leaving `Instruction` at 32 bytes and `Node` at
+312 bytes on arm64.
+
+The fourth stage moves name operands into fixed blocks owned by the source
+unit. Parsing reserves each operand there, and instructions borrow its
+stable address. The unit traces cached keys and frees operand spellings
+independently of its nodes. Syntax nodes borrow their names; literal text
+still belongs to its node. Parameter records synthesized by `code.replace()`
+use the same ownership and failure cleanup.
+
+`Node` is now 232 bytes on arm64; `Instruction` remains 32 bytes. Retained
+compiled-code memory falls 1.5–11.2% across the seven compiler workloads.
+This is a memory measurement, not a timing result. Binding analysis,
+instruction emission, source metadata and other runtime operands still
+depend on syntax trees. Those dependencies must be removed before the
+compiler can discard executable nodes.
 
 ## Remaining stages
 
 1. Separate the remaining executable operands and definition records from
    source-location metadata. Preserve the existing fast paths while moving
-   their operands out of tree links. Put constants and names in storage
-   owned and traced by their code, including failure cleanup.
+   their operands out of tree links. Names now have independent storage;
+   constants still need storage owned and traced by their code, including
+   failure cleanup.
 2. Emit expressions and statements from the parser. Collect bindings and
    declaration locations as each scope is parsed; resolve forward local,
    global, nonlocal and cell references by patching instructions. Branches
@@ -138,8 +150,13 @@ model checks 128 states and replays 64 transitions, including optimized
 assertions, nested function bodies and yields in defaults.
 
 The same 1,041 specification tests passed under Clang 18 AddressSanitizer
-and UndefinedBehaviorSanitizer on native Linux arm64. The longer fuzz,
-replay and full sanitizer runs for this second stage are not yet complete.
+and UndefinedBehaviorSanitizer on native Linux arm64. All four 600-second fuzz runs also passed (601, 609, 606 and 604
+seconds), followed by all four MemorySanitizer replay targets against
+4,952 retained inputs. The full sanitizer target passed the C API,
+metering, all 205 allocation-failure programs and intrinsic initialization,
+the four-context thread probe and the 1,041 specification tests. It then
+stopped at the file differential runner because the Linux copy lacked the
+pinned Python 3.15 oracle; that target is not yet complete.
 Its alternating compilation measurements are 0.9–2.0% lower; end-to-end
 execution changes range from 0.7% faster to 1.0% slower. These small, mixed
 execution differences do not establish a general runtime improvement.
@@ -157,11 +174,30 @@ all 205 allocation-failure programs and intrinsic initialization, and all
 tests, with its one Windows-only test skipped; it required running outside
 the outer macOS sandbox so the worker could initialize its own sandbox.
 
-The name-operand stage's longer fuzz and replay checks and its final
-alternating performance comparison are still pending. Preliminary timings
+The name-operand stage passed its eval and compile fuzz runs. Its spyc
+fuzz run was stopped to consolidate the remaining checks on the newer
+operand-storage stage; neither its spyc nor allocation-failure fuzz target
+is counted as passed. Its final alternating performance comparison is
+still pending. Preliminary timings
 while verification jobs were running are not used to establish a
 performance difference. The source for these completed checks is `spy.c`
 SHA-256 `68d514dc8cd32b1aa7a9153d79f15d1bceaa01130f2223119c3a99d0fe75febb`.
+
+The operand-storage stage passed all 1,043 specification tests across the
+initial run and a retry, with the pinned Python 3.15.2 oracle. The oracle's
+`ports/test_isinstance.py` exceeded the initial timeout while verification
+jobs were active; it passed on both engines with a 600-second timeout.
+The new `name_storage.py` test retains large definitions and replaced
+signatures through collection, checks private identifiers against keyword
+spellings, and resumes a generator after releasing its definition.
+`DynamicScopes` now checks 48 states and replays 24 transitions, on the
+engine and oracle. The C API, metering, 33 standalone-build tests and 127
+worker-binding tests passed, with the binding suite's Windows-only test
+skipped. All 158 models and all 206 native allocation-failure programs, imports
+and intrinsic initialization passed. The new allocation-failure program
+exercises growth of name storage and partially replaced parameter lists.
+The sanitizer, fuzz and coverage checks are still running. Its source is `spy.c` SHA-256
+`5eef288f93ad2ac4403ed72b59b533c0c56dc0a13f27e0af9670e17d309b28dd`.
 
 `bench/compiler.c` and `bench/compiler.py` measure compilation separately
 from repeated execution. See [benchmark.md](benchmark.md) for the method
@@ -169,6 +205,13 @@ and results. The compilation measurement currently includes parsing, scope
 analysis, eager function instruction generation and code release. Module
 instructions are still generated on first execution, so this is not yet a
 measurement of complete source-to-bytecode compilation.
+
+`bench/compiler memory SOURCE 1` measures the additional bytes retained by
+one compiled code object after collection, using `spy_memory_used`. Context
+setup, the source string, an earlier compiled object and its warmup execution
+are already present at the baseline. This measures retained engine
+allocations, not peak process memory; module instructions are still deferred
+until execution. Build the same probe against each revision's library.
 
 ## Design source
 

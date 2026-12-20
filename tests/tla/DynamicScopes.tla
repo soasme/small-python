@@ -41,7 +41,8 @@ EXTENDS Naturals, Sequences
 Cases == {"exec_rebind", "exec_new", "exec_mapping", "eval_local", "eval_free", "eval_free_referenced",
           "locals_write", "locals_snapshot", "frame_locals", "eval_mappings", "class_eval", "exec_custom_hit",
           "exec_custom_miss", "exec_custom_error", "exec_custom_loop", "exec_globals_storage", "eval_key_eq", "global_key_eq",
-          "class_annotation_future", "return_yield_missing", "shared_name_operands", "mutating_name_key"}
+          "class_annotation_future", "return_yield_missing", "shared_name_operands", "mutating_name_key",
+          "replaced_name_parameters", "mangled_keyword_names"}
 Programs == [case : Cases]
 
 VARIABLES program, outcome
@@ -77,6 +78,10 @@ Run(p) == CASE p.case = "exec_rebind" -> "1"                   \* the snapshot c
             [] p.case = "shared_name_operands" -> "(2, 5, 2, 9, 17, 23)"
             \* A key comparison replaces the mapping; lookup observes the new binding.
             [] p.case = "mutating_name_key" -> "29"
+            \* Replacing parameter names keeps the body's original local slots.
+            [] p.case = "replaced_name_parameters" -> "(0, 32)"
+            \* Private identifiers are mangled; keyword argument spellings are not.
+            [] p.case = "mangled_keyword_names" -> "((41, 43), {'__argument': 41})"
 
 Init == program \in Programs /\ outcome = Pending
 Execute == outcome = Pending /\ outcome' = Run(program) /\ UNCHANGED program

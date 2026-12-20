@@ -1,0 +1,165 @@
+{
+  "date": "2026-11-22",
+  "platform": {
+    "cpu": "Apple M2",
+    "ram_bytes": 8589934592,
+    "os": "Darwin 25.5.0",
+    "architecture": "arm64",
+    "compiler": "Apple clang 17.0.0",
+    "engine_cflags": "-O2 -std=c11 -Wall -Wextra -Wpedantic -Werror"
+  },
+  "stages": {
+    "scope": {
+      "revision": "f777eb06",
+      "source_sha256": "945d59f661a1117bcc3fa29ac157ec77aac2f32d7293d07addad6f387ced7ea9",
+      "cli_bytes": 2453376,
+      "cli_sha256": "245bdf2a4412f7fa6712dec771a90f2c1a5d23f2016b1fc0aa5704963408513b"
+    },
+    "name": {
+      "revision": "5c94a848",
+      "source_sha256": "68d514dc8cd32b1aa7a9153d79f15d1bceaa01130f2223119c3a99d0fe75febb",
+      "cli_bytes": 2453376,
+      "cli_sha256": "def487ae5e96fc961745cbf8b4653a8e22caa24a5a6a10a2a0ed791be24cc29f"
+    },
+    "storage": {
+      "revision": null,
+      "source_sha256": "5eef288f93ad2ac4403ed72b59b533c0c56dc0a13f27e0af9670e17d309b28dd",
+      "cli_bytes": 2453408,
+      "cli_sha256": "4e2e5340055363402dd300249d81071ac4912272bf8ba99359dbf3148b8fc0ab"
+    }
+  },
+  "source_fingerprints": {
+    "intrinsics.py": "f6d361745ae9c5e8c943b0a7ba651d72ff17e0cb5eb92a65b80fe03f2e742809",
+    "spy-intrinsics.h": "5b5217e27cef756c0b049b96f65dceb84f64c3b3b49f8f45f2facd3e35681904",
+    "spy-unicode.h": "2e5202343207dc7472bf643be387a6708d000197dbb905b67a2a59f8475fb960",
+    "bench/compiler.c": "bf1c25eef5308ad0689b4cc0ba952b9ef61451cc622e52c520882fe555cf3894",
+    "bench/compiler.py": "61e5e751a9ed296794ead9e9a74fb6897ca8fd76e4a42be734299b26e7257984"
+  },
+  "memory": {
+    "unit": "retained engine bytes",
+    "samples": {
+      "definitions": {
+        "scope": [
+          199160,
+          199160,
+          199160
+        ],
+        "name": [
+          199160,
+          199160,
+          199160
+        ],
+        "storage": [
+          182936,
+          182936,
+          182936
+        ]
+      },
+      "function_body": {
+        "scope": [
+          158146,
+          158146,
+          158146
+        ],
+        "name": [
+          158146,
+          158146,
+          158146
+        ],
+        "storage": [
+          140434,
+          140434,
+          140434
+        ]
+      },
+      "namespace": {
+        "scope": [
+          99731,
+          99731,
+          99731
+        ],
+        "name": [
+          99731,
+          99731,
+          99731
+        ],
+        "storage": [
+          92179,
+          92179,
+          92179
+        ]
+      },
+      "names": {
+        "scope": [
+          14757,
+          14757,
+          14757
+        ],
+        "name": [
+          14757,
+          14757,
+          14757
+        ],
+        "storage": [
+          13429,
+          13429,
+          13429
+        ]
+      },
+      "constants": {
+        "scope": [
+          16820,
+          16820,
+          16820
+        ],
+        "name": [
+          16820,
+          16820,
+          16820
+        ],
+        "storage": [
+          16564,
+          16564,
+          16564
+        ]
+      },
+      "closures": {
+        "scope": [
+          12425,
+          12425,
+          12425
+        ],
+        "name": [
+          12425,
+          12425,
+          12425
+        ],
+        "storage": [
+          11657,
+          11657,
+          11657
+        ]
+      },
+      "branches": {
+        "scope": [
+          10963,
+          10963,
+          10963
+        ],
+        "name": [
+          10963,
+          10963,
+          10963
+        ],
+        "storage": [
+          10275,
+          10275,
+          10275
+        ]
+      }
+    },
+    "method": "bench/compiler memory SOURCE 1, same harness linked against each engine library. One additional compiled code object after spy_collect, relative to the warmed context retaining an earlier compiled object and its executed namespace. Three independent processes per stage and workload. Module instruction generation remains deferred. This is not peak RSS."
+  },
+  "cpu_status": "Not yet measured with verification jobs idle.",
+  "wall_status": "Not yet measured with verification jobs idle."
+}

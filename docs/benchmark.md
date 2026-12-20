@@ -423,6 +423,43 @@ include every measured CPU and wall sample, per-process peak memory, and
 both inherited intrinsics fingerprints. The intrinsics implementation is
 unchanged.
 
+
+#### Name operands and their storage, 2026-11-22
+
+`f777eb06` is the parser-property baseline; `5c94a848` introduces the name
+instruction. The subsequent storage change has `spy.c` SHA-256
+`5eef288f93ad2ac4403ed72b59b533c0c56dc0a13f27e0af9670e17d309b28dd`.
+Platform and engine flags are the same as the parser-property comparison.
+
+`bench/compiler memory SOURCE 1`, built against each engine's library,
+measures one additional compiled code object after collection relative to a
+warmed context. The source string, earlier code object and its executed
+namespace are already present at the baseline. Each value below repeated
+exactly in three independent processes. These are retained engine bytes,
+not peak RSS, and module instructions remain deferred until execution.
+
+| Workload | Parser properties | Name instruction | Independent storage |
+| --- | ---: | ---: | ---: |
+| definitions | 199,160 | 199,160 | 182,936 |
+| function_body | 158,146 | 158,146 | 140,434 |
+| namespace | 99,731 | 99,731 | 92,179 |
+| names | 14,757 | 14,757 | 13,429 |
+| constants | 16,820 | 16,820 | 16,564 |
+| closures | 12,425 | 12,425 | 11,657 |
+| branches | 10,963 | 10,963 | 10,275 |
+
+Independent operand storage reduces these measurements by 1.5–11.2%.
+Syntax nodes shrink from 312 to 232 bytes on arm64; name records move into
+separate blocks, so that node-size change is not the total memory saving.
+Instructions stay at 32 bytes. CLI size is 2,453,376 bytes in each earlier
+stage and 2,453,408 bytes with independent storage.
+
+The final alternating timing comparison is pending; timings taken with
+verification jobs active are excluded. [Raw samples and fingerprints](compiler-operands-benchmark.json)
+include each stage and the unchanged inherited intrinsics. The compiler
+still builds and executes syntax trees in other paths; these measurements
+do not describe a completed single-pass compiler.
+
 ### Other implementations
 
 The comparison engines are not dependencies of this repository. On macOS:

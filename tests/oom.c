@@ -3389,6 +3389,17 @@ static const char *const programs[] = {
     "print(f())\n"
     "def g(): return [x for x in a for y in x.b if y.c]\n"
     "print(g.__code__.co_names)\n",
+    /* Name storage growth and partially replaced parameter lists. */
+    "def read(p0, p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, p11, p12, p13, p14, p15, p16):\n"
+    "    return p0, p16\n"
+    "code = read.__code__.replace(co_varnames=('q0', 'q1', 'q2', 'q3', 'q4', 'q5', 'q6', 'q7', 'q8', 'q9', 'q10', 'q11', 'q12', 'q13', 'q14', 'q15', 'q16'))\n"
+    "renamed = type(read)(code, {})\n"
+    "print(renamed(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, q16=16))\n"
+    "class Private:\n"
+    "    __value = 41\n"
+    "    def forward(self, callback): return callback(__argument=self.__value)\n"
+    "print(Private().forward(lambda **kw: kw))\n",
+
 };
 
 static char *read_file(const char *path) {
