@@ -1,15 +1,19 @@
 name: Benchmark
-# Measures a release against the previous one. It runs beside publish.yml and
-# never blocks it: a failure here reports a regression after the release.
+# Measures a release against the previous one on GitHub runners, so a
+# release's docs/benchmark.md does not depend on a quiet desk machine. Run it
+# by hand on the release commit, before tagging:
+#   gh workflow run bench.yml --ref <release branch>
+# The instruction counts fail the run when one grows by more than 1%; the
+# report is in the run's summary and its `benchmark` artifact, ready to commit.
 on:
-  push:
-    tags:
-      - "v[0-9]+.[0-9]+.[0-9]+"
   workflow_dispatch:
     inputs:
       baseline:
         description: Release tag to compare against (default the previous release)
         required: false
+
+permissions:
+  contents: read
 
 jobs:
   # Instruction counts against the baseline (bench/instructions.py), with
@@ -36,7 +40,7 @@ jobs:
       - run: CC=${{ matrix.compiler }} python3 bench/instructions.py "$RUNNER_TEMP/baseline"
 
   # The full report (make bench) against the baseline, as docs/benchmark.md
-  # in the run's artifacts; commit it by hand if wanted.
+  # in the run's summary and artifacts.
   report:
     runs-on: macos-latest
     timeout-minutes: 240
