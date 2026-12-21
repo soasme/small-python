@@ -1,8 +1,9 @@
 # spec: PLS-315 10.3, 7.3.2, 7.5.1
 # description: A class defining __bool__ by a descriptor whose read raises
 # AttributeError has no __bool__ for truth: its truth is that of what its
-# __len__ returns, unchecked as a length, or true when the __len__ read
-# also raises AttributeError; another error of either read propagates.
+# __len__ returns, checked as a length (Python 3.15.3), or true when the
+# __len__ read also raises AttributeError; another error of either read
+# propagates.
 # bool(), not, a conditional, and, a test in a chain and filter agree,
 # on the machine as in a plain expression, each read and call made once.
 from harness import *
@@ -54,7 +55,9 @@ def results():
 T = [True, False, 1, True, True, True]
 F = [False, True, 0, 9, False, False]
 K = ["KeyError"] * 6
-expected = ([(F, F[:4]), (T, T[:4]), (T, T[:4]), (F, F[:4]), (T, T[:4]), (K, K[:4]), (T, T[:4]), (F, F[:4])],
+V = ["ValueError"] * 6
+E = ["TypeError"] * 6
+expected = ([(F, F[:4]), (T, T[:4]), (T, T[:4]), (F, F[:4]), (V, V[:4]), (K, K[:4]), (E, E[:4]), (E, E[:4])],
             [0] * 10 + [3] * 10 + ["get"] * 10 + [-1] * 10 + ["x"] * 10 + [[]] * 10)
 
 assert_eq(results(), expected)

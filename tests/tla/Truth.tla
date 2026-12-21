@@ -27,8 +27,8 @@
 (* as __bool__, a __len__ returning 0, 3, -1, "3", 2**64, or an object     *)
 (* with __index__ returning 2, or __bool__ returning False with __len__    *)
 (* returning 3, or a __bool__ property raising AttributeError, absent,     *)
-(* with __len__ returning -1 or 0, whose result's truth is then the        *)
-(* object's, unchecked as a length, or with no __bool__ a __len__ property *)
+(* with __len__ returning -1 or 0, whose result is then checked as a       *)
+(* length, as Python 3.15.3 does, or with no __bool__ a __len__ property   *)
 (* giving the __len__ returning 0, or raising AttributeError, which then   *)
 (* propagates. The outcome is the result ("left" or "right" for and and   *)
 (* or) or the exception, and the log. Each class is of a HOLDER: an        *)
@@ -68,7 +68,7 @@ Truth(k, side) ==
           [] k = "len_index" -> <<"true", called("len")>>
           [] k = "len_negative" -> <<"ValueError: __len__() should return >= 0", called("len")>>
           [] k = "len_str" -> <<"TypeError: 'str' object cannot be interpreted as an integer", called("len")>>
-          [] k = "absent_len" -> <<"true", called("len")>>
+          [] k = "absent_len" -> <<"ValueError: __len__() should return >= 0", called("len")>>
           [] k = "absent_len_zero" -> <<"false", called("len")>>
           [] k = "len_read" -> <<"false", called("len")>>
           [] k = "len_unread" -> <<"AttributeError: absent", <<>>>>
