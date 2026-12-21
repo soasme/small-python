@@ -46440,14 +46440,23 @@ static int exception_text(Buffer *b, SPYValue *v, int repr, SPYValue *cls) {
     if (strcmp(name, "BaseException") && strcmp(name, "OSError") && strcmp(name, "ImportError") && strcmp(name, "KeyError"))
         return unicode_error_text(b, v, unicode_error_kind(c, cls));
     if (!strcmp(name, "OSError") && oserror_text(v)) {
+        /* Formatting one field runs Python code that may clear the others: hold all four. */
         SPYValue *file = hidden_field(v, "filename"), *file2 = hidden_field(v, "filename2");
         SPYValue *code = hidden_field(v, "errno"), *text = hidden_field(v, "strerror");
+        if (file) spy_retain(file);
+        if (file2) spy_retain(file2);
+        if (code) spy_retain(code);
+        if (text) spy_retain(text);
         status = puts_buffer(b, "[Errno ") || format_value(b, code ? code : c->none, 0) || puts_buffer(b, "] ") ||
             format_value(b, text ? text : c->none, 0);
         if (!status && file) {
             status = puts_buffer(b, ": ") || format_value(b, file, 1);
             if (!status && file2) status = puts_buffer(b, " -> ") || format_value(b, file2, 1);
         }
+        if (file) spy_release(file);
+        if (file2) spy_release(file2);
+        if (code) spy_release(code);
+        if (text) spy_release(text);
         return status;
     }
     SPYValue *message = !strcmp(name, "ImportError") ? hidden_field(v, "msg") : NULL;
