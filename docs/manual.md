@@ -1,6 +1,6 @@
 # Small Python
 
-Version 0.11.2
+Version 0.11.3
 
 ## Table of Contents
 
