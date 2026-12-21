@@ -22,7 +22,7 @@ def calls(module, sources):
 CPYTHON_PRIVATE = {"_base_executable", "_baserepl", "_clear_internal_caches", "_clear_type_cache",
                    "_current_exceptions", "_current_frames", "_debugmallocstats", "_dump_tracelets",
                    "_framework", "_get_cpu_count_config", "_getframe", "_getframemodulename", "_git", "_home",
-                   "_is_gil_enabled", "_is_immortal", "_is_interned", "_jit", "_setprofileallthreads",
+                   "_is_gil_enabled", "_is_immortal", "_is_interned", "_jit", "_path0", "_setprofileallthreads",
                    "_settraceallthreads", "_stdlib_dir", "_xoptions"}
 show("sys private", lambda: [n for n in dir(sys) if n[:1] == "_" and n[:2] != "__" and n not in CPYTHON_PRIVATE])
 
