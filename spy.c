@@ -20219,9 +20219,16 @@ static int built_call(SPYContext *c, SPYValue *cls, int called, size_t argc, SPY
            (type != SPY_BYTEARRAY || class_lookup(cls, "__init__") == name_local(c->types[type], "__init__")) ? type : 0;
 }
 static SPYValue *array_filled(SPYContext *c, Machine *m, SPYValue *state, SPYValue *result) {
-    if (result) swap_contents(builtin_value(c, state->as.seq.items[0], SPY_BYTEARRAY), result);
+    int filled = 0;
+    if (result) {
+        /* The source may have changed the array while it ran: what it gave goes after what the array holds now. */
+        SPYValue *array = builtin_value(c, state->as.seq.items[0], SPY_BYTEARRAY);
+        size_t held = array->as.string.len;
+        filled = !bytearray_resize(c, array, held + result->as.string.len);
+        if (filled && result->as.string.len) memcpy(array->as.string.data + held, result->as.string.data, result->as.string.len);
+    }
     spy_release(result);
-    return k_resume(c, m, state, result ? spy_retain(state->as.seq.items[1]) : NULL);
+    return k_resume(c, m, state, filled ? spy_retain(state->as.seq.items[1]) : NULL);
 }
 static SPYValue *array_init(SPYContext *c, Machine *m, SPYValue *self, size_t argc, SPYValue *const *argv, SPYValue *value,
                             Continuation k, SPYValue *ctx) {
@@ -47072,7 +47079,12 @@ static SPYValue *type_init(SPYContext *c, size_t argc, SPYValue *const *argv, SP
     SPYValue *fresh = builtin_keywords(c, argc - 1, argv + 1, owner->as.map.native - 1, type == SPY_DICT ? NULL : keywords, owner);
     if (!fresh) return NULL;
     if (type == SPY_DICT && !extend_display(c, self, fresh) && keywords) extend_display(c, self, keywords);
-    else swap_contents(self, fresh);
+    else if (type == SPY_BYTEARRAY) {
+        /* The source may have changed self while it ran: what it gave goes after what self holds now. */
+        size_t held = self->as.string.len;
+        if (!bytearray_resize(c, self, held + fresh->as.string.len) && fresh->as.string.len)
+            memcpy(self->as.string.data + held, fresh->as.string.data, fresh->as.string.len);
+    } else swap_contents(self, fresh);
     spy_release(fresh);
     return c->error_type[0] ? NULL : spy_none(c);
 }
