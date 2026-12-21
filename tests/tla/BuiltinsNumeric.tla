@@ -10,7 +10,8 @@
 (* iterable or several arguments with key and default; sum() from start,   *)
 (* refusing str and bytes starts,                                          *)
 (* compensating its float and complex stages, each left for good at an     *)
-(* item it adds by +, as it adds an instance;                              *)
+(* item it adds by +: one that is not an exact int, float, or complex, a   *)
+(* bool or an instance of a subclass of those included;                    *)
 (* and the int(), float(), complex(), and bool() constructors with their   *)
 (* string forms and argument errors.                                       *)
 (*                                                                         *)
@@ -106,7 +107,7 @@ Case(c) ==
       [] c = "pow_keywords" -> "24"
       [] c = "pow_zero_zero" -> "(1, 1.0, 1)"
       [] c = "sum_floats" -> "(1.0, True, 1.0)"
-      [] c = "sum_compensated" -> "(1.0, 1.0, 1j, (1+0j))"
+      [] c = "sum_compensated" -> "(1.0, 0.0, 1j, (1+0j))"
       [] c = "sum_stages" -> "(0.0, 0.0, 1.0, (1+1j), 0.0)"
       [] c = "sum_add" -> "('radd', 0, 'add', 0.5)"
       [] c = "sum_strings" -> "TypeError: sum() can't sum strings [use ''.join(seq) instead]"

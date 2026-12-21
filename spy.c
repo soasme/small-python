@@ -44365,7 +44365,6 @@ static int sum_compensated(SPYContext *c, Consumer *s, SPYValue *item) {
     while (s->stage < SUM_PLAIN && s->result->type != types[s->stage]) s->stage++;
     int pair = s->stage == SUM_COMPLEX;
     double real, imag = 0;
-    SPYValue *number;
     if (s->stage == SUM_PLAIN) return 0;
     if (s->stage == SUM_INT) {
         if (item->type != SPY_INT && item->type != SPY_BOOL) s->stage++;
@@ -44379,14 +44378,13 @@ static int sum_compensated(SPYContext *c, Consumer *s, SPYValue *item) {
     }
     if (item->type == SPY_FLOAT) real = item->as.real;
     else if (pair && item->type == SPY_COMPLEX) { real = creal(item->as.number); imag = cimag(item->as.number); }
-    else if ((number = builtin_value(c, item, SPY_INT))) {
-        if (isinf(real = integer_double(number))) {
+    else if (item->type == SPY_INT) {
+        if (isinf(real = integer_double(item))) {
             spy_release(item);
             spy_error(c, "OverflowError", "int too large to convert to float");
             return -1;
         }
-    } else if (pair && (number = builtin_value(c, item, SPY_FLOAT))) real = number->as.real;
-    else { s->stage++; return 0; }
+    } else { s->stage++; return 0; }
     spy_release(item);
     if (!s->compensating) {
         s->compensating = 1; s->compensation = s->imag_compensation = 0;
