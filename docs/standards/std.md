@@ -625,8 +625,8 @@ CPython also binds `_base_executable`, `_baserepl`, `_clear_internal_caches`,
 `_clear_type_cache`, `_current_exceptions`, `_current_frames`,
 `_debugmallocstats`, `_dump_tracelets`, `_framework`,
 `_get_cpu_count_config`, `_git`, `_home`, `_is_gil_enabled`, `_is_immortal`,
-`_is_interned`, `_jit`, `_setprofileallthreads`, `_settraceallthreads`, and
-`_stdlib_dir`. They describe or control CPython's own build and runtime; this
+`_is_interned`, `_jit`, `_path0`, `_setprofileallthreads`,
+`_settraceallthreads`, and `_stdlib_dir`. They describe or control CPython's own build and runtime; this
 document does not specify them, and a host need not bind them.
 
 *Status:* none is bound.
