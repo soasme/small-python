@@ -1809,6 +1809,7 @@ class support:
     """Core equivalents of the test.support helpers ported modules use."""
     BrokenIter = _BrokenIter
     MAX_Py_ssize_t = 2 ** 63 - 1  # the index-size range of Annex D
+    Py_GIL_DISABLED = False  # a build with a global interpreter lock
     NEVER_EQ = _NeverEq()
     ALWAYS_EQ = _AlwaysEq()
     LARGEST = _Largest()
