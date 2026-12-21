@@ -1,5 +1,5 @@
 # tests common to dict and UserDict
-# Ported from CPython 3.15.2 Lib/test/mapping_tests.py (docs/licenses/python.txt);
+# Ported from CPython 3.15.3 Lib/test/mapping_tests.py (docs/licenses/python.txt);
 # library imports are replaced by core equivalents, each change marked "(Ported)".
 from harness import *
 # (Ported) unittest and support are the harness's core equivalents.

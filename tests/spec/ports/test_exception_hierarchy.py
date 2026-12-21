@@ -1,6 +1,6 @@
 # spec: PLS-315 21.2, 21.3.4, 21.5, B.3.3
 # description: CPython's test_exception_hierarchy: the OSError subclasses, errno mapping, OSError attributes, and explicit OSError subclassing.
-# Ported from CPython 3.15.2 Lib/test/test_exception_hierarchy.py (docs/licenses/python.txt);
+# Ported from CPython 3.15.3 Lib/test/test_exception_hierarchy.py (docs/licenses/python.txt);
 # library imports are replaced by core equivalents, each change marked "(Ported)".
 from harness import *
 import builtins

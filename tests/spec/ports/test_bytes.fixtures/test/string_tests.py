@@ -2,7 +2,7 @@
 Common tests shared by test_unicode, test_userstring and test_bytes.
 """
 
-# Ported from CPython 3.15.2 Lib/test/string_tests.py (docs/licenses/python.txt);
+# Ported from CPython 3.15.3 Lib/test/string_tests.py (docs/licenses/python.txt);
 # library imports are replaced by core equivalents, each change marked "(Ported)".
 # (Ported) unittest, support and random are the harness's; sys.maxsize (the
 # index-size limit, Annex D), string's letters and digits, and a UserList

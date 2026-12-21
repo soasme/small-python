@@ -1,6 +1,6 @@
 # spec: PLS-315 9.5, 14.8, 15.4, 21.1, 21.2, 21.3, 21.5
 # description: CPython's test_exceptions: raising, attributes, chaining, cleanup of handled exceptions, and SyntaxError details.
-# Ported from CPython 3.15.2 Lib/test/test_exceptions.py (docs/licenses/python.txt);
+# Ported from CPython 3.15.3 Lib/test/test_exceptions.py (docs/licenses/python.txt);
 # library imports are replaced by core equivalents, each change marked "(Ported)".
 # Python test set -- part 5, built-in exceptions
 

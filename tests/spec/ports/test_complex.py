@@ -1,6 +1,6 @@
 # spec: PLS-315 22.4, 22.4.1, 22.4.2, 22.1.9, 7.6, 23.5
 # description: CPython's test_complex: the complex constructor and from_number, arithmetic and powers, comparisons, hashing, abs, repr and str, formatting, and signed zeros, infinities and NaNs.
-# Ported from CPython 3.15.2 Lib/test/test_complex.py (docs/licenses/python.txt);
+# Ported from CPython 3.15.3 Lib/test/test_complex.py (docs/licenses/python.txt);
 # library imports are replaced by core equivalents, each change marked "(Ported)".
 from harness import *
 # (Ported) unittest is the harness's core equivalent. The math, cmath,

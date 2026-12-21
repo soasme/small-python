@@ -1,6 +1,6 @@
 # spec: PLS-315 9.7, 6.1.1
 # description: CPython's test_finalization (PEP 442): __del__ runs once, before reclamation, for simple objects, self-cycles and cyclic chains, with and without resurrection.
-# Ported from CPython 3.15.2 Lib/test/test_finalization.py (docs/licenses/python.txt);
+# Ported from CPython 3.15.3 Lib/test/test_finalization.py (docs/licenses/python.txt);
 # library imports are replaced by core equivalents, each change marked "(Ported)".
 from harness import *
 """

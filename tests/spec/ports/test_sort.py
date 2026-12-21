@@ -1,6 +1,6 @@
 # spec: PLS-315 26.1.3
 # description: CPython's test_sort: list.sort stability, keys, reverse, comparison callbacks and mutation during sorting.
-# Ported from CPython 3.15.2 Lib/test/test_sort.py (docs/licenses/python.txt);
+# Ported from CPython 3.15.3 Lib/test/test_sort.py (docs/licenses/python.txt);
 # library imports are replaced by core equivalents, each change marked "(Ported)".
 from harness import *
 # (Ported) unittest, support and random are the harness's core equivalents.

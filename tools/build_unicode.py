@@ -242,8 +242,8 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
-    if sys.version_info[:3] != (3, 15, 2) or unicodedata.unidata_version != "17.0.0":
-        raise SystemExit("Use the pinned Python 3.15.2 oracle with Unicode 17.0.0")
+    if sys.version_info[:3] != (3, 15, 3) or unicodedata.unidata_version != "17.0.0":
+        raise SystemExit("Use the pinned Python 3.15.3 oracle with Unicode 17.0.0")
     sigma_cased = lambda char: char.isupper() or char.islower() or unicodedata.category(char) == 'Lt'
     def case_ignorable(char):
         if sigma_cased(char):

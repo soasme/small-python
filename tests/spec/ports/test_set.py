@@ -1,6 +1,6 @@
 # spec: PLS-315 26.3, 26.3.4
 # description: CPython's test_set: set and frozenset construction, operations and their in-place forms, comparisons, hashing, repr, mutation during iteration, and subclasses.
-# Ported from CPython 3.15.2 Lib/test/test_set.py (docs/licenses/python.txt);
+# Ported from CPython 3.15.3 Lib/test/test_set.py (docs/licenses/python.txt);
 # library imports are replaced by core equivalents, each change marked "(Ported)".
 from harness import *
 # (Ported) unittest, operator, pickle and support are the harness's core

@@ -1,6 +1,6 @@
 # spec: PLS-315 26.2
 # description: CPython's test_dictviews: dict keys, values and items views, their set operations, repr, comparison and errors.
-# Ported from CPython 3.15.2 Lib/test/test_dictviews.py (docs/licenses/python.txt);
+# Ported from CPython 3.15.3 Lib/test/test_dictviews.py (docs/licenses/python.txt);
 # library imports are replaced by core equivalents, each change marked "(Ported)".
 from harness import *
 # (Ported) unittest, pickle and support are the harness's core equivalents;

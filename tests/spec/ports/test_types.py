@@ -1,6 +1,6 @@
 # spec: PLS-315 13.10, 13.11, 16.4.2, 16.4.3, 22.1, 22.3, 23.5, 23.6, 25.5, 26.6, 28.1, 28.3, 28.7, 28.9, 29.5, 29.9
 # description: CPython's test_types: the types of builtin objects, number formatting, union types, mapping proxies, class creation, and function objects.
-# Ported from CPython 3.15.2 Lib/test/test_types.py (docs/licenses/python.txt);
+# Ported from CPython 3.15.3 Lib/test/test_types.py (docs/licenses/python.txt);
 # library imports are replaced by core equivalents, each change marked "(Ported)".
 from harness import *
 # Python test set -- part 6, built-in types

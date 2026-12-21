@@ -1,6 +1,6 @@
 # spec: PLS-315 24.4, 24.4.1, 24.4.2, 9.7
 # description: CPython's test_memoryview: indexing, slicing, assignment, comparison, release, hashing, casts, and views of reclaimed or released memory.
-# Ported from CPython 3.15.2 Lib/test/test_memoryview.py (docs/licenses/python.txt);
+# Ported from CPython 3.15.3 Lib/test/test_memoryview.py (docs/licenses/python.txt);
 # library imports are replaced by core equivalents, each change marked "(Ported)".
 """Unit tests for the memoryview
 

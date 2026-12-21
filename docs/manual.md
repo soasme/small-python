@@ -332,7 +332,7 @@ replays them on the oracle too.
 - The [README](../tests/tla/README.md) states what these checks do and do
   not establish.
 
-The pinned CPython 3.15.2 oracle (`make oracle`) validates tests and models.
+The pinned CPython 3.15.3 oracle (`make oracle`) validates tests and models.
 No test needs it to run.
 
 #### 2.4.3 Unicode
@@ -1933,7 +1933,7 @@ follow QuickJS's shared-library modules in where they load (its libc layer,
 here `spy-std.c`) and SQLite's loadable extensions in how they reach the
 engine (a table of function pointers handed over at load).
 
-The language standard contains derived Python 3.15.2 documentation under its
+The language standard contains derived Python 3.15.3 documentation under its
 original PSF license, with copyright notices and complete license text included
 in the single-file standard. Cython downloads retain their upstream Apache 2.0
 license and other file-specific notices. The adapter reads the checkout rather

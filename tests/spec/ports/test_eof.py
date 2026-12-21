@@ -2,7 +2,7 @@
 
 # spec: PLS-315 11.2, 12.2.2, 12.5.1, 18.2.2
 # description: CPython's test_eof: unterminated string literals and a line continuation at the end of input, from str, bytes, BOM and declared-encoding sources.
-# Ported from CPython 3.15.2 Lib/test/test_eof.py (docs/licenses/python.txt);
+# Ported from CPython 3.15.3 Lib/test/test_eof.py (docs/licenses/python.txt);
 # library imports are replaced by core equivalents, each change marked "(Ported)".
 from harness import *
 # (Ported) unittest is the harness's core equivalent. The tests that run a

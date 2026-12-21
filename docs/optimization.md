@@ -15,7 +15,7 @@ Two measures, both against the commit before the change:
   lines, `dicts` 20,000 keys, `sort` 10,000 items, `classes` 30,000
   objects, `generators` 50,000 values, and `bigint` unchanged. The engine is
   built with `cc -O2 -std=c11` (GCC 14) in a Linux arm64 container, and
-  CPython 3.15.2 runs the same programs there for reference. Counts are
+  CPython 3.15.3 runs the same programs there for reference. Counts are
   deterministic, so a change of 0.5% is real.
 - **Time.** `bench/compare.py` with the pinned CPython 3.15 oracle as the
   reference, on the machine of [benchmark.md](benchmark.md), every few

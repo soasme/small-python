@@ -5,7 +5,7 @@
 
 # spec: PLS-315 7.5.7, 16.4.3, 19.3.18, 22.1.9
 # description: CPython's test_hash: equal numbers hash alike, __hash__ inheritance and None, builtin iterator hashes, and string hash distribution.
-# Ported from CPython 3.15.2 Lib/test/test_hash.py (docs/licenses/python.txt);
+# Ported from CPython 3.15.3 Lib/test/test_hash.py (docs/licenses/python.txt);
 # library imports are replaced by core equivalents, each change marked "(Ported)".
 from harness import *
 # (Ported) unittest is the harness's core equivalent. The hash randomization

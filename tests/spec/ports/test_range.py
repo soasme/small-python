@@ -1,6 +1,6 @@
 # spec: PLS-315 25.3
 # description: CPython's test_range: construction, length, indexing, slicing, membership, iteration, pickling and comparison of range objects.
-# Ported from CPython 3.15.2 Lib/test/test_range.py (docs/licenses/python.txt);
+# Ported from CPython 3.15.3 Lib/test/test_range.py (docs/licenses/python.txt);
 # library imports are replaced by core equivalents, each change marked "(Ported)".
 from harness import *
 # (Ported) pickle and support are the harness's core equivalents;

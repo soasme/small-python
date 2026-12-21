@@ -2,7 +2,7 @@
 Tests common to list and UserList.UserList
 """
 
-# Ported from CPython 3.15.2 Lib/test/list_tests.py (docs/licenses/python.txt);
+# Ported from CPython 3.15.3 Lib/test/list_tests.py (docs/licenses/python.txt);
 # library imports are replaced by core equivalents, each change marked "(Ported)".
 # (Ported) seq_tests is beside this module; support is the harness's;
 # sys.maxsize (the index-size limit, Annex D) and functools.cmp_to_key are

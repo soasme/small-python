@@ -1,6 +1,6 @@
 # spec: PLS-315 23.1, 23.2, 23.3, 23.4, 23.5, 23.6
 # description: CPython's test_str: str construction, methods, formatting, encoding and comparison.
-# Ported from CPython 3.15.2 Lib/test/test_str.py (docs/licenses/python.txt);
+# Ported from CPython 3.15.3 Lib/test/test_str.py (docs/licenses/python.txt);
 # library imports are replaced by core equivalents, each change marked "(Ported)".
 """ Test script for the Unicode implementation.
 

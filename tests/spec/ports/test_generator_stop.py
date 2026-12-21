@@ -1,6 +1,6 @@
 # spec: PLS-315 27.2.1, 14.13
 # description: PEP 479: StopIteration escaping a generator becomes RuntimeError, chained as its cause.
-# Ported from CPython 3.15.2 Lib/test/test_generator_stop.py (docs/licenses/python.txt);
+# Ported from CPython 3.15.3 Lib/test/test_generator_stop.py (docs/licenses/python.txt);
 # library imports are replaced by core equivalents, each change marked "(Ported)".
 from __future__ import generator_stop
 

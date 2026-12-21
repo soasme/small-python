@@ -1,6 +1,6 @@
 # spec: PLS-315 9.3.2, 9.3.4, 19.3.14, 19.3.15
 # description: Rebinding and shadowing builtins and globals while code runs.
-# Ported from CPython 3.15.2 Lib/test/test_dynamic.py (docs/licenses/python.txt);
+# Ported from CPython 3.15.3 Lib/test/test_dynamic.py (docs/licenses/python.txt);
 # library imports are replaced by core equivalents, each change marked "(Ported)".
 from harness import *
 import builtins
