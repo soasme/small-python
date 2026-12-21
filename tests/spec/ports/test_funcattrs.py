@@ -3,9 +3,18 @@
 # Ported from CPython 3.15.3 Lib/test/test_funcattrs.py (docs/licenses/python.txt);
 # library imports are replaced by core equivalents, each change marked "(Ported)".
 from harness import *
-# (Ported) support is the harness's; the types and typing classes are the
-# types of core values, textwrap.dedent is a literal, and the warnings
-# filter while restoring __code__ is an expected warning.
+# (Ported) support is the harness's, gc and weakref are the host's collection
+# and weak references, the types and typing classes are the types of core
+# values, textwrap.dedent is a literal, and the warnings filter while
+# restoring __code__ is an expected warning.
+class gc:
+    collect = staticmethod(host.collect)
+
+
+class weakref:
+    ref = staticmethod(host.weak_reference)
+
+
 class types:
     CellType = type((lambda x: lambda: x)(0).__closure__[0])
     CodeType = type((lambda: None).__code__)
@@ -62,6 +71,37 @@ class FunctionPropertiesTest(FuncAttrsTest):
     # Include the external setUp method that is common to all tests
     def test_module(self):
         self.assertEqual(self.b.__module__, __name__)
+
+    @unittest.skip("(Ported) spy does not call the Python __eq__ of a keyword "
+                   "name against positional-only parameter names, as CPython does")
+    def test_qualname_replaced_during_argument_error(self):
+        class Qualname(str):
+            pass
+
+        def target(x, /):
+            pass
+
+        target.__qualname__ = Qualname('original_qualname')
+        ref = weakref.ref(target.__qualname__)
+
+        class Keyword(str):
+            __hash__ = str.__hash__
+
+            def __eq__(self, other):
+                # Replacing and freeing the qualname while comparisons
+                # execute Python must not leave a dangling pointer.
+                target.__qualname__ = 'new_qualname'
+                gc.collect()
+                return True
+
+        with self.assertRaisesRegex(
+            TypeError,
+            r"new_qualname\(\) got some positional-only arguments "
+            r"passed as keyword arguments: 'x'",
+        ):
+            target(**{Keyword('x'): 1})
+        gc.collect()
+        self.assertIsNone(ref())
 
     def test_dir_includes_correct_attrs(self):
         self.b.known_attr = 7
