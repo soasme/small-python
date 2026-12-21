@@ -184,8 +184,9 @@ Case(c) ==
       \* A complex number declines a sequence, which repeats by it or
       \* concatenates under its own message
       \* S drops str's repetition: S * 'b' repeats 'b' by S's __index__; in
-      \* place, a Python class's instance never repeats y by itself, an int does
-      [] c = "repetition_slots" -> "('bbb', \"unsupported operand type(s) for *=: 'S' and 'str'\", \"unsupported operand type(s) for *=: 'C' and 'str'\", 'bb')"
+      \* place, from Python 3.15.3 x *= y repeats y by x, by its __index__,
+      \* whenever x does not repeat itself, so no TypeError is raised here
+      [] c = "repetition_slots" -> "('bbb', None, None, 'bb')"
       [] c = "complex_declines" -> "(\"can't multiply sequence by non-int of type 'complex'\", 'can only concatenate str (not \"complex\") to str', \"unsupported operand type(s) for +: 'complex' and 'str'\")"
       [] c = "inplace_mul_first" -> "('mul', [1, 1], True, \"can't multiply sequence by non-int of type 'str'\")"
       \* A call-free function body calls V's Python __add__ and __isub__

@@ -22122,23 +22122,6 @@ static SPYValue *repeated_base(SPYContext *c, SPYValue *v) {
 static int repeat_kept(SPYContext *c, SPYValue *v) {
     return repeats(v) || (v->type == SPY_INSTANCE && v->as.map.base && repeats(v->as.map.base) && builtin_base(c, v, "__mul__", NULL));
 }
-static int sequence_methods(SPYContext *c, SPYValue *x) {
-    static const char *const fixed[] = {"GenericAlias", "Union", "NoDefaultType", "TypeAliasType", "generic_alias_iterator"};
-    SPYValue *cls = x->type == SPY_INSTANCE ? x->as.map.parent : x->type == SPY_CLASS ? x->as.map.meta : NULL;
-    if (cls) {
-        if (static_type(c, cls)) return cls == c->exceptions[X_EXCEPTION_GROUP];
-        for (size_t i = 0; c->intrinsics && i < sizeof(fixed) / sizeof(*fixed); i++) if (name_local(c->intrinsics, fixed[i]) == cls) return 0;
-        return 1;
-    }
-    return UINT64_C(1) << x->type & (UINT64_C(1) << SPY_LIST | UINT64_C(1) << SPY_TUPLE | UINT64_C(1) << SPY_STRING | UINT64_C(1) << SPY_BYTES |
-                                     UINT64_C(1) << SPY_BYTEARRAY | UINT64_C(1) << SPY_DICT | UINT64_C(1) << SPY_FROZENDICT | UINT64_C(1) << SPY_SET |
-                                     UINT64_C(1) << SPY_FROZENSET | UINT64_C(1) << SPY_RANGE | UINT64_C(1) << SPY_DICT_KEYS | UINT64_C(1) << SPY_DICT_VALUES |
-                                     UINT64_C(1) << SPY_DICT_ITEMS | UINT64_C(1) << SPY_MEMORYVIEW | UINT64_C(1) << SPY_MAPPINGPROXY |
-                                     UINT64_C(1) << SPY_TEMPLATE | UINT64_C(1) << SPY_FRAME_LOCALS) ? 1 : 0;
-}
-static int repeat_refused(SPYContext *c, SPYValue *x, SPYValue *y) {
-    return repeat_kept(c, y) && !repeat_kept(c, x) && !repeated_base(c, x) && sequence_methods(c, x);
-}
 static SPYValue *repeat_declined(SPYContext *c, SPYValue *x, SPYValue *y) {
     SPYValue *result = inplace(c, T_MULEQ, repeated_base(c, x), y);
     if (!result) return NULL;
@@ -22236,12 +22219,6 @@ static SPYValue *inplace(SPYContext *c, int op, SPYValue *old, SPYValue *rhs) {
         return spy_retain(old);
     }
     if (op == T_MULEQ && old->type == SPY_LIST) return list_repeat(c, old, rhs);
-    if (token == '*' && repeat_refused(c, old, rhs)) {
-        result = special_dispatch(old) || special_dispatch(rhs) ? binary_special(c, operation, old, rhs, NULL) : NULL;
-        if (result || c->error_type[0]) return result;
-        operand_error(c, "*", old, rhs, NULL); augmented_error(c, token, old, rhs);
-        return NULL;
-    }
     result = binary(c, token, old, rhs);
     if (!result && error_is(c, "TypeError")) augmented_error(c, token, old, rhs);
     return result;
@@ -28437,7 +28414,7 @@ static int sort_reversed(SPYContext *c, Machine *m, Consumer *s, SPYValue *resul
     return sort_keys(c, s->result, top->value, !s->callee);
 }
 enum { OPERATOR_FIRST, OPERATOR_REFLECTED, OPERATOR_LAST, OPERATOR_INDEX };
-static SPYValue *operator_declined(SPYContext *, const Operator *, int, SPYValue *, SPYValue *, int, int, SPYValue **, SPYValue **, int *);
+static SPYValue *operator_declined(SPYContext *, const Operator *, int, SPYValue *, SPYValue *, int, SPYValue **, SPYValue **, int *);
 static SPYValue *rich_entry(SPYContext *, SPYValue *, int, int *);
 static int rich_default(SPYContext *, SPYValue *, int);
 static SPYValue *truth_absent(SPYContext *, SPYValue *);
@@ -28782,7 +28759,7 @@ static SPYValue *consumer_compared(SPYContext *c, Machine *m, SPYValue *state, S
     if (result == c->not_implemented) {
         spy_release(result);
         if (index & 1) test = comparison_declined(c, T_EQ, left, right);
-        else if ((function = operator_declined(c, NULL, T_EQ, left, right, OPERATOR_FIRST, 0, &self, &test, NULL)))
+        else if ((function = operator_declined(c, NULL, T_EQ, left, right, OPERATOR_FIRST, &self, &test, NULL)))
             consumer_compare(c, m, item, hash, cursor, i, 1, candidate, function, self, left);
     }
     if (!function && test) {
@@ -28884,7 +28861,7 @@ static NO_INLINE int key_took(SPYContext *c, Machine *m, SPYValue *key) {
         SPYValue *x = s->result, *y = s->item, *self;
         if (key == c->not_implemented) {
             spy_release(key);
-            SPYValue *function = operator_declined(c, operator_of('+'), '+', x, y, s->phase, 0, &self, &key, NULL);
+            SPYValue *function = operator_declined(c, operator_of('+'), '+', x, y, s->phase, &self, &key, NULL);
             if (function) {
                 s->best = spy_retain(function); s->phase = OPERATOR_LAST; s->swapped = self == y;
                 return 0;
@@ -32662,7 +32639,7 @@ static NO_INLINE Machine *lookup_returned(SPYContext *c, Machine *m, Instruction
     if (result == c->not_implemented) {
         spy_release(result);
         if (index->as.integer_data.small & 1) test = comparison_declined(c, T_EQ, left, right);
-        else if ((function = operator_declined(c, NULL, T_EQ, left, right, OPERATOR_FIRST, 0, &self, &test, NULL)))
+        else if ((function = operator_declined(c, NULL, T_EQ, left, right, OPERATOR_FIRST, &self, &test, NULL)))
             function = lookup_push(c, m, storage, key, h, cursor, i, candidate, 1, function, self, left, &env);
     }
     if (function || c->error_type[0]) m = lookup_enter(c, m, ins, map, key, h, function, env, -1, pc);
@@ -33397,10 +33374,10 @@ static NO_INLINE SPYValue *operator_call(SPYContext *c, Machine *m, Instruction 
         (function = index_special(c, part = y->type == SPY_SLICE ? slice_part(c, y) : y)) && !operator_push(c, m, x, y, OPERATOR_INDEX))
         return special_env(c, m, function, part, NULL, NULL, env);
     SPYValue *count = kind == OPERATE_BINARY && op == '*' ? (repeats(x) ? y : repeats(y) ? x : NULL) :
-                      kind == OPERATE_INPLACE && op == T_MULEQ && repeats(x) ? y : NULL;
+                      kind == OPERATE_INPLACE && op == T_MULEQ ? (repeats(x) ? y : repeats(y) ? x : NULL) : NULL;
     if (count && instance_like(count) && !class_lookup(value_class(c, count), "__mul__") &&
         !class_lookup(value_class(c, count), "__rmul__") && (function = index_special(c, count)) &&
-        !operator_push(c, m, count == y ? x : y, count, OPERATOR_INDEX))
+        !operator_push(c, m, count == y ? x : y, count, OPERATOR_INDEX | (kind == OPERATE_INPLACE && count == x ? '*' << 2 : 0)))
         return special_env(c, m, function, count, NULL, NULL, env);
     if (contains) {
         if (y->type == SPY_LIST || y->type == SPY_TUPLE || y->type == SPY_ITERATOR) {
@@ -33641,7 +33618,7 @@ static NO_INLINE int declined_step(SPYContext *c, Machine *m, Instruction *ins, 
     return step_operation(ins, &op) == OPERATE_COMPARE && rich_kind(op) >= 0 && declined_bases(c, op, x, y, NULL, &self) &&
            declined_k(c, m, ins, x, y, op, self);
 }
-static NO_INLINE SPYValue *operator_declined(SPYContext *c, const Operator *o, int op, SPYValue *x, SPYValue *y, int phase, int inplace,
+static NO_INLINE SPYValue *operator_declined(SPYContext *c, const Operator *o, int op, SPYValue *x, SPYValue *y, int phase,
                                              SPYValue **self, SPYValue **result, int *negated) {
     int rich = rich_kind(op);
     SPYValue *other = phase == OPERATOR_FIRST ? x : y;
@@ -33655,7 +33632,6 @@ static NO_INLINE SPYValue *operator_declined(SPYContext *c, const Operator *o, i
     *result = !name ? NULL : o ? try_operator(c, *self, name, other, NULL, 0) : rich_method(c, *self == y ? rich_reflected[rich] : rich, *self, other);
     if (!*result && !c->error_type[0] && name && o && *self == x) *result = builtin_operand(c, o, x, y);
     if (!*result && !c->error_type[0] && op == T_MULEQ && repeated_base(c, x)) *result = repeat_declined(c, x, y);
-    if (!*result && !c->error_type[0] && inplace && o->token == '*' && repeat_refused(c, x, y)) *result = operand_error(c, "*", x, y, NULL);
     if (!*result && !c->error_type[0]) *result = o ? binary_declined(c, o->token, x, y) : comparison_declined(c, op, x, y);
     return NULL;
 }
@@ -33678,7 +33654,7 @@ static SPYValue *equal_returned(SPYContext *c, Machine *m, SPYValue *state, SPYV
     if (result == c->not_implemented) {
         spy_release(result);
         if (state->as.seq.items[2] == c->booleans[1]) test = comparison_declined(c, T_EQ, left, right);
-        else function = operator_declined(c, NULL, T_EQ, left, right, OPERATOR_FIRST, 0, &self, &test, NULL);
+        else function = operator_declined(c, NULL, T_EQ, left, right, OPERATOR_FIRST, &self, &test, NULL);
     }
     if (function) {
         Continuation k;
@@ -34209,7 +34185,7 @@ static NO_INLINE Machine *operator_returned(SPYContext *c, Machine *m, Instructi
             result = errorf(c, kind == OPERATE_INDEX ? "IndexError" : "OverflowError", "cannot fit '%s' into an index-sized integer", type_name(y));
         } else if (key && x->type == SPY_MEMORYVIEW && key->type == SPY_SLICE) {
             result = c->error_type[0] ? NULL : memory_slice(c, x, key);
-        } else result = key && !c->error_type[0] ? operation(c, ins, x, key) : NULL;
+        } else result = key && !c->error_type[0] ? called && kind == OPERATE_BINARY ? binary(c, '*', x, key) : operation(c, ins, x, key) : NULL;
         spy_release(key);
     } else if (op == O_IN || op == O_NOTIN) {
         int truth = result && !c->error_type[0] && truthy(result);
@@ -34245,10 +34221,12 @@ static NO_INLINE Machine *operator_returned(SPYContext *c, Machine *m, Instructi
                    (x->type == SPY_LIST || x->type == SPY_BYTEARRAY || (op == T_MULEQ && repeated_base(c, x))) &&
                    !(op == T_MULEQ && y->type == SPY_INSTANCE && index_special(c, y))) {
             result = c->error_type[0] ? NULL : x->type == SPY_INSTANCE ? repeat_declined(c, x, y) : inplace(c, op, x, y);
-        } else if (kind == OPERATE_BINARY && op == '*' && !augmenting && x->type == SPY_INSTANCE && !repeat_kept(c, x) && repeat_kept(c, y) &&
+        } else if (((kind == OPERATE_BINARY && op == '*' && !augmenting) || (kind == OPERATE_INPLACE && op == T_MULEQ)) &&
+                   x->type == SPY_INSTANCE && !repeat_kept(c, x) && repeat_kept(c, y) &&
                    index_special(c, x) && !(phase == OPERATOR_FIRST && item_function(c, y, "__rmul__"))) {
             size_t depth = m->len;
-            Call *call = operator_push(c, m, y, x, OPERATOR_INDEX) ? NULL : special_enter(c, m, index_special(c, x), x, NULL, NULL);
+            /* x *= y repeats y, which it does not change, so the count comes back as for x * y. */
+            Call *call = operator_push(c, m, y, x, OPERATOR_INDEX | ('*' << 2)) ? NULL : special_enter(c, m, index_special(c, x), x, NULL, NULL);
             if (call) {
                 spy_release(x); spy_release(y);
                 return &call->m;
@@ -34278,7 +34256,7 @@ static NO_INLINE Machine *operator_returned(SPYContext *c, Machine *m, Instructi
             result = NULL;
         } else {
             int negated = 0;
-            SPYValue *self, *function = operator_declined(c, o, op, x, y, phase, augmenting, &self, &result, &negated);
+            SPYValue *self, *function = operator_declined(c, o, op, x, y, phase, &self, &result, &negated);
             if (function == c->unbound) {
                 int rich = rich_kind(op), mine = self == x;
                 SPYValue *other = mine ? y : x;
