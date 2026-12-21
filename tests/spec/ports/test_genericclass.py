@@ -1,6 +1,6 @@
 # spec: PLS-315 16.4.1, 16.4.3, 29.9.4
 # description: CPython's test_genericclass: __mro_entries__ in class bases and __class_getitem__ subscription.
-# Ported from CPython 3.15.2 Lib/test/test_genericclass.py (docs/licenses/python.txt);
+# Ported from CPython 3.15.3 Lib/test/test_genericclass.py (docs/licenses/python.txt);
 # library imports are replaced by core equivalents, each change marked "(Ported)".
 from harness import *
 

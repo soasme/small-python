@@ -1,6 +1,6 @@
 # spec: PLS-315 22.1, 22.1.2, 22.1.4, 22.1.5, 22.1.6, 22.2, 10.4.2
 # description: CPython's test_long: arbitrary-precision arithmetic, division, shifts, bitwise operations, conversions to and from float, strings and bytes.
-# Ported from CPython 3.15.2 Lib/test/test_long.py (docs/licenses/python.txt);
+# Ported from CPython 3.15.3 Lib/test/test_long.py (docs/licenses/python.txt);
 # library imports are replaced by core equivalents, each change marked "(Ported)".
 from harness import *
 # (Ported) unittest is the harness's core equivalent. random is replaced by a

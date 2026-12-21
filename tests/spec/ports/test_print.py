@@ -1,6 +1,6 @@
 # spec: PLS-315 19.3.31, 18.2.2
 # description: CPython's test_print: print's sep, end, file and flush arguments, their type errors, and the Python 2 print statement hint.
-# Ported from CPython 3.15.2 Lib/test/test_print.py (docs/licenses/python.txt);
+# Ported from CPython 3.15.3 Lib/test/test_print.py (docs/licenses/python.txt);
 # library imports are replaced by core equivalents, each change marked "(Ported)".
 from harness import *
 # (Ported) unittest is the harness's core equivalent. Standard output is a

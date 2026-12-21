@@ -1,6 +1,6 @@
 # spec: PLS-315 7.4.3, 7.4.4, 7.4.5, 28.7
 # description: calls of functions, methods and built-ins, their argument errors, and keyword suggestions.
-# Ported from CPython 3.15.2 Lib/test/test_call.py (docs/licenses/python.txt);
+# Ported from CPython 3.15.3 Lib/test/test_call.py (docs/licenses/python.txt);
 # library imports are replaced by core equivalents, each change marked "(Ported)".
 # (Ported) unittest and support are the harness's core equivalents; the C API
 # test modules are absent.

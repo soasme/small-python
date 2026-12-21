@@ -1,6 +1,6 @@
 # spec: PLS-315 25.2, 25.5, 27.1.1
 # description: CPython's test_tuple: the common sequence tests applied to tuple, tuple hashing, repr and iterator pickling.
-# Ported from CPython 3.15.2 Lib/test/test_tuple.py (docs/licenses/python.txt);
+# Ported from CPython 3.15.3 Lib/test/test_tuple.py (docs/licenses/python.txt);
 # library imports are replaced by core equivalents, each change marked "(Ported)".
 from harness import *
 # (Ported) seq_tests is a fixture beside this test; unittest, pickle and

@@ -1,6 +1,6 @@
 # spec: PLS-315 16.1, 16.2, 16.3, 16.4, 16.5, 20.1
 # description: CPython's test_descr: special methods, slots, descriptors, properties, class and static methods, MRO, and pickling reductions.
-# Ported from CPython 3.15.2 Lib/test/test_descr.py (docs/licenses/python.txt);
+# Ported from CPython 3.15.3 Lib/test/test_descr.py (docs/licenses/python.txt);
 # library imports are replaced by core equivalents, each change marked "(Ported)".
 from harness import *
 import builtins

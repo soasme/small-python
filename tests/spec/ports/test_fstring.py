@@ -1,6 +1,6 @@
 # spec: PLS-315 12.5, 13.2.4, 21.5
 # description: CPython's test_fstring: formatted string literals, their fields, conversions, format specifications, debug forms and syntax errors.
-# Ported from CPython 3.15.2 Lib/test/test_fstring.py (docs/licenses/python.txt);
+# Ported from CPython 3.15.3 Lib/test/test_fstring.py (docs/licenses/python.txt);
 # library imports are replaced by core equivalents, each change marked "(Ported)".
 # -*- coding: utf-8 -*-
 # There are tests here with unicode string literals and

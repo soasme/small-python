@@ -2,11 +2,11 @@
 
 **Edition:** 2026, draft 1  
 **Document identifier:** `PLS-STD-315:2026-draft1`  
-**Library baseline:** CPython 3.15.2 (`v3.15.2`, commit `5e58eaad`), 64-bit Linux  
+**Library baseline:** CPython 3.15.3 (`v3.15.3`, commit `3c3c05ec`), 64-bit Linux  
 **Status:** Project library specification, draft
 
 This document specifies the library module of Small Python's standard layer
-(`spy-std.c`): `sys`. It follows CPython 3.15.2: a name this document
+(`spy-std.c`): `sys`. It follows CPython 3.15.3: a name this document
 defines behaves as CPython's does, with CPython's signatures, results, and
 error messages. Where CPython's behaviour depends on the process, the platform,
 or the build, this document says so and lets the host choose.
@@ -36,7 +36,7 @@ the Python Software Foundation.
 ## 1 Scope
 
 This document specifies the public names of the module `sys` as
-CPython 3.15.2 defines them, and their behaviour when called from Python code.
+CPython 3.15.3 defines them, and their behaviour when called from Python code.
 It does not specify:
 
 - the language, including the objects these modules return that the language
@@ -70,9 +70,9 @@ to add (5.15).
   Language (`docs/standards/3_15.md`).
 - The Python Standard Library, version 3.15: *sys — System-specific parameters
   and functions*. Python Software Foundation.
-- CPython 3.15.2 source: `Python/sysmodule.c` and
+- CPython 3.15.3 source: `Python/sysmodule.c` and
   `Python/clinic/sysmodule.c.h`, at commit
-  `5e58eaad7c58df58dfa8ea549c87996e01dd1077` (`tests/upstream.json`).
+  `3c3c05ec04b647b404a16fc93ec6ab8bd2e1e2d3` (`tests/upstream.json`).
 
 ## 4 Conventions
 
@@ -156,7 +156,7 @@ standard library's top-level modules, including those the host lacks.
 CPython build. `builtin_module_names` includes `'sys'` and `'builtins'`.
 
 *Status:* provided; `builtin_module_names` is `('_spy', 'builtins',
-'sys')`, and `stdlib_module_names` is CPython 3.15.2's.
+'sys')`, and `stdlib_module_names` is CPython 3.15.3's.
 
 #### 5.1.6 `path`, `meta_path`, `path_hooks`, `path_importer_cache`
 
@@ -433,7 +433,7 @@ is set when the context starts and does not change.
   `'candidate'`, or `'final'`), and `serial`; for this baseline
   `(3, 15, 0, 'final', 0)`. As a tuple it compares with tuples, so
   `sys.version_info >= (3, 15)` holds.
-- `hexversion`: the same as one `int`, `0x030F00F0`.
+- `hexversion`: the same as one `int`, `0x030F03F0`.
 - `version`: a `str` beginning with the version number, then build details.
 - `api_version`: the C API version, 1013.
 - `implementation`: a namespace object with at least `name` (the
@@ -652,7 +652,7 @@ threads, which a context does not have.
 ## Annex B (informative) Verification
 
 Every value and message quoted in clause 5 was checked against the
-pinned CPython 3.15.2 build (`make oracle`, `tests/upstream/cpython-build`),
+pinned CPython 3.15.3 build (`make oracle`, `tests/upstream/cpython-build`),
 on 64-bit Linux or macOS, by calling the name from Python and reading the
 result or the exception. Values that depend on the build (`version`, paths,
 `builtin_module_names`, `thread_info`) are described rather than quoted.

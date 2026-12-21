@@ -1,6 +1,6 @@
 # spec: PLS-315 19.3.17, 22.1, 22.1.8
 # description: CPython's test_int: the int constructor from numbers, strings, bytes and buffers in every base, conversion hooks, error messages, and the string conversion digit limit.
-# Ported from CPython 3.15.2 Lib/test/test_int.py (docs/licenses/python.txt);
+# Ported from CPython 3.15.3 Lib/test/test_int.py (docs/licenses/python.txt);
 # library imports are replaced by core equivalents, each change marked "(Ported)".
 from harness import *
 # (Ported) unittest is the harness's core equivalent, and sys's maxsize and

@@ -1,6 +1,6 @@
 # spec: PLS-315 16.7, 20.1.4, 27.1, 29.2, 29.5, 29.6, 29.9.1, 29.9.2, 29.9.3, 29.9.4
 # description: CPython's test_genericalias: subscripting builtin classes, alias attributes, parameters and substitution, repr, equality, reduction, unpacking and iteration.
-# Ported from CPython 3.15.2 Lib/test/test_genericalias.py (docs/licenses/python.txt);
+# Ported from CPython 3.15.3 Lib/test/test_genericalias.py (docs/licenses/python.txt);
 # library imports are replaced by core equivalents, each change marked "(Ported)".
 """Tests for C-implemented GenericAlias."""
 

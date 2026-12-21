@@ -2,7 +2,7 @@
 Tests common to tuple, list and UserList.UserList
 """
 
-# Ported from CPython 3.15.2 Lib/test/seq_tests.py (docs/licenses/python.txt);
+# Ported from CPython 3.15.3 Lib/test/seq_tests.py (docs/licenses/python.txt);
 # library imports are replaced by core equivalents, each change marked "(Ported)".
 # (Ported) unittest, pickle and support are the harness's core equivalents;
 # sys.maxsize (the index-size limit, Annex D) and itertools.chain are written out.

@@ -259,7 +259,7 @@
   effort.
 - Build pinned CPython out of tree as a development oracle. Keep it under
   ignored `tests/upstream/`; never make it an engine or test dependency.
-- Moving the oracle to a new CPython release (e.g. 3.15.1->3.15.2): set commit and
+- Moving the oracle to a new CPython release (e.g. 3.15.2->3.15.3): set commit and
   tag in `tests/upstream.json`, keep the old build aside, `make oracle`;
   bump `modules/sys.py` (`version`, `version_info`, `hexversion`) and run
   `tools/build_intrinsics.py`; bump the version checks in

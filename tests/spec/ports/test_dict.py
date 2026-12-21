@@ -1,6 +1,6 @@
 # spec: PLS-315 26, 26.1, 26.2, 26.4
 # description: CPython's test_dict: dict and frozendict construction, operations, views, merging, ordering, mutation during iteration and lookup, and their errors.
-# Ported from CPython 3.15.2 Lib/test/test_dict.py (docs/licenses/python.txt);
+# Ported from CPython 3.15.3 Lib/test/test_dict.py (docs/licenses/python.txt);
 # library imports are replaced by core equivalents, each change marked "(Ported)".
 from harness import *
 # (Ported) unittest, pickle, random and support are the harness's core

@@ -1,6 +1,6 @@
 # spec: PLS-315 28.3, 28.9, 9.2.1, 27.2.4
 # description: CPython's test_frame: frame.clear(), frame attributes, repr, f_generator, and the FrameLocalsProxy of f_locals as a mapping.
-# Ported from CPython 3.15.2 Lib/test/test_frame.py (docs/licenses/python.txt);
+# Ported from CPython 3.15.3 Lib/test/test_frame.py (docs/licenses/python.txt);
 # library imports are replaced by core equivalents, each change marked "(Ported)".
 from harness import *
 from test import mapping_tests

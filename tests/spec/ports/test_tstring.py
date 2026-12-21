@@ -1,6 +1,6 @@
 # spec: PLS-315 12.5.7, 13.2.5, 23.7
 # description: CPython's test_tstring: template string literals, their Template and Interpolation values, and errors.
-# Ported from CPython 3.15.2 Lib/test/test_tstring.py (docs/licenses/python.txt);
+# Ported from CPython 3.15.3 Lib/test/test_tstring.py (docs/licenses/python.txt);
 # library imports are replaced by core equivalents, each change marked "(Ported)".
 from harness import *
 # (Ported) Core stand-ins: Interpolation is the type of a template string's

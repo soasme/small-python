@@ -1,6 +1,6 @@
 # spec: PLS-315 25.1, 25.5, 27.1.1, 27.1.2
 # description: CPython's test_list: the common list tests, construction, repetition, iterator pickling and mutation during comparison.
-# Ported from CPython 3.15.2 Lib/test/test_list.py (docs/licenses/python.txt);
+# Ported from CPython 3.15.3 Lib/test/test_list.py (docs/licenses/python.txt);
 # library imports are replaced by core equivalents, each change marked "(Ported)".
 from harness import *
 # (Ported) list_tests and seq_tests are fixtures beside this test; unittest,

@@ -1,6 +1,6 @@
 # spec: PLS-315 24.1, 24.2, 24.3, 24.4
 # description: CPython's test_bytes: bytes and bytearray construction, methods, mutation, formatting and the common string tests.
-# Ported from CPython 3.15.2 Lib/test/test_bytes.py (docs/licenses/python.txt);
+# Ported from CPython 3.15.3 Lib/test/test_bytes.py (docs/licenses/python.txt);
 # library imports are replaced by core equivalents, each change marked "(Ported)".
 """Unit tests for the bytes and bytearray types.
 

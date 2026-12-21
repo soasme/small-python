@@ -1,6 +1,6 @@
 # spec: PLS-315 11.2, 12.5.1, 12.5.2, 12.5.3, 18.3
 # description: CPython's test_string_literals: escapes in str and bytes literals, raw and prefixed literals, invalid escape warnings, and declared source encodings.
-# Ported from CPython 3.15.2 Lib/test/test_string_literals.py (docs/licenses/python.txt);
+# Ported from CPython 3.15.3 Lib/test/test_string_literals.py (docs/licenses/python.txt);
 # library imports are replaced by core equivalents, each change marked "(Ported)".
 from harness import *
 # (Ported) unittest is the harness's core equivalent. The warnings module is a

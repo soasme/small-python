@@ -1,6 +1,6 @@
 # spec: PLS-315 8.7, 14.4, 14.13, 16.6, 16.6.1, 16.6.2, 16.6.3, 16.6.4
 # description: CPython's test_type_annotations: lazily created and settable __annotations__, generated and user-defined __annotate__ functions, deferred evaluation, from __future__ import annotations, and conditional annotations.
-# Ported from CPython 3.15.2 Lib/test/test_type_annotations.py (docs/licenses/python.txt);
+# Ported from CPython 3.15.3 Lib/test/test_type_annotations.py (docs/licenses/python.txt);
 # library imports are replaced by core equivalents, each change marked "(Ported)".
 from harness import *
 import harness as _harness

@@ -1,6 +1,6 @@
 # spec: PLS-315 16.2, 16.2.1, 16.2.3, 28.4, 28.5, 28.1
 # description: Function attributes: __code__, __globals__, __builtins__, __closure__, __name__, __qualname__, __doc__, __dict__, __defaults__, __kwdefaults__, __type_params__, and bound methods.
-# Ported from CPython 3.15.2 Lib/test/test_funcattrs.py (docs/licenses/python.txt);
+# Ported from CPython 3.15.3 Lib/test/test_funcattrs.py (docs/licenses/python.txt);
 # library imports are replaced by core equivalents, each change marked "(Ported)".
 from harness import *
 # (Ported) support is the harness's; the types and typing classes are the

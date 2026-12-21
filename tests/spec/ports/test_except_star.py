@@ -1,6 +1,6 @@
 # spec: PLS-315 15.4.3, 21.4
 # description: CPython's test_except_star: except* syntax, matching, splitting, raising and the handled exception.
-# Ported from CPython 3.15.2 Lib/test/test_except_star.py (docs/licenses/python.txt);
+# Ported from CPython 3.15.3 Lib/test/test_except_star.py (docs/licenses/python.txt);
 # library imports are replaced by core equivalents, each change marked "(Ported)".
 from harness import *
 

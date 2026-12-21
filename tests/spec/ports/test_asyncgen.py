@@ -1,6 +1,6 @@
 # spec: PLS-315 7.7.4, 7.7.5, 13.4, 15.3.2, 19.3.2, 19.3.4, 27.3, 27.4, 27.5, B.5
 # description: CPython's test_asyncgen: asynchronous generator syntax, iteration, asend, athrow and aclose awaitables, aiter and anext.
-# Ported from CPython 3.15.2 Lib/test/test_asyncgen.py (docs/licenses/python.txt);
+# Ported from CPython 3.15.3 Lib/test/test_asyncgen.py (docs/licenses/python.txt);
 # library imports are replaced by core equivalents, each change marked "(Ported)".
 from harness import *
 # (Ported) inspect, types, contextlib, asyncio and the test.support helpers

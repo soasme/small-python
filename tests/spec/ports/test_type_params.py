@@ -1,6 +1,6 @@
 # spec: PLS-315 8.1, 8.3.1, 8.8, 16.7, 29.2, 29.3, 29.4, 29.6, 29.7
 # description: CPython's test_type_params: type parameter scopes, name resolution and mangling, lazy bounds and defaults, generic classes, and evaluate functions.
-# Ported from CPython 3.15.2 Lib/test/test_type_params.py (docs/licenses/python.txt);
+# Ported from CPython 3.15.3 Lib/test/test_type_params.py (docs/licenses/python.txt);
 # library imports are replaced by core equivalents, each change marked "(Ported)".
 from harness import *
 # (Ported) unittest is the harness's core equivalent; the typing classes are

@@ -1,6 +1,6 @@
 # spec: PLS-315 23.5, 23.6, 19.3.16
 # description: CPython's test_format: printf-style formatting of str and bytes, the format specification mini-language for int, float, complex and str, and their error messages.
-# Ported from CPython 3.15.2 Lib/test/test_format.py (docs/licenses/python.txt);
+# Ported from CPython 3.15.3 Lib/test/test_format.py (docs/licenses/python.txt);
 # library imports are replaced by core equivalents, each change marked "(Ported)".
 from harness import *
 # (Ported) unittest is the harness's core equivalent; re, sys and locale are
