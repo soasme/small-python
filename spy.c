@@ -2033,14 +2033,18 @@ static int base_truth(SPYContext *c, SPYValue *v) {
                                                   UINT64_C(1) << SPY_STRING | UINT64_C(1) << SPY_BYTES | UINT64_C(1) << SPY_BYTEARRAY)) ||
            truthy(base);
 }
+static int length_truth_of(SPYContext *c, SPYValue *result) {
+    int64_t length = 0;
+    int bad = length_result(c, result, &length);
+    spy_release(result);
+    return !bad && length != 0;
+}
 static int length_fallback(SPYContext *c, SPYValue *v) {
     SPYValue *method = special_method_maybe(c, v, "__len__");
     if (!method) return !c->error_type[0] && base_truth(c, v);
     SPYValue *result = call(c, method, 0, NULL);
     spy_release(method);
-    int truth = result && truthy(result);
-    spy_release(result);
-    return truth;
+    return result && length_truth_of(c, result);
 }
 static int truthy(SPYValue *v) {
     switch (v->type == SPY_CLASS && v->as.map.meta ? SPY_INSTANCE : v->type) {
@@ -28418,7 +28422,6 @@ static SPYValue *operator_declined(SPYContext *, const Operator *, int, SPYValue
 static SPYValue *rich_entry(SPYContext *, SPYValue *, int, int *);
 static int rich_default(SPYContext *, SPYValue *, int);
 static SPYValue *truth_absent(SPYContext *, SPYValue *);
-static int truth_of(SPYValue *);
 static SPYValue *hash_absent(SPYContext *, SPYValue *);
 static SPYValue *consumer_hashed(SPYContext *, Machine *, SPYValue *, SPYValue *);
 static NO_INLINE SPYValue *key_call(SPYContext *c, Machine *m, Frame *f, SPYValue **env) {
@@ -28830,7 +28833,7 @@ static NO_INLINE int key_took(SPYContext *c, Machine *m, SPYValue *key) {
             key = call_special(c, item, "__len__", 0, NULL);
             if (!key) { s->item = NULL; s->keyed = 0; spy_release(item); return -1; }
         }
-        if (s->phase == 1 && (function = index_special(c, key))) {
+        if ((s->phase == 1 || s->phase == 2) && (function = index_special(c, key))) {
             SPYValue *env = NULL;
             s->sent = key; s->phase = 3;
             if (!(function = special_env(c, m, function, key, NULL, NULL, &env))) return -1;
@@ -28843,7 +28846,7 @@ static NO_INLINE int key_took(SPYContext *c, Machine *m, SPYValue *key) {
             if (!key) return -1;
         }
         s->item = NULL; s->keyed = 0;
-        int truth = s->phase == 2 ? truth_of(key) : truth_result(c, item, !s->phase, key);
+        int truth = s->phase == 2 ? length_truth_of(c, key) : truth_result(c, item, !s->phase, key);
         spy_release(item);
         if (c->error_type[0]) return -1;
         if (truth == (s->id == B_ALL)) return 0;
@@ -33572,8 +33575,8 @@ static NO_INLINE Machine *truth_returned(SPYContext *c, Machine *m, Instruction 
         if (!(result = truth_length(c, m, v))) return m;
         marker = machine_pop(m); v = machine_pop(m); y = machine_pop(m);
     }
-    if (result && marker == c->booleans[0] && truth_index(c, m, v, y, result)) { release_all(3, (SPYValue *[]){marker, v, y}); return m; }
-    int truth = !result ? 0 : marker == c->missing ? truth_of(result) : truth_result(c, v, marker == c->booleans[1], result);
+    if (result && (marker == c->booleans[0] || marker == c->missing) && truth_index(c, m, v, y, result)) { release_all(3, (SPYValue *[]){marker, v, y}); return m; }
+    int truth = !result ? 0 : marker == c->missing ? length_truth_of(c, result) : truth_result(c, v, marker == c->booleans[1], result);
     spy_release(marker);
     if (c->error_type[0]) { spy_release(v); spy_release(y); return m; }
     if (truth) { machine_push(c, m, y); y = NULL; }
@@ -35988,14 +35991,17 @@ static NO_INLINE int check_truth_call(SPYContext *c, Machine *m, SPYValue *name,
     return 1;
 }
 static SPYValue *length_indexed(SPYContext *, Machine *, SPYValue *, SPYValue *);
-static int truth_of(SPYValue *result) {
-    int truth = truthy(result);
-    spy_release(result);
-    return truth;
-}
 static SPYValue *length_truth(SPYContext *c, Machine *m, SPYValue *ctx, SPYValue *result) {
-    (void)m; (void)ctx;
-    int truth = result && truth_of(result);
+    (void)ctx;
+    SPYValue *index = m && result && !c->error_type[0] ? index_special(c, result) : NULL;
+    if (index) {
+        /* A Python __index__ of the length is called on the machine, and the length checked once it returns. */
+        SPYValue *state = spy_tuple(c, 3, (SPYValue *[]){c->none, c->missing, result}),
+                 *called = state ? special_callk(c, m, index, result, 0, NULL, NULL, length_indexed, state) : NULL;
+        spy_release(result);
+        return called;
+    }
+    int truth = result && length_truth_of(c, result);
     return c->error_type[0] ? NULL : spy_bool(c, truth);
 }
 static NO_INLINE SPYValue *conversion_value(SPYContext *c, Machine *m, SPYValue *v, SPYValue *name, SPYValue *result) {
@@ -36175,8 +36181,8 @@ static NO_INLINE Machine *checked_returned(SPYContext *c, Machine *m, Instructio
         spy_release(machine_pop(m)); v = machine_pop(m);
         returned = 1;
     }
-    if (!boolean && !returned && result && truth_index(c, m, v, NULL, result)) { spy_release(v); return m; }
-    int truth = returned ? truth_of(result) : truth_result(c, v, boolean, result);
+    if (!boolean && result && truth_index(c, m, v, NULL, result)) { spy_release(v); return m; }
+    int truth = returned ? length_truth_of(c, result) : truth_result(c, v, boolean, result);
     if (ins->op == BC_UNARY) { if (!c->error_type[0]) machine_push(c, m, spy_bool(c, !truth)); }
     else if (!c->error_type[0]) short_or_false(m, ins, truth, &m->pc, &c->short_truth);
     spy_release(v);

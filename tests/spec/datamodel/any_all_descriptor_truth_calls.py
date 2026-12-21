@@ -1,10 +1,10 @@
 # spec: PLS-315 7.5.6, 7.3.2, 19.3.1
 # description: any() and all() take each item's truth as a test does,
 # through descriptors too: a __bool__ read raising AttributeError is
-# absent, its __len__'s result's truth then taken unchecked, or true
-# when that read raises AttributeError too; a __bool__ read's result
-# must return a bool; a __len__ descriptor's result is checked as a
-# length; any other error of a read propagates. A list's items and a
+# absent, its __len__'s result then checked as a length (Python 3.15.3),
+# or true when that read raises AttributeError too; a __bool__ read's
+# result must return a bool; a __len__ descriptor's result is checked as
+# a length; any other error of a read propagates. A list's items and a
 # generator's agree, each read once.
 from harness import *
 
@@ -37,7 +37,7 @@ def run():
         out.append((attempt(lambda: any([0, k()])), attempt(lambda: all([1, k()])), attempt(lambda: any(x for x in [k()]))))
     return out, list(log)
 
-expected = ([(False, False, False), (True, True, True), (True, True, True), (False, False, False), ('KeyError', 'KeyError', 'KeyError'), (True, True, True), (True, True, True), ('TypeError', 'TypeError', 'TypeError'), (True, True, True), ('AttributeError', 'AttributeError', 'AttributeError'), ('TypeError', 'TypeError', 'TypeError')], [('len', 0), ('len', 0), ('len', 0), ('len', -1), ('len', -1), ('len', -1), ('get', 0), ('get', 0), ('get', 0), ('get', True), ('get', True), ('get', True), ('get', 1), ('get', 1), ('get', 1), ('get', 3), ('get', 3), ('get', 3)])
+expected = ([(False, False, False), ('ValueError', 'ValueError', 'ValueError'), (True, True, True), (False, False, False), ('KeyError', 'KeyError', 'KeyError'), (True, True, True), (True, True, True), ('TypeError', 'TypeError', 'TypeError'), (True, True, True), ('AttributeError', 'AttributeError', 'AttributeError'), ('TypeError', 'TypeError', 'TypeError')], [('len', 0), ('len', 0), ('len', 0), ('len', -1), ('len', -1), ('len', -1), ('get', 0), ('get', 0), ('get', 0), ('get', True), ('get', True), ('get', True), ('get', 1), ('get', 1), ('get', 1), ('get', 3), ('get', 3), ('get', 3)])
 
 assert_eq(run(), expected)
 assert_eq(run(), expected)
