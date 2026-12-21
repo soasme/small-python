@@ -1,8 +1,9 @@
 # spec: PLS-315 7.6.2, 7.6.3
 # description: once x's and y's methods decline, x * y repeats x when x
 # keeps its own repetition and otherwise repeats y by x, by its __index__;
-# x *= y repeats y by x only when x's type has no sequence methods, which
-# every class but the builtin ones has; in functions and at module level.
+# x *= y does the same (Python 3.15.3), whatever sequence methods x's type
+# has, so a builtin type with none of repetition fails with y's message;
+# in functions and at module level.
 from harness import assert_eq
 def error(f):
     try:
@@ -29,19 +30,15 @@ assert_eq([error(lambda: S('a') * 'b'), error(lambda: SI('a') * 'b'), error(lamb
           ["can't multiply sequence by non-int of type 'S'", 'bbb', [1, 1, 1], 'bb', 'bb'])
 assert_eq([error(lambda: augment(S('a'), 'b')), error(lambda: augment(SI('a'), 'b')), error(lambda: augment(Count(), 'b')),
            error(lambda: augment(Declining(), [1])), error(lambda: augment(I(2), 'b')), error(lambda: augment(K, 'b'))],
-          ["unsupported operand type(s) for *=: 'S' and 'str'", "unsupported operand type(s) for *=: 'SI' and 'str'",
-           "unsupported operand type(s) for *=: 'Count' and 'str'", "unsupported operand type(s) for *=: 'Declining' and 'list'",
-           "unsupported operand type(s) for *=: 'I' and 'str'", "unsupported operand type(s) for *=: 'Meta' and 'str'"])
-for x in ({}, set(), frozenset(), range(1), {}.keys(), {}.values(), {}.items(), memoryview(b''), type.__dict__, frozendict()):
-    assert_eq(error(lambda: augment(x, 'b')), "unsupported operand type(s) for *=: '%s' and 'str'" % type(x).__name__)
-for x in (None, 1.0, object(), len, slice(1), int, ...):
+          ["can't multiply sequence by non-int of type 'S'", 'bbb', 'bb', [1, 1, 1], 'bb',
+           "can't multiply sequence by non-int of type 'Meta'"])
+for x in ({}, set(), frozenset(), range(1), {}.keys(), {}.values(), {}.items(), memoryview(b''), type.__dict__, frozendict(),
+          None, 1.0, object(), len, slice(1), int, ...):
     assert_eq(error(lambda: augment(x, 'b')), "can't multiply sequence by non-int of type '%s'" % type(x).__name__)
 assert_eq((augment(2, 'b'), augment(I(2), 3), augment(True, [1])), ('bb', 6, [1]))
 x = Count()
-try:
-    x *= 'b'
-except TypeError as e:
-    assert_eq(str(e), "unsupported operand type(s) for *=: 'Count' and 'str'")
+x *= 'b'
+assert_eq(x, 'bb')
 x = 'b'
 x *= Count()
 assert_eq(x, 'bb')
