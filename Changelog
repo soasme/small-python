@@ -1,3 +1,13 @@
+Unreleased (0.11.3):
+
+- CPython 3.15.3 is the oracle; spy reports its version as 3.15.3
+- sum() adds a bool or an instance of an int, float or complex subclass with +,
+  and keeps the compensated sum for exact int, float and complex items only
+- x *= y repeats y by x for any x that cannot repeat itself, whatever sequence
+  methods its type has
+- the truth of an object whose __bool__ raises AttributeError checks its
+  __len__ result as a length: a negative one raises ValueError, a non-int TypeError
+
 2026-12-13 0.11.2:
 
 - a special method held as an instance whose __call__ is a descriptor,
